@@ -70,7 +70,7 @@ struct ModelPricingRule: Equatable, Sendable {
 enum ModelPricingCatalog {
     // Standard API rates verified against the individual model pages.
     // https://developers.openai.com/api/docs/models/<modelID>
-    static let lastUpdatedDate = "2026-12-07"
+    static let lastUpdatedDate = "2026-12-15"
     // Spark has no published API price; keep it out of publishedRules.
     static let referencePricedModelIDs = ["gpt-5.3-codex-spark"]
     static var listedModelIDs: [String] {
@@ -78,6 +78,16 @@ enum ModelPricingCatalog {
     }
 
     static let publishedRules: [ModelPricingRule] = [
+        ModelPricingRule(
+            modelID: "gpt-6.3-astra",
+            inputPerMillionUSD: 8,
+            cachedInputPerMillionUSD: 0.4,
+            outputPerMillionUSD: 40,
+            longContextThresholdTokens: 272_000,
+            longContextInputMultiplier: 2,
+            longContextOutputMultiplier: 1.5,
+            cacheWriteMultiplier: 1.25
+        ),
         ModelPricingRule(
             modelID: "gpt-6.2-astra",
             inputPerMillionUSD: 8,

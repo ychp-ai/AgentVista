@@ -114,7 +114,9 @@ CodexVista 是第三方本地工具，并非 OpenAI 官方产品。
 
 套餐列表展示个人档位、团队席位和组织套餐的当前名称，以及公开美元月费。Pro 100、Pro 200 和 Pro 500 分别为每月 $100、$200 和 $500；Pro 200 的 GPT-6.2 Sol 支持 Ultrafast，Pro 500 的 GPT-6.2 Sol 和 Astra 均支持 Ultrafast。Business Premium 的价格见工作区结算页。[OpenAI 官方套餐与价格](https://learn.chatgpt.com/docs/pricing#pricing-options) · [GPT-6.2 套餐权益](https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol)
 
-模型费用说明列出 14 个模型，涵盖 GPT-6.2 Astra / Sol、GPT-6.1 Sol / Terra、GPT-6 Astra / Sol / Luna、GPT-5.6 Sol / Terra / Luna、GPT-5.5、GPT-5.4 / Mini 和 GPT-5.3 Codex Spark。前 13 个按公开 API 价格估算，Spark 标为 GPT-5.5 参考估算。
+模型费用说明列出 15 个模型，涵盖 GPT-6.3 Astra、GPT-6.2 Astra / Sol、GPT-6.1 Sol / Terra、GPT-6 Astra / Sol / Luna、GPT-5.6 Sol / Terra / Luna、GPT-5.5、GPT-5.4 / Mini 和 GPT-5.3 Codex Spark。其中 14 个按公开 API 标准价估算，Spark 使用 GPT-5.5 参考价。
+
+2026-12-15 收录 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 的标准价：每百万 Token 的未缓存输入、缓存输入和输出分别为 $8、$0.40、$40，推理 Token 按输出价估算。历史用量按当前单价重新估算，不修改 Token 数据。
 
 GPT-6 Astra 于 2026-09-07 按[官方定价](https://developers.openai.com/api/docs/models/gpt-6-astra)收录：每百万 Token 输入 $10、缓存输入 $1、输出及推理 $50。模型排行、任务、回复和订阅周期均使用该单价重新估算历史用量。
 
