@@ -85,6 +85,23 @@ struct StoredActivityCount: Equatable, Sendable {
     let count: Int64
 }
 
+struct StoredDashboardActivityCount: Sendable {
+    let threadID: String
+    let turnID: String?
+    let kind: ActivityKind
+    let name: String
+    let today: Int
+    let sevenDays: Int
+    let thirtyDays: Int
+    let allTime: Int
+}
+
+struct StoredSpawnActivity: Sendable {
+    let threadID: String
+    let turnID: String
+    let observedAtMilliseconds: Int64
+}
+
 struct StoredSession: Sendable {
     let threadID: String
     let sourceKind: CodexSourceKind
@@ -547,48 +564,64 @@ final class UsageStore: @unchecked Sendable {
         }
     }
 
-    func activityEvents(
-        fromMilliseconds: Int64? = nil,
-        toMilliseconds: Int64? = nil,
+    func dashboardActivityCounts(
+        todayStart: Int64,
+        sevenDayStart: Int64,
+        thirtyDayStart: Int64,
+        toMilliseconds: Int64,
         channel: UsageChannel = .all
-    ) throws -> [StoredActivityEvent] {
-        var predicates: [String] = []
-        var bindings: [SQLiteValue] = []
+    ) throws -> [StoredDashboardActivityCount] {
+        var predicates = ["observed_at_ms < ?"]
+        var bindings: [SQLiteValue] = [
+            .integer(todayStart), .integer(sevenDayStart), .integer(thirtyDayStart), .integer(toMilliseconds)
+        ]
         appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
-        if let fromMilliseconds {
-            predicates.append("observed_at_ms >= ?")
-            bindings.append(.integer(fromMilliseconds))
-        }
-        if let toMilliseconds {
-            predicates.append("observed_at_ms < ?")
-            bindings.append(.integer(toMilliseconds))
-        }
-        let whereClause = predicates.isEmpty
-            ? ""
-            : " WHERE \(predicates.joined(separator: " AND "))"
-        let rows = try database.query(
+        return try database.mapQuery(
             sql: """
-            SELECT fingerprint, observed_at_ms, thread_id, turn_id, kind, name,
-                   source_kind, source_file_id, source_offset
-            FROM activity_events\(whereClause)
-            ORDER BY observed_at_ms, fingerprint
+            SELECT thread_id, turn_id, kind, name, source_kind,
+                   SUM(CASE WHEN observed_at_ms >= ? THEN 1 ELSE 0 END) AS today_count,
+                   SUM(CASE WHEN observed_at_ms >= ? THEN 1 ELSE 0 END) AS seven_day_count,
+                   SUM(CASE WHEN observed_at_ms >= ? THEN 1 ELSE 0 END) AS thirty_day_count,
+                   COUNT(*) AS all_time_count
+            FROM activity_events
+            WHERE \(predicates.joined(separator: " AND "))
+            GROUP BY thread_id, turn_id, kind, name, source_kind
             """,
             bindings: bindings
-        )
-        return try rows.map { values in
+        ) { values in
             let row = SQLiteRow(table: "activity_events", values: values)
-            return StoredActivityEvent(
-                fingerprint: try row.requiredString("fingerprint"),
-                observedAtMilliseconds: try row.requiredInt64("observed_at_ms"),
+            _ = try row.requiredEnum("source_kind", as: CodexSourceKind.self)
+            return StoredDashboardActivityCount(
                 threadID: try row.requiredString("thread_id"),
                 turnID: try row.optionalString("turn_id"),
                 kind: try row.requiredEnum("kind", as: ActivityKind.self),
                 name: try row.requiredString("name"),
-                sourceKind: try row.requiredEnum("source_kind", as: CodexSourceKind.self),
-                sourceFileID: try row.requiredString("source_file_id"),
-                sourceOffset: try row.requiredInt64("source_offset")
+                today: Int(clamping: try row.requiredInt64("today_count")),
+                sevenDays: Int(clamping: try row.requiredInt64("seven_day_count")),
+                thirtyDays: Int(clamping: try row.requiredInt64("thirty_day_count")),
+                allTime: Int(clamping: try row.requiredInt64("all_time_count"))
             )
         }
+    }
+
+    func spawnActivities(toMilliseconds: Int64, channel: UsageChannel = .all) throws -> [StoredSpawnActivity] {
+        var predicates = [
+            "kind = 'tool'", "name = 'spawn_agent'", "turn_id IS NOT NULL", "turn_id <> ''", "observed_at_ms < ?"
+        ]
+        var bindings: [SQLiteValue] = [.integer(toMilliseconds)]
+        appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
+        return try database.mapQuery(sql: """
+            SELECT thread_id, turn_id, observed_at_ms FROM activity_events
+            WHERE \(predicates.joined(separator: " AND "))
+            ORDER BY observed_at_ms, fingerprint
+            """, bindings: bindings) { values in
+                let row = SQLiteRow(table: "activity_events", values: values)
+                return StoredSpawnActivity(
+                    threadID: try row.requiredString("thread_id"),
+                    turnID: try row.requiredString("turn_id"),
+                    observedAtMilliseconds: try row.requiredInt64("observed_at_ms")
+                )
+            }
     }
 
     func resetImportedData(provider: UsageProvider = .codex) throws {
@@ -952,7 +985,7 @@ final class UsageStore: @unchecked Sendable {
             bindings.append(.integer(toMilliseconds))
         }
         let whereClause = predicates.isEmpty ? "" : " WHERE \(predicates.joined(separator: " AND "))"
-        let rows = try database.query(
+        return try database.mapQuery(
             sql: """
             SELECT fingerprint, provider, source_kind, observed_at_ms, thread_id, turn_id, model, plan, plan_raw, plan_is_inferred,
                    uncached_input_tokens, cached_input_tokens, visible_output_tokens,
@@ -962,8 +995,7 @@ final class UsageStore: @unchecked Sendable {
             ORDER BY observed_at_ms, fingerprint
             """,
             bindings: bindings
-        )
-        return try rows.map { values in
+        ) { values in
             let row = SQLiteRow(table: "usage_events", values: values)
             return StoredUsageQueryRow(
                 fingerprint: try row.requiredString("fingerprint"),
@@ -1000,13 +1032,34 @@ final class UsageStore: @unchecked Sendable {
         }
     }
 
-    func turnLifecycleEvents() throws -> [StoredTurnLifecycleQueryRow] {
+    func latestExplicitCodexPlan() throws -> PlanKind? {
+        try database.firstMappedQuery(sql: """
+            SELECT plan, plan_raw, plan_is_inferred FROM usage_events
+            WHERE provider = 'codex'
+            ORDER BY observed_at_ms DESC, fingerprint DESC
+            """) { values in
+                let plan = try SQLitePlanResolution.from(row: SQLiteRow(table: "usage_events", values: values))
+                return plan.isInferred ? nil : plan.kind
+            }
+    }
+
+    func turnLifecycleEvents(
+        toMilliseconds: Int64? = nil,
+        channel: UsageChannel = .all
+    ) throws -> [StoredTurnLifecycleQueryRow] {
+        var predicates = ["turn_id IS NOT NULL", "turn_id <> ''"]
+        var bindings: [SQLiteValue] = []
+        appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
+        if let toMilliseconds {
+            predicates.append("observed_at_ms < ?")
+            bindings.append(.integer(toMilliseconds))
+        }
         let rows = try database.query(sql: """
             SELECT thread_id, turn_id, observed_at_ms, kind, provider
             FROM session_state_events
-            WHERE turn_id IS NOT NULL AND turn_id <> ''
+            WHERE \(predicates.joined(separator: " AND "))
             ORDER BY observed_at_ms, fingerprint
-            """)
+            """, bindings: bindings)
         return try rows.map { values in
             let row = SQLiteRow(table: "session_state_events", values: values)
             return StoredTurnLifecycleQueryRow(
@@ -1019,8 +1072,12 @@ final class UsageStore: @unchecked Sendable {
         }
     }
 
-    func sessions() throws -> [StoredSession] {
-        let rows = try database.query(sql: "SELECT * FROM sessions ORDER BY thread_id")
+    func sessions(channel: UsageChannel = .all) throws -> [StoredSession] {
+        var predicates: [String] = []
+        var bindings: [SQLiteValue] = []
+        appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
+        let whereClause = predicates.isEmpty ? "" : " WHERE \(predicates.joined(separator: " AND "))"
+        let rows = try database.query(sql: "SELECT * FROM sessions\(whereClause) ORDER BY thread_id", bindings: bindings)
         return try rows.map { try storedSession(from: SQLiteRow(table: "sessions", values: $0)) }
     }
 

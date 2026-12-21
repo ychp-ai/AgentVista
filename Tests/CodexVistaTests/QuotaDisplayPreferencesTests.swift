@@ -135,6 +135,31 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
         XCTAssertEqual(AntigravityPlanPreference.load(from: defaults), .unspecified)
     }
 
+    func testAntigravityPlanPickerShowsReferencePricesAndBillingTerms() {
+        let expectedPrices: [(AntigravityPlanPreference, String)] = [
+            (.free, "$0/月"),
+            (.plus, "$4.99/月"),
+            (.pro, "$19.99/月"),
+            (.ultra5x, "$99.99/月"),
+            (.ultra20x, "$199.99/月"),
+            (.teamStandard, "年付 $20/席/月起"),
+            (.teamPremium, "年付 $100/席/月起"),
+            (.enterprise, "年付 $30/席/月起")
+        ]
+        for (plan, price) in expectedPrices {
+            XCTAssertTrue(plan.pickerTitle.contains(price), "\(plan.title) 缺少参考价格")
+            XCTAssertTrue(plan.detail.contains(price), "\(plan.title) 缺少已选套餐价格")
+        }
+        XCTAssertTrue(AntigravityPlanPreference.teamStandard.detail.contains("月付 $25/席/月"))
+        XCTAssertTrue(AntigravityPlanPreference.teamPremium.detail.contains("月付 $125/席/月"))
+        XCTAssertTrue(AntigravityPlanPreference.enterprise.detail.contains("月付 $35/席/月起"))
+        XCTAssertTrue(AntigravityPlanPreference.enterprise.detail.contains("按量计费"))
+        XCTAssertTrue(AntigravityPlanPreference.proTrial.pickerTitle.contains("试用价因活动而异"))
+        XCTAssertTrue(AntigravityPlanPreference.other.pickerTitle.contains("价格因方案而异"))
+        XCTAssertEqual(AntigravityPlanPreference.unspecified.pickerTitle, "未设置")
+        XCTAssertEqual(AntigravityPlanPreference.pro.providerLabel("AGY"), "AGY · Google AI Pro（手动）")
+    }
+
     func testQuotaPreferencesAreIndependentAndPreserveExistingDefaults() {
         let suite = "QuotaDisplayPreferences-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

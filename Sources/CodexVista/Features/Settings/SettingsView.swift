@@ -717,7 +717,7 @@ struct SettingsView: View {
                     ) {
                         Picker("Antigravity 当前套餐", selection: $antigravityPlanRaw) {
                             ForEach(AntigravityPlanPreference.allCases) { plan in
-                                Text(plan.title).tag(plan.rawValue)
+                                Text(plan.pickerTitle).tag(plan.rawValue)
                             }
                         }
                         .labelsHidden()
@@ -726,11 +726,13 @@ struct SettingsView: View {
                 }
                 .settingsCard()
                 HStack {
-                    Text("手动选择仅用于展示；价格和额度以官方为准。")
+                    Text("手动选择仅用于展示；价格为美国参考价。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Link("官方套餐说明", destination: URL(string: "https://antigravity.google/docs/plans/")!)
+                    Link("Google AI 价格", destination: URL(string: "https://gemini.google/us/subscriptions/")!)
+                        .foregroundStyle(CodexVistaTheme.dashboardAccent)
+                    Link("AGY 价格", destination: URL(string: "https://antigravity.google/pricing/")!)
                         .foregroundStyle(CodexVistaTheme.dashboardAccent)
                 }
                 .padding(.horizontal, 4)

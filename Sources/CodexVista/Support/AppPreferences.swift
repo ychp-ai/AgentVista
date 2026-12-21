@@ -66,16 +66,39 @@ enum AntigravityPlanPreference: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    var priceSummary: String {
+        switch self {
+        case .unspecified: "未设置"
+        case .free: "$0/月"
+        case .plus: "$4.99/月"
+        case .proTrial: "试用价因活动而异"
+        case .pro: "$19.99/月"
+        case .ultra5x: "$99.99/月"
+        case .ultra20x: "$199.99/月"
+        case .teamStandard: "年付 $20/席/月起"
+        case .teamPremium: "年付 $100/席/月起"
+        case .enterprise: "年付 $30/席/月起"
+        case .other: "价格因方案而异"
+        }
+    }
+
+    var pickerTitle: String {
+        guard self != .unspecified else { return title }
+        return "\(title) · \(priceSummary)"
+    }
+
     var detail: String {
         switch self {
         case .unspecified: "agy usage 未返回套餐字段，请按账户实际情况选择"
-        case .free: "免费 · 基础额度通常按周刷新"
-        case .plus: "美国参考价 $4.99/月 · 额度通常按周刷新"
-        case .proTrial: "普通试用的权益可能低于付费 Pro"
-        case .pro: "美国参考价 $19.99/月 · 通常每 5 小时刷新并受周额度限制"
-        case .ultra5x: "美国参考价 $99.99/月 · 通常每 5 小时刷新并受周额度限制"
-        case .ultra20x: "美国参考价 $199.99/月 · 通常每 5 小时刷新并受周额度限制"
-        case .teamStandard, .teamPremium, .enterprise, .other: "额度和权益以账户及官方说明为准"
+        case .free: "美国参考价 \(priceSummary) · 基础额度通常按周刷新"
+        case .plus: "美国参考价 \(priceSummary) · 额度通常按周刷新"
+        case .proTrial: "试用价因活动而异 · 权益可能低于付费 Pro"
+        case .pro, .ultra5x, .ultra20x:
+            "美国参考价 \(priceSummary) · 通常每 5 小时刷新并受周额度限制"
+        case .teamStandard: "美国参考价 \(priceSummary) · 月付 $25/席/月"
+        case .teamPremium: "美国参考价 \(priceSummary) · 月付 $125/席/月"
+        case .enterprise: "美国参考价 \(priceSummary) · 月付 $35/席/月起 · 也可按量计费"
+        case .other: "价格因方案而异 · 额度和权益以账户及官方说明为准"
         }
     }
 

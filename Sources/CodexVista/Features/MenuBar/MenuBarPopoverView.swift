@@ -393,7 +393,7 @@ struct MenuBarPopoverView: View {
                     Task { await store.refresh() }
                 }
                 .buttonStyle(.bordered)
-                .disabled(store.isRefreshing)
+                .disabled(store.isRefreshing || store.isChannelLoading)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 136)
@@ -414,7 +414,8 @@ struct MenuBarPopoverView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("CodexVista")
                     .font(CodexVistaTheme.headingFont(size: 14.5))
-                Text(store.selectedChannel == .noneSelected ? "请选择渠道" : MenuBarUpdateText.text(for: store.state))
+                Text(store.selectedChannel == .noneSelected ? "请选择渠道"
+                    : store.isChannelLoading ? "正在更新渠道数据" : MenuBarUpdateText.text(for: store.state))
                     .font(.system(size: 10.5))
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                     .lineLimit(1)
@@ -431,7 +432,7 @@ struct MenuBarPopoverView: View {
                     RoundedRectangle(cornerRadius: CodexVistaTheme.cornerRadius(8))
                         .fill(CodexVistaTheme.dashboardControlBackground)
 
-                    if store.isRefreshing {
+                    if store.isRefreshing || store.isChannelLoading {
                         ProgressView()
                             .controlSize(.small)
                             .tint(CodexVistaTheme.accent)
@@ -443,9 +444,9 @@ struct MenuBarPopoverView: View {
                 .frame(width: 30, height: 30)
             }
             .buttonStyle(.plain)
-            .disabled(store.isRefreshing)
-            .accessibilityLabel(store.isRefreshing ? "正在刷新" : "刷新")
-            .help(store.isRefreshing ? "正在刷新" : "刷新")
+            .disabled(store.isRefreshing || store.isChannelLoading)
+            .accessibilityLabel(store.isRefreshing ? "正在刷新" : store.isChannelLoading ? "正在更新渠道数据" : "刷新")
+            .help(store.isRefreshing ? "正在刷新" : store.isChannelLoading ? "正在更新渠道数据" : "刷新")
         }
     }
 

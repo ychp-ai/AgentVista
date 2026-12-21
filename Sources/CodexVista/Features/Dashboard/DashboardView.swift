@@ -128,12 +128,12 @@ struct DashboardView: View {
                 Task { await store.refresh() }
             } label: {
                 DashboardRefreshButtonLabel(
-                    isRefreshing: store.isRefreshing,
+                    isRefreshing: store.isRefreshing || store.isChannelLoading,
                     badge: refreshButtonBadge
                 )
                 .accessibilityHidden(true)
             }
-            .disabled(store.isRefreshing)
+            .disabled(store.isRefreshing || store.isChannelLoading)
             .keyboardShortcut("r", modifiers: .command)
             .accessibilityLabel(refreshButtonAccessibilityLabel)
             .accessibilityHint(refreshButtonHelp)
@@ -165,7 +165,7 @@ struct DashboardView: View {
     }
 
     private var refreshButtonBadge: DashboardRefreshBadge? {
-        guard !store.isRefreshing else { return nil }
+        guard !store.isRefreshing && !store.isChannelLoading else { return nil }
         if let refreshButtonStatus {
             return refreshButtonStatus.badge
         }
@@ -179,6 +179,9 @@ struct DashboardView: View {
     private var refreshButtonHelp: String {
         if store.isRefreshing {
             return "正在重新读取本机数据"
+        }
+        if store.isChannelLoading {
+            return "正在更新所选渠道的数据"
         }
         if let refreshButtonStatus {
             return refreshButtonStatus.buttonHelp
@@ -194,6 +197,9 @@ struct DashboardView: View {
     private var refreshButtonTooltipTitle: String {
         if store.isRefreshing {
             return "正在刷新"
+        }
+        if store.isChannelLoading {
+            return "正在更新渠道"
         }
         return switch store.state {
         case .loaded: "数据已刷新"
@@ -211,6 +217,9 @@ struct DashboardView: View {
     private var refreshButtonAccessibilityLabel: String {
         if store.isRefreshing {
             return "正在刷新本机数据"
+        }
+        if store.isChannelLoading {
+            return "正在更新渠道数据"
         }
         return switch store.state {
         case .loaded(let snapshot, _): "\(snapshot.updatedText)，再次刷新"
@@ -232,7 +241,7 @@ struct DashboardView: View {
             Text(description)
         } actions: {
             Button("刷新数据") { Task { await store.refresh() } }
-                .disabled(store.isRefreshing)
+                .disabled(store.isRefreshing || store.isChannelLoading)
             SettingsLink { Text("打开设置") }
         }
         .frame(

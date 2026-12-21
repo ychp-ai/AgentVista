@@ -83,6 +83,80 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_030)
     }
 
+    func testChannelCacheShowsMatchingDataImmediatelyAndRefreshesAfterAggregateChanges() async {
+        let client = CachingChannelDashboardDataClient()
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        store.selectChannel(.antigravity)
+        await eventually { store.snapshot?.todayTokens == 400 }
+
+        store.selectChannel(.all)
+        store.selectChannel(.antigravity)
+        XCTAssertEqual(store.snapshot?.channel, .antigravity)
+        XCTAssertEqual(store.snapshot?.todayTokens, 400)
+        XCTAssertFalse(store.isChannelLoading)
+        let cachedQueryCount = await client.channelQueryCount
+        XCTAssertEqual(cachedQueryCount, 1)
+
+        store.selectChannel(.all)
+        await store.refresh()
+        await client.pauseNextChannelQuery()
+        store.selectChannel(.antigravity)
+        XCTAssertEqual(store.snapshot?.todayTokens, 400)
+        XCTAssertTrue(store.isChannelLoading)
+        await eventually { await client.channelQueryIsPaused }
+        await client.resumeChannelQuery()
+        await eventually { store.snapshot?.todayTokens == 450 && !store.isChannelLoading }
+        let refreshedQueryCount = await client.channelQueryCount
+        XCTAssertEqual(refreshedQueryCount, 2)
+    }
+
+    func testExpiredQuotaIsNotReusedFromChannelCache() async {
+        let expiredQuota = QuotaSnapshot(
+            id: "agy-7d", title: "7d", remaining: 0.5, resetText: "",
+            resetsAt: Date(timeIntervalSince1970: 1), provider: .antigravity
+        )
+        let client = CachingChannelDashboardDataClient(quota: expiredQuota)
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        store.selectChannel(.antigravity)
+        await eventually { store.snapshot?.channel == .antigravity }
+        store.selectChannel(.all)
+        await client.pauseNextChannelQuery()
+        store.selectChannel(.antigravity)
+        XCTAssertNil(store.snapshot)
+        XCTAssertTrue(store.isChannelLoading)
+        await eventually { await client.channelQueryIsPaused }
+        await client.resumeChannelQuery()
+        await eventually { !store.isChannelLoading }
+    }
+
+    func testPreferenceChangesDiscardCachedChannelSnapshots() async {
+        let client = CachingChannelDashboardDataClient()
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        store.selectChannel(.antigravity)
+        await eventually { store.snapshot?.channel == .antigravity }
+        store.selectChannel(.all)
+
+        await store.subscriptionPreferenceDidChange()
+        await client.pauseNextChannelQuery()
+        store.selectChannel(.antigravity)
+        XCTAssertNil(store.snapshot)
+        await eventually { await client.channelQueryIsPaused }
+        await client.resumeChannelQuery()
+        await eventually { !store.isChannelLoading }
+        store.selectChannel(.all)
+
+        await store.antigravityCollectionPreferenceDidChange(isEnabled: false)
+        await client.pauseNextChannelQuery()
+        store.selectChannel(.antigravity)
+        XCTAssertNil(store.snapshot)
+        await eventually { await client.channelQueryIsPaused }
+        await client.resumeChannelQuery()
+        await eventually { !store.isChannelLoading }
+    }
+
     func testMenuBarOutputTokenRateKeepsLastCompletedReplyEvenWhenRefreshIsStale() {
         let rate = OutputTokenRate(outputTokens: 600, durationMilliseconds: 30_000,
                                         measuredAt: Date(timeIntervalSince1970: 0))
@@ -1025,6 +1099,46 @@ final class DashboardStoreTests: XCTestCase {
         _ = try await holder.value
     }
 
+    func testChannelQueryIsPrioritizedOverQueuedBackgroundQuery() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DashboardChannelPriority-\(UUID().uuidString)", isDirectory: true)
+        let codexRoot = directory.appendingPathComponent("synthetic-codex", isDirectory: true)
+        let databaseURL = directory.appendingPathComponent("synthetic-app-support/CodexVista.sqlite")
+        try FileManager.default.createDirectory(at: codexRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let probe = ChannelPriorityProbe()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: codexRoot,
+            databaseURL: databaseURL,
+            beforeImport: { scope in await probe.pauseForegroundImport(scope) },
+            beforeQuery: { await probe.recordQuery(DashboardQueryTaskContext.label) }
+        )
+
+        let holder = Task {
+            try await DashboardQueryTaskContext.$label.withValue("holder") { try await client.refreshUsage() }
+        }
+        await eventually { await probe.foregroundImportIsPaused }
+        let background = Task {
+            await probe.markStarted("background")
+            return try await DashboardQueryTaskContext.$label.withValue("background") { try await client.loadCached() }
+        }
+        await eventually { await probe.hasStarted("background") }
+        for _ in 0..<200 { await Task.yield() }
+        let interactive = Task {
+            await probe.markStarted("interactive")
+            return try await DashboardQueryTaskContext.$label.withValue("interactive") {
+                try await client.loadCached(channel: .antigravity)
+            }
+        }
+        await eventually { await probe.hasStarted("interactive") }
+        for _ in 0..<200 { await Task.yield() }
+        await probe.resumeForegroundImport()
+
+        _ = try await (holder.value, background.value, interactive.value)
+        let queryOrder = await probe.queryOrder
+        XCTAssertEqual(queryOrder, ["holder", "interactive", "background"])
+    }
+
     func testCachedZeroUsageWithPersistedCurrentMalformedFileFailsInsteadOfEmpty() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("DashboardStoreCachedHealth-\(UUID().uuidString)", isDirectory: true)
@@ -1183,6 +1297,47 @@ private enum FakeClientError: Error, Sendable {
     case fixture
 
     var sensitiveText: String { "fixture-secret" }
+}
+
+private actor CachingChannelDashboardDataClient: DashboardDataClient {
+    private let quota: QuotaSnapshot?
+    private var refreshed = false
+    private var shouldPauseChannelQuery = false
+    private var channelContinuation: CheckedContinuation<Void, Never>?
+    private(set) var channelQueryCount = 0
+    var channelQueryIsPaused: Bool { channelContinuation != nil }
+
+    init(quota: QuotaSnapshot? = nil) { self.quota = quota }
+
+    func loadCached() async throws -> DashboardDataResult {
+        .loaded(.fixture(todayTokens: refreshed ? 1_100 : 1_000), .fixture)
+    }
+
+    func loadCached(channel: UsageChannel) async throws -> DashboardDataResult {
+        channelQueryCount += 1
+        if shouldPauseChannelQuery {
+            shouldPauseChannelQuery = false
+            await withCheckedContinuation { channelContinuation = $0 }
+        }
+        return .loaded(.fixture(todayTokens: refreshed ? 450 : 400,
+                                quotas: quota.map { [$0] } ?? [], channel: channel), .fixture)
+    }
+
+    func refreshUsage() async throws -> DashboardDataResult {
+        refreshed = true
+        return try await loadCached()
+    }
+
+    func backfillHistory() async throws -> DashboardDataResult { try await loadCached() }
+    func rebuildFromLocalData(progress: @escaping CodexImportProgressHandler) async throws -> DashboardDataResult {
+        try await loadCached()
+    }
+
+    func pauseNextChannelQuery() { shouldPauseChannelQuery = true }
+    func resumeChannelQuery() {
+        channelContinuation?.resume()
+        channelContinuation = nil
+    }
 }
 
 private actor ContendedChannelDashboardDataClient: DashboardDataClient {
@@ -1390,6 +1545,31 @@ private actor SuspendedSleeper {
         guard let continuation = continuations.removeValue(forKey: id) else { return }
         cancellationCount += 1
         continuation.resume(throwing: CancellationError())
+    }
+}
+
+private enum DashboardQueryTaskContext {
+    @TaskLocal static var label = ""
+}
+
+private actor ChannelPriorityProbe {
+    private var foregroundContinuation: CheckedContinuation<Void, Never>?
+    private var started: Set<String> = []
+    private(set) var foregroundImportIsPaused = false
+    private(set) var queryOrder: [String] = []
+
+    func pauseForegroundImport(_ scope: ImportScope) async {
+        guard scope == .foreground else { return }
+        foregroundImportIsPaused = true
+        await withCheckedContinuation { foregroundContinuation = $0 }
+    }
+
+    func markStarted(_ label: String) { started.insert(label) }
+    func hasStarted(_ label: String) -> Bool { started.contains(label) }
+    func recordQuery(_ label: String) { queryOrder.append(label) }
+    func resumeForegroundImport() {
+        foregroundContinuation?.resume()
+        foregroundContinuation = nil
     }
 }
 

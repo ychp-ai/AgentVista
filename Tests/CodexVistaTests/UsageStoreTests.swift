@@ -3,6 +3,33 @@ import XCTest
 @testable import CodexVista
 
 final class UsageStoreTests: XCTestCase {
+    func testDashboardActivityAggregationIsolatesChannelsAndPreservesSpawnBoundaries() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "codex", total: 100, activityName: "spawn_agent"))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 200, activityName: "spawn_agent"))
+
+        func counts(_ channel: UsageChannel, end: Int64) throws -> [StoredDashboardActivityCount] {
+            try store.dashboardActivityCounts(todayStart: 2_000, sevenDayStart: 1_000, thirtyDayStart: 0,
+                                              toMilliseconds: end, channel: channel)
+        }
+        XCTAssertTrue(try counts(.codex, end: 2_000).isEmpty)
+        let codex = try XCTUnwrap(counts(.codex, end: 2_001).first)
+        XCTAssertEqual(codex.threadID, "thread-codex")
+        XCTAssertEqual([codex.today, codex.sevenDays, codex.thirtyDays, codex.allTime], [1, 1, 1, 1])
+        XCTAssertEqual(try counts(.antigravity, end: 2_001).map(\.threadID), ["thread-agy"])
+        XCTAssertEqual(try counts(.all, end: 2_001).count, 2)
+        XCTAssertTrue(try counts(.noneSelected, end: 2_001).isEmpty)
+        XCTAssertTrue(try store.spawnActivities(toMilliseconds: 2_000, channel: .codex).isEmpty)
+        XCTAssertEqual(try store.spawnActivities(toMilliseconds: 2_001, channel: .codex).map(\.threadID),
+                       ["thread-codex"])
+
+        let database = try SQLiteDatabase(url: url)
+        try database.execute(sql: "UPDATE activity_events SET source_kind = 'future-source' WHERE provider = 'codex'")
+        XCTAssertEqual(try counts(.antigravity, end: 2_001).count, 1)
+        XCTAssertThrowsError(try counts(.codex, end: 2_001))
+    }
+
     func testChannelFilteringKeepsUsageAndSharedQuotasInTheirCorrectScopes() throws {
         let url = temporaryDatabaseURL()
         let store = try UsageStore(databaseURL: url)
@@ -30,6 +57,8 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(codex.todayTokens, 300)
         XCTAssertEqual(agy.todayTokens, 1_200)
         XCTAssertEqual(empty.todayTokens, 0)
+        XCTAssertEqual(agy.planName, all.planName)
+        XCTAssertEqual(empty.planName, all.planName)
         XCTAssertTrue(empty.quotas.isEmpty)
         XCTAssertTrue(empty.activityRankings.today.tools.isEmpty)
         XCTAssertEqual(codex.workspaceUsage.allTime.totalTokens, 300)
@@ -53,6 +82,57 @@ final class UsageStoreTests: XCTestCase {
         )
         let threadIDs = isolatedChild.workspaceUsage.allTime.entries.flatMap { $0.conversations.map(\.shortThreadID) }
         XCTAssertTrue(threadIDs.contains(ThreadDisplayIdentifier.make(from: "thread-orca")))
+    }
+
+    func testSingleChannelIgnoresOtherProvidersMalformedUsageAndKeepsCodexPlan() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "codex", total: 100))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 200))
+        let database = try SQLiteDatabase(url: url)
+        try database.execute(sql: "UPDATE usage_events SET total_tokens = 'invalid' WHERE provider = 'codex'")
+
+        let query = DashboardQueryService(store: store)
+        let now = Date(timeIntervalSince1970: 3_601)
+        let agy = try query.snapshot(now: now, calendar: CodexUsageCalendar.utc, channel: .antigravity)
+        XCTAssertEqual(agy.todayTokens, 200)
+        XCTAssertEqual(agy.planName, "Plus")
+        XCTAssertThrowsError(try query.snapshot(now: now, calendar: CodexUsageCalendar.utc, channel: .all))
+    }
+
+    func testChannelSessionAndLifecycleQueriesRespectProviderAndTimeBoundaries() throws {
+        let store = try UsageStore(databaseURL: temporaryDatabaseURL())
+        try store.commit(providerBatch(.codex, id: "codex", total: 100))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 200))
+
+        XCTAssertEqual(try store.sessions(channel: .antigravity).map(\.threadID), ["thread-agy"])
+        XCTAssertTrue(try store.sessions(channel: .noneSelected).isEmpty)
+        XCTAssertTrue(try store.turnLifecycleEvents(toMilliseconds: 2_000, channel: .antigravity).isEmpty)
+        XCTAssertEqual(
+            try store.turnLifecycleEvents(toMilliseconds: 2_001, channel: .antigravity).map(\.threadID),
+            ["thread-agy"]
+        )
+        XCTAssertEqual(try store.turnLifecycleEvents(channel: .codex).map(\.threadID), ["thread-codex"])
+    }
+
+    func testSingleChannelUsesLatestExplicitCodexPlanWithTimestampTies() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "a", total: 100))
+        try store.commit(providerBatch(.codex, id: "z", total: 100))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 200))
+        let database = try SQLiteDatabase(url: url)
+        try database.execute(sql: """
+            UPDATE usage_events SET plan = 'free', plan_raw = 'prolite', plan_is_inferred = 1
+            WHERE fingerprint = 'usage-z'
+            """)
+
+        let query = DashboardQueryService(store: store)
+        let now = Date(timeIntervalSince1970: 3_601)
+        XCTAssertEqual(try query.snapshot(now: now, calendar: .current, channel: .all).planName, "Pro 100")
+        XCTAssertEqual(try query.snapshot(now: now, calendar: .current, channel: .antigravity).planName, "Pro 100")
+        try database.execute(sql: "UPDATE usage_events SET plan_raw = 'unknown' WHERE fingerprint = 'usage-z'")
+        XCTAssertEqual(try query.snapshot(now: now, calendar: .current, channel: .antigravity).planName, "Plus")
     }
 
     func testVersionEighteenMigrationPreservesEventsAndCheckpoints() throws {
