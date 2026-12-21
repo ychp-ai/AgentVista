@@ -12,6 +12,7 @@ enum AppPreferenceKeys {
     static let remindsAtFivePercent = "usageReminders.thresholds.five"
     static let usageReminderCheckpoint = "usageReminders.checkpoint.v1"
     static let antigravityCollectionEnabled = "antigravity.collectionEnabled"
+    static let antigravityPlan = "antigravity.manualPlan"
     static let weeklyReminderEnabled = "usageReminders.codexWeekly"
     static let showsFiveHourQuota = "menuBar.showsFiveHourQuota"
     static let showsWeeklyQuota = "menuBar.showsWeeklyQuota"
@@ -31,6 +32,63 @@ struct AntigravityPreferences: Equatable, Sendable {
         return Self(
             isCollectionEnabled: defaults.object(forKey: AppPreferenceKeys.antigravityCollectionEnabled) as? Bool ?? true
         )
+    }
+}
+
+enum AntigravityPlanPreference: String, CaseIterable, Identifiable, Sendable {
+    case unspecified
+    case free
+    case plus
+    case proTrial
+    case pro
+    case ultra5x
+    case ultra20x
+    case teamStandard
+    case teamPremium
+    case enterprise
+    case other
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .unspecified: "未设置"
+        case .free: "Free"
+        case .plus: "Google AI Plus"
+        case .proTrial: "Google AI Pro（普通试用）"
+        case .pro: "Google AI Pro"
+        case .ultra5x: "Google AI Ultra 5x"
+        case .ultra20x: "Google AI Ultra 20x"
+        case .teamStandard: "Gemini Team Standard"
+        case .teamPremium: "Gemini Team Premium"
+        case .enterprise: "Gemini Enterprise"
+        case .other: "其他"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .unspecified: "agy usage 未返回套餐字段，请按账户实际情况选择"
+        case .free: "免费 · 基础额度通常按周刷新"
+        case .plus: "美国参考价 $4.99/月 · 额度通常按周刷新"
+        case .proTrial: "普通试用的权益可能低于付费 Pro"
+        case .pro: "美国参考价 $19.99/月 · 通常每 5 小时刷新并受周额度限制"
+        case .ultra5x: "美国参考价 $99.99/月 · 通常每 5 小时刷新并受周额度限制"
+        case .ultra20x: "美国参考价 $199.99/月 · 通常每 5 小时刷新并受周额度限制"
+        case .teamStandard, .teamPremium, .enterprise, .other: "额度和权益以账户及官方说明为准"
+        }
+    }
+
+    func providerLabel(_ provider: String) -> String {
+        self == .unspecified ? provider : "\(provider) · \(title)（手动）"
+    }
+
+    static func resolved(from rawValue: String) -> Self {
+        Self(rawValue: rawValue) ?? .unspecified
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        resolved(from: defaults.string(forKey: AppPreferenceKeys.antigravityPlan) ?? "")
     }
 }
 

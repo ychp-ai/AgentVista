@@ -693,10 +693,57 @@ final class DashboardWindowSizingView: NSView {
     }
 }
 
+struct DashboardQuotaGroup: Identifiable {
+    let provider: UsageProvider
+    let quotas: [QuotaSnapshot]
+    let unavailableText: String?
+
+    var id: String { provider.rawValue }
+    var itemCount: Int { quotas.count + (unavailableText == nil ? 0 : 1) }
+
+    func limited(to maximum: Int) -> DashboardQuotaGroup {
+        DashboardQuotaGroup(
+            provider: provider,
+            quotas: Array(quotas.prefix(maximum)),
+            unavailableText: quotas.count < maximum ? unavailableText : nil
+        )
+    }
+
+    static func groups(
+        channel: UsageChannel,
+        quotas: [QuotaSnapshot],
+        showsWeekly: Bool
+    ) -> [DashboardQuotaGroup] {
+        [UsageProvider.codex, .antigravity].compactMap { provider in
+            guard channel.includes(provider) else { return nil }
+            let providerQuotas = quotas.filter { $0.provider == provider }
+            let unavailableText: String?
+            if provider == .antigravity && showsWeekly && !providerQuotas.contains(where: { $0.window == .weekly }) {
+                unavailableText = "7d 暂无额度数据"
+            } else if provider == .codex && providerQuotas.isEmpty {
+                unavailableText = "暂无额度数据"
+            } else {
+                unavailableText = nil
+            }
+            guard !providerQuotas.isEmpty || unavailableText != nil else { return nil }
+            return DashboardQuotaGroup(provider: provider, quotas: providerQuotas, unavailableText: unavailableText)
+        }
+    }
+}
+
+private struct DashboardQuotaContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 private struct DashboardContentView: View {
     let snapshot: DashboardSnapshot
     @AppStorage(AppPreferenceKeys.showsFiveHourQuota) private var showsFiveHourQuota = true
     @AppStorage(AppPreferenceKeys.showsWeeklyQuota) private var showsWeeklyQuota = true
+    @AppStorage(AppPreferenceKeys.antigravityPlan) private var antigravityPlanRaw = AntigravityPlanPreference.unspecified.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedRange = TrendRange.defaultRange
     @State private var selectedAnalyticsTab = DashboardAnalyticsTab.defaultTab
@@ -704,9 +751,15 @@ private struct DashboardContentView: View {
     @State private var selectedProjectRange = ActivityRange.defaultRange
     @State private var selectedPeriodID = "today"
     @State private var showsExpandedOverview = true
+    @State private var showsAllQuotas = false
+    @State private var allQuotaContentHeight: CGFloat = 0
 
     private var visibleQuotas: [QuotaSnapshot] {
         snapshot.visibleQuotas(showsFiveHour: showsFiveHourQuota, showsWeekly: showsWeeklyQuota)
+    }
+
+    private var quotaGroups: [DashboardQuotaGroup] {
+        DashboardQuotaGroup.groups(channel: snapshot.channel, quotas: visibleQuotas, showsWeekly: showsWeeklyQuota)
     }
 
     private var quotaUnavailableText: String {
@@ -714,16 +767,11 @@ private struct DashboardContentView: View {
         return snapshot.channel.includes(.antigravity) ? "暂无 Antigravity 官方额度数据" : "暂无额度数据"
     }
 
-    private var missingAntigravityWindows: String? {
-        guard snapshot.channel.includes(.antigravity) else { return nil }
-        var missing: [String] = []
-        if showsFiveHourQuota && !visibleQuotas.contains(where: { $0.provider == .antigravity && $0.window == .fiveHour }) {
-            missing.append("5H")
-        }
-        if showsWeeklyQuota && !visibleQuotas.contains(where: { $0.provider == .antigravity && $0.window == .weekly }) {
-            missing.append("7d")
-        }
-        return missing.isEmpty ? nil : "AGY \(missing.joined(separator: " / ")) 暂无额度数据"
+    private var missingAntigravityWeeklyText: String? {
+        guard snapshot.channel.includes(.antigravity), showsWeeklyQuota,
+              !visibleQuotas.contains(where: { $0.provider == .antigravity && $0.window == .weekly })
+        else { return nil }
+        return "AGY 7d 暂无额度数据"
     }
 
     private var hasSubscriptionCycle: Bool {
@@ -818,8 +866,8 @@ private struct DashboardContentView: View {
                             .help(quota.sourceObservationDescription() ?? "本地观测额度")
                             .accessibilityElement(children: .combine)
                         }
-                        if !visibleQuotas.isEmpty, let missingAntigravityWindows {
-                            Text(missingAntigravityWindows)
+                        if !visibleQuotas.isEmpty, let missingAntigravityWeeklyText {
+                            Text(missingAntigravityWeeklyText)
                                 .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                         }
                     }
@@ -853,10 +901,12 @@ private struct DashboardContentView: View {
 
                 Spacer(minLength: 8)
 
-                quotaIdentityBadge
+                if visibleQuotas.isEmpty || (quotaGroups.count == 1 && quotaGroups[0].itemCount == 1) {
+                    quotaIdentityBadge
+                }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("额度，\(quotaIdentity)")
+            .accessibilityLabel("额度使用")
 
             if visibleQuotas.isEmpty {
                 ContentUnavailableView(
@@ -864,20 +914,8 @@ private struct DashboardContentView: View {
                     systemImage: "chart.donut"
                 )
                 .foregroundStyle(CodexVistaTheme.dashboardMutedText)
-            } else if visibleQuotas.count > 1 {
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(visibleQuotas) { quota in
-                            quotaProgressRow(quota)
-                        }
-                        if let missingAntigravityWindows {
-                            Text(missingAntigravityWindows)
-                                .font(.caption2)
-                                .foregroundStyle(CodexVistaTheme.dashboardMutedText)
-                        }
-                    }
-                    .padding(.top, 4)
-                }
+            } else if quotaGroups.count > 1 || quotaGroups.first?.itemCount != 1 {
+                quotaGroupsOverview
             } else if CodexVistaTheme.isInk {
                 VStack(spacing: 8) {
                     ForEach(visibleQuotas) { quota in
@@ -923,6 +961,153 @@ private struct DashboardContentView: View {
         }
     }
 
+    private var quotaGroupsOverview: some View {
+        let maxItems = quotaGroups.map(\.itemCount).max() ?? 0
+        return ViewThatFits(in: .vertical) {
+            quotaGroupList(quotaGroups)
+
+            if maxItems > 2 {
+                quotaGroupList(quotaGroups.map { $0.limited(to: 2) }, showsMore: true)
+            }
+            if maxItems > 1 {
+                quotaGroupList(quotaGroups.map { $0.limited(to: 1) }, showsMore: true)
+            }
+
+            // Keep the entry point available even at unusually large text sizes.
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(quotaGroups) { group in
+                    quotaGroupHeader(group.provider)
+                }
+                moreQuotasButton
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func quotaGroupList(_ groups: [DashboardQuotaGroup], showsMore: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            quotaGroupCards(groups)
+            if showsMore {
+                moreQuotasButton
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func quotaGroupCards(_ groups: [DashboardQuotaGroup]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(groups) { group in
+                VStack(alignment: .leading, spacing: 7) {
+                    quotaGroupHeader(group.provider)
+                    ForEach(group.quotas) { quota in
+                        quotaProgressRow(quota)
+                    }
+                    if let unavailableText = group.unavailableText {
+                        Text(unavailableText)
+                            .font(.system(size: 10))
+                            .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(CodexVistaTheme.dashboardControlBackground.opacity(0.45),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(CodexVistaTheme.dashboardBorder.opacity(0.7), lineWidth: 0.7)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func quotaGroupHeader(_ provider: UsageProvider) -> some View {
+        let title = provider == .codex
+            ? "Codex · \(snapshot.planName)"
+            : AntigravityPlanPreference.resolved(from: antigravityPlanRaw).providerLabel("Antigravity")
+        return HStack(spacing: 6) {
+            if provider == .codex {
+                Image("CodexIcon")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 16, height: 16)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: "sparkles")
+                    .frame(width: 16, height: 16)
+                    .accessibilityHidden(true)
+            }
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(title)
+        }
+        .foregroundStyle(CodexVistaTheme.dashboardPrimaryText)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var moreQuotasButton: some View {
+        Button {
+            showsAllQuotas.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Text("更多")
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(CodexVistaTheme.dashboardAccent)
+        .accessibilityLabel("查看全部渠道额度")
+        .popover(isPresented: $showsAllQuotas, arrowEdge: .trailing) {
+            allQuotasPopover
+        }
+    }
+
+    private var allQuotasPopover: some View {
+        let screenHeight = NSScreen.main?.visibleFrame.height ?? 700
+        let maxContentHeight = min(420, max(180, screenHeight - 180))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("全部渠道额度")
+                    .font(CodexVistaTheme.headingFont(size: 14))
+                Spacer()
+                Button {
+                    showsAllQuotas = false
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                .accessibilityLabel("关闭额度详情")
+            }
+            Divider()
+            ScrollView(.vertical) {
+                quotaGroupCards(quotaGroups)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: DashboardQuotaContentHeightKey.self, value: geometry.size.height)
+                        }
+                    }
+            }
+            .frame(height: min(allQuotaContentHeight > 0 ? allQuotaContentHeight : 180, maxContentHeight))
+            .onPreferenceChange(DashboardQuotaContentHeightKey.self) { height in
+                if abs(allQuotaContentHeight - height) > 0.5 {
+                    allQuotaContentHeight = height
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 340)
+        .foregroundStyle(CodexVistaTheme.dashboardPrimaryText)
+        .background(CodexVistaTheme.dashboardSurfaceStrong)
+    }
+
     private var quotaIdentityBadge: some View {
         HStack(spacing: 6) {
             if visibleQuotas.contains(where: { $0.provider == .codex }) {
@@ -943,6 +1128,8 @@ private struct DashboardContentView: View {
 
             Text(quotaIdentity)
                 .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .help(quotaIdentity)
         }
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(CodexVistaTheme.dashboardMutedText)
@@ -958,9 +1145,10 @@ private struct DashboardContentView: View {
     private var quotaIdentity: String {
         let hasCodex = visibleQuotas.contains { $0.provider == .codex }
         let hasAGY = visibleQuotas.contains { $0.provider == .antigravity }
-        if hasCodex && hasAGY { return "Codex · \(snapshot.planName) / AGY" }
-        if hasAGY { return "Antigravity" }
-        if !hasCodex && snapshot.channel.includes(.antigravity) { return "Antigravity" }
+        let agyPlan = AntigravityPlanPreference.resolved(from: antigravityPlanRaw)
+        if hasCodex && hasAGY { return "Codex · \(snapshot.planName) / \(agyPlan.providerLabel("AGY"))" }
+        if hasAGY { return agyPlan.providerLabel("Antigravity") }
+        if !hasCodex && snapshot.channel.includes(.antigravity) { return agyPlan.providerLabel("Antigravity") }
         return "Codex · \(snapshot.planName)"
     }
 
@@ -1122,8 +1310,8 @@ private struct DashboardContentView: View {
                         .frame(height: 1)
                 }
             }
-            if let missingAntigravityWindows {
-                Text(missingAntigravityWindows)
+            if let missingAntigravityWeeklyText {
+                Text(missingAntigravityWeeklyText)
                     .font(.caption2)
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                     .padding(.top, 5)

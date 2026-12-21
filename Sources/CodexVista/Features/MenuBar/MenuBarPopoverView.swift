@@ -189,6 +189,7 @@ struct MenuBarPopoverView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AppPreferenceKeys.showsFiveHourQuota) private var showsFiveHourQuota = true
     @AppStorage(AppPreferenceKeys.showsWeeklyQuota) private var showsWeeklyQuota = true
+    @AppStorage(AppPreferenceKeys.antigravityPlan) private var antigravityPlanRaw = AntigravityPlanPreference.unspecified.rawValue
 
     let store: DashboardStore
     let updateService: AppUpdateService
@@ -203,15 +204,9 @@ struct MenuBarPopoverView: View {
         store.snapshot?.visibleQuotas(showsFiveHour: showsFiveHourQuota, showsWeekly: showsWeeklyQuota) ?? []
     }
 
-    private func missingAntigravityWindows(in quotas: [QuotaSnapshot]) -> String? {
-        var missing: [String] = []
-        if showsFiveHourQuota && !quotas.contains(where: { $0.window == .fiveHour }) {
-            missing.append("5H")
-        }
-        if showsWeeklyQuota && !quotas.contains(where: { $0.window == .weekly }) {
-            missing.append("7d")
-        }
-        return missing.isEmpty ? nil : "\(missing.joined(separator: " / ")) 暂无额度数据"
+    private func missingAntigravityWeeklyText(in quotas: [QuotaSnapshot]) -> String? {
+        guard showsWeeklyQuota, !quotas.contains(where: { $0.window == .weekly }) else { return nil }
+        return "7d 暂无额度数据"
     }
 
     init(
@@ -466,7 +461,9 @@ struct MenuBarPopoverView: View {
                     } else {
                         Image(systemName: "sparkles")
                     }
-                    Text(group.provider == .codex ? "Codex · \(store.snapshot?.planName ?? "未检测到")" : "Antigravity")
+                    Text(group.provider == .codex
+                         ? "Codex · \(store.snapshot?.planName ?? "未检测到")"
+                         : AntigravityPlanPreference.resolved(from: antigravityPlanRaw).providerLabel("Antigravity"))
                 }
                 .font(CodexVistaTheme.headingFont(size: 13))
                 Spacer()
@@ -606,7 +603,7 @@ struct MenuBarPopoverView: View {
     @ViewBuilder
     private func quotaSection(_ group: MenuBarQuotaGroup) -> some View {
         let quotas = group.quotas
-        let missingWindows = group.provider == .antigravity ? missingAntigravityWindows(in: quotas) : nil
+        let missingWeeklyText = group.provider == .antigravity ? missingAntigravityWeeklyText(in: quotas) : nil
 
         if quotas.isEmpty {
             HStack(spacing: 8) {
@@ -618,7 +615,7 @@ struct MenuBarPopoverView: View {
                     Text(!showsFiveHourQuota && !showsWeeklyQuota ? "额度显示已关闭" : "暂无可用额度数据")
                         .font(.subheadline.weight(.semibold))
                     Text(!showsFiveHourQuota && !showsWeeklyQuota
-                         ? "在设置中启用额度显示" : missingWindows ?? "等待官方额度数据")
+                         ? "在设置中启用额度显示" : missingWeeklyText ?? "等待官方额度数据")
                         .font(.caption)
                         .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                 }
@@ -631,8 +628,8 @@ struct MenuBarPopoverView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let missingWindows {
-                Text(missingWindows)
+            if let missingWeeklyText {
+                Text(missingWeeklyText)
                     .font(.caption2)
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                     .frame(maxWidth: .infinity, alignment: .leading)

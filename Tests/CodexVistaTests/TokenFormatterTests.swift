@@ -910,10 +910,27 @@ final class StatusItemPresentationTests: XCTestCase {
             configuration: .standard
         )
 
-        XCTAssertEqual(presentation.metrics.map(\.label), ["5H", "7d"])
+        XCTAssertEqual(presentation.metrics.map(\.label), ["Codex 5H", "Codex 7d"])
         XCTAssertEqual(presentation.metrics.map(\.value), ["85%", "84%"])
         XCTAssertEqual(presentation.metrics.map(\.paletteRole), [.fiveHour, .weekly])
         XCTAssertFalse(presentation.label.contains("今日"))
+    }
+
+    func testStatusLabelsIdentifyProvidersAndKeepOtherAntigravityPoolsDistinct() {
+        let codex = QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.9, resetText: "—")
+        let gemini = QuotaSnapshot(id: "agy-gemini-7d", title: "7 天", remaining: 0.6, resetText: "—",
+                                   provider: .antigravity, window: .weekly, group: "Gemini")
+        let thirdParty = QuotaSnapshot(id: "agy-3p-7d", title: "7 天", remaining: 0.4, resetText: "—",
+                                       provider: .antigravity, window: .weekly, group: "3P")
+        let snapshot = DashboardSnapshot(planName: "Pro", updatedText: "", periods: [],
+                                         quotas: [gemini, codex, thirdParty], models: [], dailyUsage: [])
+        let presentation = StatusItemPresentation(snapshot: snapshot, configuration: .standard)
+
+        XCTAssertEqual(presentation.metrics.map(\.label), ["Codex 7d", "AGY 3P 7d", "AGY 7d"])
+        XCTAssertTrue(presentation.label.contains("Codex 7d 90%"))
+        XCTAssertTrue(presentation.label.contains("AGY 7d 60%"))
+        XCTAssertFalse(presentation.label.contains("Gemini"))
+        XCTAssertEqual(gemini.displayTitle, "Antigravity Gemini 7 天")
     }
 
     func testDisabledLivePreviewCollapsesStatusItemToIconOnly() {
@@ -976,6 +993,7 @@ final class StatusItemPresentationTests: XCTestCase {
         XCTAssertEqual(
             visible.imageSize.width,
             StatusItemLayoutMetrics.leadingContentWidth
+                + StatusItemLayoutMetrics.labelWidth("Codex 7d") + 3
                 + StatusItemLayoutMetrics.richValueWidth
                 + StatusItemLayoutMetrics.elementSpacing
                 + StatusItemLayoutMetrics.richResetWidth
@@ -984,6 +1002,7 @@ final class StatusItemPresentationTests: XCTestCase {
         XCTAssertEqual(
             hidden.imageSize.width,
             StatusItemLayoutMetrics.leadingContentWidth
+                + StatusItemLayoutMetrics.labelWidth("Codex 7d") + 3
                 + StatusItemLayoutMetrics.richValueWidth
                 + 2
         )

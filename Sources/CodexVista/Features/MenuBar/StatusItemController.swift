@@ -103,6 +103,23 @@ struct StatusItemMetricPresentation: Equatable, Identifiable {
     let paletteRole: StatusItemQuotaPaletteRole
 }
 
+enum StatusItemQuotaLabel {
+    static func text(for quota: QuotaSnapshot) -> String {
+        let window: String = switch quota.window {
+        case .fiveHour: "5H"
+        case .weekly: "7d"
+        case nil: quota.title
+        }
+        switch quota.provider {
+        case .codex:
+            return "Codex \(window)"
+        case .antigravity:
+            let group = quota.group?.caseInsensitiveCompare("Gemini") == .orderedSame ? nil : quota.group
+            return ["AGY", group, window].compactMap { $0 }.joined(separator: " ")
+        }
+    }
+}
+
 struct StatusItemPresentation: Equatable {
     let metrics: [StatusItemMetricPresentation]
     let imageSize: NSSize
@@ -127,7 +144,7 @@ struct StatusItemPresentation: Equatable {
             let normalized = min(max(fraction, 0), 1)
             return StatusItemMetricPresentation(
                 id: quota.id,
-                label: quota.compactTitle,
+                label: StatusItemQuotaLabel.text(for: quota),
                 value: "\(Int((normalized * 100).rounded()))%",
                 fraction: CGFloat(normalized),
                 resetText: configuration.showsResetCountdown
@@ -151,10 +168,9 @@ struct StatusItemPresentation: Equatable {
                     : StatusItemLayoutMetrics.elementSpacing
                         + StatusItemLayoutMetrics.richResetWidth)
             }
-            let showsLabels = metrics.count > 1 || metrics.first?.id == "5h" || metrics.first?.label.hasPrefix("AGY ") == true
             let metricWidth = metrics.reduce(CGFloat.zero) { width, metric in
                 width + StatusItemLayoutMetrics.richValueWidth
-                    + (showsLabels ? StatusItemLayoutMetrics.labelWidth(metric.label) + 3 : 0)
+                    + StatusItemLayoutMetrics.labelWidth(metric.label) + 3
             }
             imageWidth = StatusItemLayoutMetrics.leadingContentWidth
                 + metricWidth
@@ -236,23 +252,20 @@ struct StatusItemRenderer {
 
     private func drawRich(_ metrics: [StatusItemMetricPresentation]) {
         var x = StatusItemLayoutMetrics.leadingContentWidth
-        let showsPeriodLabels = metrics.count > 1 || metrics.first?.id == "5h" || metrics.first?.label.hasPrefix("AGY ") == true
         for (index, metric) in metrics.enumerated() {
             if index > 0 {
                 x += StatusItemLayoutMetrics.richMetricSpacing
             }
 
-            let labelWidth = showsPeriodLabels ? StatusItemLayoutMetrics.labelWidth(metric.label) : 0
-            if showsPeriodLabels {
-                drawText(
-                    metric.label,
-                    in: NSRect(x: x, y: 4, width: labelWidth, height: 14),
-                    font: .monospacedDigitSystemFont(ofSize: 9.8, weight: .semibold),
-                    color: primaryColor,
-                    alignment: .right
-                )
-            }
-            let valueOffset: CGFloat = showsPeriodLabels ? labelWidth + 3 : 0
+            let labelWidth = StatusItemLayoutMetrics.labelWidth(metric.label)
+            drawText(
+                metric.label,
+                in: NSRect(x: x, y: 4, width: labelWidth, height: 14),
+                font: .monospacedDigitSystemFont(ofSize: 9.8, weight: .semibold),
+                color: primaryColor,
+                alignment: .right
+            )
+            let valueOffset = labelWidth + 3
             drawValuePill(
                 metric.value,
                 fraction: metric.fraction,

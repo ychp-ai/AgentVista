@@ -118,6 +118,23 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
         XCTAssertFalse(AntigravityPreferences.load(from: defaults).isCollectionEnabled)
     }
 
+    func testAntigravityPlanPreferencePersistsManualSelectionAndDoesNotGuessUnknownPlan() {
+        let suite = "AntigravityPlanPreferences-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(AntigravityPlanPreference.load(from: defaults), .unspecified)
+        XCTAssertEqual(AntigravityPlanPreference.load(from: defaults).providerLabel("Antigravity"), "Antigravity")
+
+        defaults.set(AntigravityPlanPreference.pro.rawValue, forKey: AppPreferenceKeys.antigravityPlan)
+        XCTAssertEqual(AntigravityPlanPreference.load(from: defaults), .pro)
+        XCTAssertEqual(AntigravityPlanPreference.load(from: defaults).providerLabel("AGY"), "AGY · Google AI Pro（手动）")
+        XCTAssertTrue(AntigravityPreferences.load(from: defaults).isCollectionEnabled)
+
+        defaults.set("future-plan", forKey: AppPreferenceKeys.antigravityPlan)
+        XCTAssertEqual(AntigravityPlanPreference.load(from: defaults), .unspecified)
+    }
+
     func testQuotaPreferencesAreIndependentAndPreserveExistingDefaults() {
         let suite = "QuotaDisplayPreferences-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -152,6 +169,50 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
         XCTAssertEqual(antigravityOnly.map(\.provider), [.antigravity])
         XCTAssertTrue(antigravityOnly[0].quotas.isEmpty)
         XCTAssertTrue(MenuBarQuotaGroup.groups(channel: .noneSelected, quotas: quotas).isEmpty)
+    }
+
+    func testDashboardQuotaGroupsPreserveProvidersWindowsAndOverflowDetails() {
+        let quotas = [
+            QuotaSnapshot(id: "agy-gemini-5h", title: "5 小时", remaining: 0.6, resetText: "稍后",
+                          provider: .antigravity, window: .fiveHour, group: "Gemini"),
+            QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.9, resetText: "稍后"),
+            QuotaSnapshot(id: "agy-gemini-7d", title: "7 天", remaining: 0.5, resetText: "稍后",
+                          provider: .antigravity, window: .weekly, group: "Gemini"),
+            QuotaSnapshot(id: "agy-3p-7d", title: "7 天", remaining: 0.2, resetText: "稍后",
+                          provider: .antigravity, window: .weekly, group: "Third-party")
+        ]
+        let snapshot = DashboardSnapshot(
+            planName: "Pro", updatedText: "", periods: [], quotas: quotas, models: [], dailyUsage: []
+        )
+        let groups = DashboardQuotaGroup.groups(
+            channel: .all, quotas: snapshot.visibleQuotas(showsFiveHour: true, showsWeekly: true), showsWeekly: true
+        )
+
+        XCTAssertEqual(groups.map(\.provider), [.codex, .antigravity])
+        XCTAssertEqual(groups[0].quotas.map(\.id), ["7d"])
+        XCTAssertEqual(groups[1].quotas.map(\.id), ["agy-gemini-5h", "agy-3p-7d", "agy-gemini-7d"])
+        XCTAssertEqual(groups[1].limited(to: 2).quotas.map(\.id), ["agy-gemini-5h", "agy-3p-7d"])
+        XCTAssertEqual(groups[1].itemCount, 3, "The full group remains available to the popover")
+
+        let weeklyOnly = DashboardQuotaGroup.groups(
+            channel: .antigravity, quotas: snapshot.visibleQuotas(showsFiveHour: false, showsWeekly: true), showsWeekly: true
+        )
+        XCTAssertEqual(weeklyOnly.map(\.provider), [.antigravity])
+        XCTAssertEqual(weeklyOnly[0].quotas.map(\.id), ["agy-3p-7d", "agy-gemini-7d"])
+        XCTAssertTrue(DashboardQuotaGroup.groups(channel: .noneSelected, quotas: quotas, showsWeekly: true).isEmpty)
+    }
+
+    func testDashboardQuotaGroupsOmitMissingFiveHourAndRetainMissingWeeklyInDetails() {
+        let fiveHour = QuotaSnapshot(id: "agy-5h", title: "5 小时", remaining: 0.5, resetText: "稍后",
+                                     provider: .antigravity, window: .fiveHour)
+        let groups = DashboardQuotaGroup.groups(channel: .antigravity, quotas: [fiveHour], showsWeekly: true)
+        XCTAssertEqual(groups[0].unavailableText, "7d 暂无额度数据")
+        XCTAssertNil(groups[0].limited(to: 1).unavailableText)
+        XCTAssertEqual(groups[0].limited(to: 2).unavailableText, "7d 暂无额度数据")
+
+        XCTAssertTrue(DashboardQuotaGroup.groups(channel: .antigravity, quotas: [], showsWeekly: false).isEmpty)
+        let missingWeekly = DashboardQuotaGroup.groups(channel: .antigravity, quotas: [], showsWeekly: true)
+        XCTAssertEqual(missingWeekly[0].unavailableText, "7d 暂无额度数据")
     }
 
     @MainActor

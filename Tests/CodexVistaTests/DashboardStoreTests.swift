@@ -835,6 +835,7 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: true, showsWeekly: false).map(\.id), ["agy-gemini-5h"])
         let status = StatusItemPresentation(snapshot: snapshot, configuration: .standard,
             now: Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertEqual(status.metrics.map(\.label), ["AGY 5H", "Codex 7d", "AGY 7d"])
         XCTAssertEqual(status.metrics.map(\.value), ["65%", "75%", "57%"])
         XCTAssertTrue(status.tooltip.contains("账户未确认"))
         XCTAssertTrue(status.tooltip.contains("分钟前观测"))
@@ -869,7 +870,7 @@ final class DashboardStoreTests: XCTestCase {
         let snapshot = DashboardSnapshot(planName: "Free", updatedText: "", periods: [],
                                          quotas: [codex, antigravity], models: [], dailyUsage: [])
         let presentation = StatusItemPresentation(snapshot: snapshot, configuration: .standard)
-        XCTAssertEqual(presentation.metrics.map(\.label), ["AGY 5H", "7d"])
+        XCTAssertEqual(presentation.metrics.map(\.label), ["AGY 5H", "Codex 7d"])
         XCTAssertEqual(presentation.metrics.map(\.value), ["50%", "75%"])
         XCTAssertEqual(antigravity.remainingDescription, "剩余额度")
         XCTAssertEqual(codex.remainingDescription, "剩余额度")
@@ -886,7 +887,7 @@ final class DashboardStoreTests: XCTestCase {
                 }
             }
         }
-        for (showFiveHour, showWeekly, expected) in [(true, false, ["AGY 5H"]), (false, true, ["7d"])] {
+        for (showFiveHour, showWeekly, expected) in [(true, false, ["AGY 5H"]), (false, true, ["Codex 7d"])] {
             let configuration = MenuBarLabelConfiguration(showsLivePreview: true, quotaDisplay: .remaining,
                                                           showsFiveHour: showFiveHour, showsWeekly: showWeekly,
                                                           showsResetCountdown: false)

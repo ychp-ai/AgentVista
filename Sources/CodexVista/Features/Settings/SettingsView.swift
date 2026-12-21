@@ -98,6 +98,7 @@ struct SettingsView: View {
     @AppStorage(AppPreferenceKeys.showsFiveHourQuota) private var showsFiveHourQuota = true
     @AppStorage(AppPreferenceKeys.showsWeeklyQuota) private var showsWeeklyQuota = true
     @AppStorage(AppPreferenceKeys.antigravityCollectionEnabled) private var antigravityCollectionEnabled = true
+    @AppStorage(AppPreferenceKeys.antigravityPlan) private var antigravityPlanRaw = AntigravityPlanPreference.unspecified.rawValue
     @AppStorage(AppPreferenceKeys.weeklyReminderEnabled) private var weeklyReminderEnabled = true
     @AppStorage(AppPreferenceKeys.summaryPlacement) private var summaryPlacementRaw = SummaryPlacementPreference.menuBar.rawValue
     @AppStorage(AppPreferenceKeys.showsResetCountdown) private var showsResetCountdown = true
@@ -708,6 +709,33 @@ struct SettingsView: View {
                 .padding(.horizontal, 4)
             }
 
+            settingsSection("Antigravity 套餐") {
+                VStack(spacing: 0) {
+                    preferenceRow(
+                        "当前套餐（手动）",
+                        detail: AntigravityPlanPreference.resolved(from: antigravityPlanRaw).detail
+                    ) {
+                        Picker("Antigravity 当前套餐", selection: $antigravityPlanRaw) {
+                            ForEach(AntigravityPlanPreference.allCases) { plan in
+                                Text(plan.title).tag(plan.rawValue)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+                    .padding(.horizontal, Layout.cardHorizontalPadding)
+                }
+                .settingsCard()
+                HStack {
+                    Text("手动选择仅用于展示；价格和额度以官方为准。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Link("官方套餐说明", destination: URL(string: "https://antigravity.google/docs/plans/")!)
+                        .foregroundStyle(CodexVistaTheme.dashboardAccent)
+                }
+                .padding(.horizontal, 4)
+            }
+
             settingsSection("其他计费方式") {
                 VStack(spacing: 0) {
                     settingsRow {
@@ -1214,6 +1242,7 @@ struct SettingsView: View {
         case "软件更新": "arrow.triangle.2.circlepath"
         case "订阅周期": "calendar.badge.clock"
         case "Codex 套餐": "creditcard"
+        case "Antigravity 套餐": "sparkles"
         case "其他计费方式": "dollarsign.circle"
         default: "gearshape"
         }
