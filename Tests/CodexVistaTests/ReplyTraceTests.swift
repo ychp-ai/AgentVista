@@ -442,6 +442,54 @@ final class ReplyTraceTests: XCTestCase {
         return String(decoding: data, as: UTF8.self) + "\n"
     }
 
+    func testAntigravityTraceReadsOnlySelectedNodeContentOnDemand() async throws {
+        let home = try temporaryDirectory()
+        let roots = AntigravitySourceRoots(home: home)
+        let uuid = "2e314ab4-79e6-4fbf-a7c9-c833e8111001"
+        let directory = roots.ide.appendingPathComponent("brain/\(uuid)/.system_generated/logs")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func line(_ fields: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self) + "\n"
+        }
+        let first: [[String: Any]] = [
+            ["type": "USER_INPUT", "step_index": 0, "created_at": "2026-10-09T08:00:00Z", "content": "private prompt"],
+            ["type": "PLANNER_RESPONSE", "step_index": 1, "created_at": "2026-10-09T08:00:01Z", "model": "gemini-4-carbon", "input_tokens": 10, "cache_read_tokens": 5, "output_tokens": 4, "thinking": "private thought", "content": "private answer", "tool_calls": [["name": "read_file", "args": ["Path": "/private/secret"]]]],
+            ["type": "GENERIC", "step_index": 2, "created_at": "2026-10-09T08:00:02Z", "content": "tool result"],
+            ["type": "USER_INPUT", "step_index": 3, "created_at": "2026-10-09T08:00:03Z", "content": "other turn"],
+            ["type": "PLANNER_RESPONSE", "step_index": 4, "created_at": "2026-10-09T08:00:04Z", "input_tokens": 900, "content": "other output"]
+        ]
+        let shortLog = try first.map(line).joined()
+        try shortLog.write(to: directory.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+        let fullLog = shortLog.replacingOccurrences(of: "private answer", with: "full private answer")
+        try fullLog.write(to: directory.appendingPathComponent("transcript_full.jsonl"), atomically: true, encoding: .utf8)
+        let threadID = "agy:\(uuid)"
+        let reply = ProjectReplyUsage(
+            id: "step-0", status: .completed, modelCalls: [], uncachedInputTokens: 10,
+            cachedInputTokens: 5, visibleOutputTokens: 4, reasoningTokens: 0, totalTokens: 19,
+            estimatedCostBreakdown: nil, unpricedModelCount: 0, referencePricedModelCount: 0,
+            startedAtMilliseconds: nil, endedAtMilliseconds: nil, aiWorktimeMilliseconds: 0,
+            lastUsageAtMilliseconds: 0, skillCalls: [], toolCalls: [], traceThreadID: threadID
+        )
+        let service = ReplyTraceService(rootURL: home.appendingPathComponent("empty-codex"), antigravityRoots: roots)
+        let trace = try await service.load(reply: reply)
+        XCTAssertEqual(trace.nodes.count, 3)
+        XCTAssertFalse(String(describing: trace).contains("private"))
+        let model = try XCTUnwrap(trace.nodes.first { $0.kind == .usage })
+        XCTAssertEqual(model.tokens?.totalTokens, 19)
+        let content = try await service.loadContent(node: model)
+        XCTAssertEqual(content.input.first?.text, "private prompt")
+        XCTAssertEqual(content.output.map(\.text), ["private thought", "full private answer"])
+        let tool = try XCTUnwrap(trace.nodes.first { $0.kind == .tool })
+        let toolContent = try await service.loadContent(node: tool)
+        XCTAssertTrue(toolContent.input.first?.text.contains("/private/secret") == true)
+        XCTAssertEqual(toolContent.output.first?.text, "tool result")
+        XCTAssertTrue(toolContent.outputIsEstimated)
+        XCTAssertFalse(String(describing: content).contains("other turn"))
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("transcript_full.jsonl"))
+        let fallback = try await service.loadContent(node: model)
+        XCTAssertEqual(fallback.output.last?.text, "private answer")
+    }
+
     private func temporaryDirectory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appending(path: "ReplyTraceTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

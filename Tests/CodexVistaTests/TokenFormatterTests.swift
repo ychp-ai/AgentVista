@@ -910,9 +910,9 @@ final class StatusItemPresentationTests: XCTestCase {
             configuration: .standard
         )
 
-        XCTAssertEqual(presentation.metrics.map(\.label), ["7d"])
-        XCTAssertEqual(presentation.metrics.map(\.value), ["84%"])
-        XCTAssertEqual(presentation.metrics.map(\.paletteRole), [.weekly])
+        XCTAssertEqual(presentation.metrics.map(\.label), ["5H", "7d"])
+        XCTAssertEqual(presentation.metrics.map(\.value), ["85%", "84%"])
+        XCTAssertEqual(presentation.metrics.map(\.paletteRole), [.fiveHour, .weekly])
         XCTAssertFalse(presentation.label.contains("今日"))
     }
 
@@ -1124,7 +1124,7 @@ final class DashboardSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.fiveHourQuota?.id, "5h")
         XCTAssertEqual(snapshot.weeklyQuota?.id, "7d")
         XCTAssertEqual(snapshot.visibleQuotas.map(\.id), ["5h", "7d"])
-        XCTAssertEqual(snapshot.menuBarQuotaLabel, "7d 84%")
+        XCTAssertEqual(snapshot.menuBarQuotaLabel, "5H 85% · 7d 84%")
     }
 
     func testMissingFiveHourQuotaOnlyExposesWeeklyQuota() {
@@ -1136,7 +1136,17 @@ final class DashboardSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.menuBarQuotaLabel, "7d 84%")
     }
 
-    func testStandardMenuBarLabelIgnoresExhaustedFiveHourQuota() {
+    func testQuotaWindowVisibilityDoesNotChangeStoredSnapshots() {
+        let snapshot = makeSnapshot(quotas: DashboardSnapshot.preview.quotas)
+
+        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: true, showsWeekly: true).map(\.id), ["5h", "7d"])
+        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: true, showsWeekly: false).map(\.id), ["5h"])
+        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: false, showsWeekly: true).map(\.id), ["7d"])
+        XCTAssertTrue(snapshot.visibleQuotas(showsFiveHour: false, showsWeekly: false).isEmpty)
+        XCTAssertEqual(snapshot.quotas.count, 2)
+    }
+
+    func testStandardMenuBarLabelIncludesExhaustedFiveHourQuota() {
         let exhaustedFiveHourQuota = QuotaSnapshot(
             id: "5h",
             title: "5 小时",
@@ -1148,7 +1158,7 @@ final class DashboardSnapshotTests: XCTestCase {
 
         XCTAssertNotNil(snapshot.fiveHourQuota)
         XCTAssertEqual(snapshot.visibleQuotas.map(\.id), ["5h", "7d"])
-        XCTAssertEqual(snapshot.menuBarQuotaLabel, "7d 84%")
+        XCTAssertEqual(snapshot.menuBarQuotaLabel, "5H 0% · 7d 84%")
     }
 
     func testMenuBarConfigurationControlsMetricAndVisibleContent() {

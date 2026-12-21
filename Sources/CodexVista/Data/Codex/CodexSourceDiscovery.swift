@@ -94,6 +94,7 @@ struct CodexSourceDiscovery {
     private let fileManager: FileManager
     private let indexReader: CodexThreadIndexReader
     private let workspaceMetadataReader: CodexWorkspaceMetadataReader
+    private let timestampParser = CodexTimestampParser()
 
     init(
         fileManager: FileManager = .default,
@@ -186,15 +187,15 @@ struct CodexSourceDiscovery {
         var data = Data()
         while data.count < maximumLineBytes {
             guard let chunk = try? stream.read(
-                upToCount: min(64 * 1_024, maximumLineBytes - data.count)
+                upToCount: min(4 * 1_024, maximumLineBytes - data.count)
             ), !chunk.isEmpty else {
                 break
             }
-            data.append(chunk)
-            if let newline = data.firstIndex(of: 0x0A) {
-                data = Data(data[..<newline])
+            if let newline = chunk.firstIndex(of: 0x0A) {
+                data.append(contentsOf: chunk[..<newline])
                 break
             }
+            data.append(chunk)
         }
         guard !data.isEmpty,
               let envelope = try? JSONDecoder().decode(
@@ -217,9 +218,7 @@ struct CodexSourceDiscovery {
     }
 
     private func sessionTimestampMilliseconds(_ rawValue: String) -> Int64? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = formatter.date(from: rawValue) else { return nil }
+        guard let date = timestampParser.date(from: rawValue) else { return nil }
         let milliseconds = date.timeIntervalSince1970 * 1_000
         guard milliseconds.isFinite,
               milliseconds >= Double(Int64.min),

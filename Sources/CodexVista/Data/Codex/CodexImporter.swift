@@ -28,6 +28,25 @@ struct ImportResult: Sendable {
     let issues: [ImportIssue]
     let indexHealth: CodexIndexHealth
     let discoveredFileIDs: [String]?
+    let successfullyProcessedFileIDs: [String]
+
+    init(
+        scope: ImportScope,
+        processedFileCount: Int,
+        skippedFileCount: Int,
+        issues: [ImportIssue],
+        indexHealth: CodexIndexHealth,
+        discoveredFileIDs: [String]?,
+        successfullyProcessedFileIDs: [String] = []
+    ) {
+        self.scope = scope
+        self.processedFileCount = processedFileCount
+        self.skippedFileCount = skippedFileCount
+        self.issues = issues
+        self.indexHealth = indexHealth
+        self.discoveredFileIDs = discoveredFileIDs
+        self.successfullyProcessedFileIDs = successfullyProcessedFileIDs
+    }
 
     var isSuccessful: Bool { issues.isEmpty }
 }
@@ -95,6 +114,8 @@ actor CodexImporter {
     private var attemptedWorkspaceRootRepositories: Set<String> = []
     private var workspaceBindingRepairSignatures: [String: String] = [:]
     private var forkUsageDeduplicator = ForkUsageDeduplicator()
+    private var historicalRetryCursor = 0
+    private static let historicalRetriesPerRefresh = 8
 
     init(
         rootURL: URL,
@@ -123,7 +144,7 @@ actor CodexImporter {
         attemptedWorkspaceRootRepositories = []
         workspaceBindingRepairSignatures = [:]
         do {
-            try store.resetImportedData()
+            try store.resetImportedData(provider: .codex)
         } catch {
             return ImportResult(
                 scope: .history,
@@ -211,12 +232,14 @@ actor CodexImporter {
         }
 
         let selected: [RolloutFile]
+        let retryFileIDs: Set<String>
         do {
+            retryFileIDs = try store.degradedCodexFileIDs()
             if try importedDataRequiresRebuild(for: inventory.rollouts) {
-                try store.resetImportedData()
-                selected = selectedRollouts(from: inventory.rollouts, scope: .history)
+                try store.resetImportedData(provider: .codex)
+                selected = selectedRollouts(from: inventory.rollouts, scope: .history, retryFileIDs: retryFileIDs)
             } else {
-                selected = selectedRollouts(from: inventory.rollouts, scope: scope)
+                selected = selectedRollouts(from: inventory.rollouts, scope: scope, retryFileIDs: retryFileIDs)
             }
         } catch {
             return ImportResult(
@@ -230,6 +253,7 @@ actor CodexImporter {
         }
         var processed = 0
         var skipped = inventory.rollouts.count - selected.count
+        var successfullyProcessedFileIDs: [String] = []
         var completed = 0
         await progress?(.importing(completed: completed, total: selected.count))
         var archiveFacts = seedArchiveFacts(inventory: inventory, issues: &issues)
@@ -237,11 +261,16 @@ actor CodexImporter {
             switch importRollout(
                 rollout,
                 inventory: inventory,
-                archiveFacts: &archiveFacts
+                archiveFacts: &archiveFacts,
+                forceRetry: retryFileIDs.contains(rollout.fileID)
             ) {
             case .processed(let issue):
                 processed += 1
-                if let issue { issues.append(issue) }
+                if let issue {
+                    issues.append(issue)
+                } else {
+                    successfullyProcessedFileIDs.append(rollout.fileID)
+                }
             case .skipped:
                 skipped += 1
             case .failed(let issue):
@@ -264,11 +293,14 @@ actor CodexImporter {
             skippedFileCount: skipped,
             issues: issues,
             indexHealth: inventory.indexHealth,
-            discoveredFileIDs: inventory.rollouts.map(\.fileID)
+            discoveredFileIDs: inventory.rollouts.map(\.fileID),
+            successfullyProcessedFileIDs: successfullyProcessedFileIDs
         )
     }
 
-    private func selectedRollouts(from rollouts: [RolloutFile], scope: ImportScope) -> [RolloutFile] {
+    private func selectedRollouts(
+        from rollouts: [RolloutFile], scope: ImportScope, retryFileIDs: Set<String>
+    ) -> [RolloutFile] {
         let sorted = rollouts.sorted {
             if $0.modificationTimeMilliseconds != $1.modificationTimeMilliseconds {
                 return $0.modificationTimeMilliseconds > $1.modificationTimeMilliseconds
@@ -280,8 +312,23 @@ actor CodexImporter {
         let startOfDay = calendar.startOfDay(for: Date())
         let startMilliseconds = Int64((startOfDay.timeIntervalSince1970 * 1_000).rounded())
         let newestFileID = sorted[0].fileID
-        return sorted.filter {
+        let regularIDs = Set(sorted.lazy.filter {
             $0.modificationTimeMilliseconds >= startMilliseconds || $0.fileID == newestFileID
+        }.map(\.fileID))
+        let historicalRetries = sorted.filter {
+            retryFileIDs.contains($0.fileID) && !regularIDs.contains($0.fileID)
+        }
+        var selectedRetries: Set<String> = []
+        if !historicalRetries.isEmpty {
+            let start = historicalRetryCursor % historicalRetries.count
+            let count = min(Self.historicalRetriesPerRefresh, historicalRetries.count)
+            for offset in 0..<count {
+                selectedRetries.insert(historicalRetries[(start + offset) % historicalRetries.count].fileID)
+            }
+            historicalRetryCursor = (start + count) % historicalRetries.count
+        }
+        return sorted.filter {
+            regularIDs.contains($0.fileID) || selectedRetries.contains($0.fileID)
         }
     }
 
@@ -375,7 +422,8 @@ actor CodexImporter {
     private func importRollout(
         _ rollout: RolloutFile,
         inventory: CodexSourceInventory,
-        archiveFacts: inout [String: ThreadArchiveFact]
+        archiveFacts: inout [String: ThreadArchiveFact],
+        forceRetry: Bool
     ) -> FileImportOutcome {
         let previousFile: FileCheckpoint?
         let storedSessions: [StoredSession]
@@ -390,7 +438,7 @@ actor CodexImporter {
         let recoveredThreadID = previousFile?.threadID ?? rollout.thread?.threadID
         let storedForThread = recoveredThreadID.flatMap { storedByThread[$0] }
         let archiveFact = recoveredThreadID.flatMap { archiveFacts[$0] }
-        if canSkip(
+        if !forceRetry && canSkip(
             rollout,
             previousFile: previousFile,
             storedSession: storedForThread,
@@ -400,11 +448,16 @@ actor CodexImporter {
             return .skipped
         }
 
+        // Discovery snapshots the physical file size. Limit plain JSONL reads to that
+        // boundary so concurrent appends cannot advance a checkpoint past its size.
+        // Compressed offsets are decoded bytes and cannot use a physical boundary.
+        let snapshotEndOffset = RolloutByteStream.isCompressed(rollout.url) ? nil : rollout.fileSize
         let readBatch: JSONLReadBatch
         do {
             readBatch = try reader.read(
                 file: rollout.url,
-                fromOffset: previousFile?.committedOffset ?? 0
+                fromOffset: previousFile?.committedOffset ?? 0,
+                throughOffset: snapshotEndOffset
             )
         } catch {
             return .failed(.init(kind: .read, fileID: rollout.fileID, detail: "read-failed"))
@@ -489,9 +542,10 @@ actor CodexImporter {
         do {
             let initial = activityCommittedOffset == (previousFile?.committedOffset ?? 0)
                 ? readBatch
-                : try reader.read(file: rollout.url, fromOffset: activityCommittedOffset)
+                : try reader.read(file: rollout.url, fromOffset: activityCommittedOffset,
+                                  throughOffset: snapshotEndOffset)
             activityReadBatch = initial.wasTruncated
-                ? try reader.read(file: rollout.url, fromOffset: 0)
+                ? try reader.read(file: rollout.url, fromOffset: 0, throughOffset: snapshotEndOffset)
                 : initial
         } catch {
             activityReadBatch = nil
@@ -521,13 +575,9 @@ actor CodexImporter {
             // Activity records have their own best-effort scanner and checkpoint. Keeping them
             // out of the usage decoder path ensures a future or malformed activity payload can
             // never prevent token, quota, or session history from advancing.
-            if decoder.isResponseItem(line: line.data) {
-                committedOffset = line.endOffset
-                continue
-            }
             let event: CodexDecodedEvent?
             do {
-                event = try decoder.decode(line: line.data)
+                event = try decoder.decodeForStatistics(line: line.data)
             } catch {
                 lineIssue = .init(kind: .decode, fileID: rollout.fileID, detail: "malformed-event")
                 break

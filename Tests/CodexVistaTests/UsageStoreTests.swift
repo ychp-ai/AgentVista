@@ -3,6 +3,293 @@ import XCTest
 @testable import CodexVista
 
 final class UsageStoreTests: XCTestCase {
+    func testChannelFilteringKeepsUsageAndSharedQuotasInTheirCorrectScopes() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "cli", total: 100, source: .cli, activityName: "codex-cli"))
+        try store.commit(providerBatch(.codex, id: "desktop", total: 200, source: .desktop, activityName: "codex-desktop"))
+        try store.commit(providerBatch(.antigravity, id: "ide", total: 300, source: .antigravityIDE, activityName: "agy-ide"))
+        try store.commit(providerBatch(.antigravity, id: "orca", total: 400, source: .antigravityOrca, activityName: "agy-orca"))
+        try store.commit(providerBatch(.antigravity, id: "agy-cli", total: 500, source: .antigravityCLI, activityName: "agy-cli"))
+        let database = try SQLiteDatabase(url: url)
+        try database.execute(sql: "UPDATE quota_snapshots SET resets_at_ms = 100000000 WHERE provider = 'codex'")
+        try database.execute(sql: "UPDATE quota_snapshots SET observed_at_ms = 3000000, remaining = 0.5 WHERE fingerprint = 'quota-desktop'")
+
+        let query = DashboardQueryService(store: store)
+        let now = Date(timeIntervalSince1970: 3_601)
+        func snapshot(_ channel: UsageChannel) throws -> DashboardSnapshot {
+            try query.snapshot(now: now, calendar: CodexUsageCalendar.utc, channel: channel)
+        }
+        let all = try snapshot(.all)
+        let codex = try snapshot(.codex)
+        let agy = try snapshot(.antigravity)
+        let empty = try snapshot(.noneSelected)
+
+        XCTAssertEqual(all.todayTokens, 1_500)
+        XCTAssertEqual(all.quotas.map(\.provider), [.codex])
+        XCTAssertEqual(codex.todayTokens, 300)
+        XCTAssertEqual(agy.todayTokens, 1_200)
+        XCTAssertEqual(empty.todayTokens, 0)
+        XCTAssertTrue(empty.quotas.isEmpty)
+        XCTAssertTrue(empty.activityRankings.today.tools.isEmpty)
+        XCTAssertEqual(codex.workspaceUsage.allTime.totalTokens, 300)
+        XCTAssertEqual(agy.workspaceUsage.allTime.totalTokens, 1_200)
+        XCTAssertEqual(Set(codex.activityRankings.today.tools.map(\.name)), ["codex-cli", "codex-desktop"])
+        XCTAssertEqual(Set(agy.activityRankings.today.tools.map(\.name)), ["agy-cli", "agy-ide", "agy-orca"])
+        XCTAssertEqual(agy.dailyUsage.last?.total, 1_200)
+        XCTAssertEqual(agy.modelUsage.allTime.totalTokens, 1_200)
+        XCTAssertNil(codex.fiveHourQuota)
+        XCTAssertNil(agy.weeklyQuota)
+        XCTAssertNil(all.fiveHourQuota)
+        XCTAssertNil(agy.fiveHourQuota)
+        XCTAssertEqual(all.weeklyQuota?.remaining, codex.weeklyQuota?.remaining)
+        XCTAssertEqual(codex.todayQuotaConsumption.percentagePoints, 25)
+        XCTAssertEqual(all.todayQuotaConsumption.percentagePoints, 25)
+        XCTAssertNil(agy.todayQuotaConsumption.percentagePoints)
+
+        let isolatedChild = try query.snapshot(
+            now: now, calendar: CodexUsageCalendar.utc, channel: .antigravity,
+            parentThreadIDsByChildThreadID: ["thread-orca": "thread-cli"]
+        )
+        let threadIDs = isolatedChild.workspaceUsage.allTime.entries.flatMap { $0.conversations.map(\.shortThreadID) }
+        XCTAssertTrue(threadIDs.contains(ThreadDisplayIdentifier.make(from: "thread-orca")))
+    }
+
+    func testVersionEighteenMigrationPreservesEventsAndCheckpoints() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "codex", total: 100))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 200))
+        let database = try SQLiteDatabase(url: url)
+        for column in ["source_modified_at_ms", "validation_line_offset", "validation_fingerprint"] {
+            try database.execute(sql: "ALTER TABLE source_files DROP COLUMN \(column)")
+        }
+        try database.execute(sql: "DELETE FROM schema_migrations WHERE version = 19")
+
+        let migrated = try UsageStore(databaseURL: url)
+        XCTAssertEqual(try migrated.schemaVersions().last, 19)
+        XCTAssertEqual(try migrated.totalUsage(), 300)
+        XCTAssertEqual(try migrated.hourlyUsage().map(\.totalTokens).sorted(), [100, 200])
+        XCTAssertNotNil(try migrated.fileCheckpoint(fileID: "codex"))
+        XCTAssertNotNil(try migrated.fileCheckpoint(fileID: "agy"))
+        XCTAssertNil(try migrated.fileCheckpoint(fileID: "agy")?.validationFingerprint)
+    }
+
+    func testVersionSeventeenMigrationPreservesImportedDataAndConfigurations() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        let workspace = WorkspaceIdentity(id: "workspace", name: "Project", rootCount: 1)
+        let configuration = StoredWorkspaceConfiguration(
+            id: "project", name: "Project", directories: [], updatedAtMilliseconds: 1_000
+        )
+        try store.commit(ImportBatch(
+            file: .fixture(committedOffset: 80),
+            usageEvents: [.fixture(fingerprint: "usage", total: 120, workspace: workspace)],
+            quotaEvents: [.fixture()], stateEvents: [.fixture()],
+            activityEvents: [.fixture(fingerprint: "tool", observedAtMilliseconds: 2_000, kind: .tool, name: "read")],
+            sessions: [.fixture(activity: .running, archive: .active, childEdgeStatus: nil)],
+            threadCheckpoints: [.fixture()]
+        ))
+        try store.upsertWorkspaceConfiguration(configuration, matchingWorkspaceIDs: [workspace.id], isCurrent: true)
+        let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
+
+        let migrated = try UsageStore(databaseURL: url)
+
+        XCTAssertEqual(try migrated.schemaVersions().last, 19)
+        for table in ["source_files", "thread_checkpoints", "usage_events", "activity_events",
+                      "session_state_events", "sessions", "quota_snapshots", "hourly_usage"] {
+            XCTAssertTrue(try migrated.schemaColumns(table: table).contains("provider"), table)
+        }
+        XCTAssertEqual(try migrated.totalUsage(), 120)
+        XCTAssertEqual(try migrated.hourlyUsage().map(\.totalTokens), [120])
+        XCTAssertEqual(try migrated.quotaEventCount(), 1)
+        XCTAssertEqual(try migrated.sessionStateEventCount(), 1)
+        XCTAssertEqual(try migrated.activityEventCount(), 1)
+        XCTAssertEqual(try migrated.fileCheckpoint(fileID: "file-1")?.committedOffset, 80)
+        XCTAssertEqual(try migrated.threadCheckpoint(threadID: "thread-1")?.counterSegment, 1)
+        XCTAssertEqual(try migrated.workspaceConfigurations()["project"], configuration)
+        XCTAssertEqual(try migrated.workspaceConfigurationBindings(), [workspace.id: configuration.id])
+        XCTAssertThrowsError(try migrated.invalidateSourceFile(provider: .codex, fileID: "file-1"))
+        XCTAssertEqual(try migrated.totalUsage(), 120)
+        XCTAssertEqual(try migrated.quotaEventCount(), 1)
+    }
+
+    func testCodexQuotaAnalysisExcludesOtherProvidersButDailyTotalIncludesThem() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(ImportBatch(
+            file: .fixture(committedOffset: 80),
+            usageEvents: [
+                .fixture(fingerprint: "codex", observedAtMilliseconds: 2_000, total: 200),
+                .fixture(fingerprint: "agy", observedAtMilliseconds: 2_000, total: 800)
+            ],
+            quotaEvents: [
+                .fixture(fingerprint: "start", kind: .weekly, observedAtMilliseconds: 1_000, remaining: 0.8),
+                .fixture(fingerprint: "end", kind: .weekly, observedAtMilliseconds: 2_000, remaining: 0.78)
+            ],
+            stateEvents: [], sessions: [], threadCheckpoints: []
+        ))
+        let database = try SQLiteDatabase(url: url)
+        try database.execute(sql: "UPDATE usage_events SET provider = 'antigravity' WHERE fingerprint = 'agy'")
+
+        let snapshot = try DashboardQueryService(store: store).snapshot(
+            now: Date(timeIntervalSince1970: 2), calendar: CodexUsageCalendar.utc
+        )
+        let day = try XCTUnwrap(snapshot.dailyUsage.first { $0.id == "1970-01-01" })
+        XCTAssertEqual(day.total, 1_000)
+        XCTAssertEqual(try XCTUnwrap(day.quotaStatistics?.tokensPerPercent), 100, accuracy: 0.00001)
+        XCTAssertEqual(snapshot.quotaHistory.points.map(\.tokens), [0, 200])
+        XCTAssertNil(snapshot.fiveHourQuota)
+        XCTAssertEqual(snapshot.providerUsage.first { $0.provider == .codex }?.allTimeTokens, 200)
+        XCTAssertEqual(snapshot.providerUsage.first { $0.provider == .antigravity }?.allTimeTokens, 800)
+    }
+
+    func testCodexOnlyQueryDoesNotInventAnAntigravityQuota() throws {
+        let store = try makeStore()
+        try store.commit(providerBatch(.codex, id: "codex", total: 100))
+        let snapshot = try DashboardQueryService(store: store).snapshot(
+            now: Date(timeIntervalSince1970: 2), calendar: CodexUsageCalendar.utc
+        )
+        XCTAssertNil(snapshot.fiveHourQuota)
+        XCTAssertFalse(snapshot.providerUsage.contains { $0.provider == .antigravity })
+    }
+
+    func testProviderResetKeepsOtherProviderEventsAndHourlyTotals() throws {
+        let store = try makeStore()
+        try store.commit(providerBatch(.codex, id: "codex", total: 100))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 200))
+
+        XCTAssertEqual(try store.hourlyUsage().map(\.totalTokens).sorted(), [100, 200])
+        try store.resetImportedData()
+
+        XCTAssertEqual(try store.totalUsage(), 200)
+        XCTAssertEqual(try store.hourlyUsage().map(\.totalTokens), [200])
+        XCTAssertEqual(try store.usageEvents().map(\.provider), [.antigravity])
+        XCTAssertNil(try store.fileCheckpoint(fileID: "codex"))
+        XCTAssertNotNil(try store.fileCheckpoint(fileID: "agy"))
+        XCTAssertNil(try store.threadCheckpoint(threadID: "thread-codex"))
+        XCTAssertNotNil(try store.threadCheckpoint(threadID: "thread-agy"))
+        XCTAssertEqual(try store.quotaEventCount(), 1)
+        XCTAssertEqual(try store.sessionStateEventCount(), 1)
+        XCTAssertEqual(try store.activityEventCount(), 1)
+        XCTAssertEqual(try store.sessions().map(\.threadID), ["thread-agy"])
+        XCTAssertEqual(try store.quotaHistory(provider: .antigravity).count, 1)
+        try store.resetImportedData(provider: .antigravity)
+        XCTAssertEqual(try store.totalUsage(), 0)
+    }
+
+    func testInvalidatingOneFileRebuildsOnlyAffectedHourlyTotals() throws {
+        let store = try makeStore()
+        try store.commit(providerBatch(.codex, id: "codex", total: 100))
+        try store.commit(providerBatch(.antigravity, id: "agy-a", total: 200))
+        try store.commit(providerBatch(.antigravity, id: "agy-b", total: 300))
+
+        try store.invalidateSourceFile(provider: .antigravity, fileID: "agy-a")
+
+        XCTAssertEqual(try store.totalUsage(), 400)
+        XCTAssertEqual(try store.hourlyUsage().map(\.totalTokens).sorted(), [100, 300])
+        XCTAssertNil(try store.fileCheckpoint(fileID: "agy-a"))
+        XCTAssertNotNil(try store.fileCheckpoint(fileID: "agy-b"))
+        XCTAssertNil(try store.threadCheckpoint(threadID: "thread-agy-a"))
+        XCTAssertNotNil(try store.threadCheckpoint(threadID: "thread-agy-b"))
+        XCTAssertEqual(try store.quotaEventCount(), 2)
+        XCTAssertEqual(try store.sessionStateEventCount(), 2)
+        XCTAssertEqual(try store.activityEventCount(), 2)
+        XCTAssertEqual(Set(try store.sessions().map(\.threadID)), ["thread-codex", "thread-agy-b"])
+        try store.commit(providerBatch(.antigravity, id: "agy-a", total: 250))
+        XCTAssertEqual(try store.totalUsage(), 650)
+        XCTAssertEqual(try store.hourlyUsage().map(\.totalTokens).sorted(), [100, 550])
+    }
+
+    func testReplacingSourceFileRollsBackInvalidationIfNewBatchFails() throws {
+        let store = try makeStore()
+        let original = providerBatch(.antigravity, id: "agy", total: 200)
+        try store.commit(original)
+        let invalidEvent = StoredUsageEvent(
+            fingerprint: "invalid", observedAtMilliseconds: 1_000, threadID: "thread-agy",
+            sourceKind: .antigravityIDE, model: "test-model",
+            plan: PlanResolution(kind: .antigravityLocalBudget, rawValue: nil, isInferred: true),
+            usage: TokenUsageDelta(uncachedInput: -1, cachedInput: 0, visibleOutput: 0, reasoning: 0),
+            sourceFileID: "agy", sourceOffset: 10
+        )
+        let replacement = ImportBatch(provider: .antigravity, file: original.file, usageEvents: [invalidEvent],
+                                      quotaEvents: [], stateEvents: [], sessions: [], threadCheckpoints: [])
+        XCTAssertThrowsError(try store.replaceSourceFile(with: replacement))
+        XCTAssertEqual(try store.totalUsage(), 200)
+        XCTAssertEqual(try store.usageEventCount(), 1)
+        XCTAssertNotNil(try store.fileCheckpoint(fileID: "agy"))
+    }
+
+    func testCodexForkReconciliationDoesNotDeleteAnotherProvidersUsage() throws {
+        let store = try makeStore()
+        try store.commit(providerBatch(.codex, id: "codex", total: 100))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 200))
+
+        try store.removeCopiedUsageEvents(["usage-agy": "usage-codex"])
+
+        XCTAssertEqual(try store.totalUsage(), 300)
+        XCTAssertEqual(try store.hourlyUsage().map(\.totalTokens).sorted(), [100, 200])
+    }
+
+    func testProviderIdentityCollisionRollsBackBatch() throws {
+        let store = try makeStore()
+        try store.commit(providerBatch(.codex, id: "same-id", total: 100))
+
+        XCTAssertThrowsError(try store.commit(providerBatch(.antigravity, id: "same-id", total: 200)))
+        XCTAssertEqual(try store.totalUsage(), 100)
+        XCTAssertEqual(try store.usageEvents().map(\.provider), [.codex])
+        XCTAssertEqual(try store.fileCheckpoint(fileID: "same-id")?.committedOffset, 80)
+    }
+
+    func testAntigravityBatchRejectsUsageAttributedToAnotherFile() throws {
+        let store = try makeStore()
+        let batch = providerBatch(.antigravity, id: "agy", total: 200)
+        let wrongFile = StoredUsageEvent(
+            fingerprint: "wrong-file", observedAtMilliseconds: 1_000, threadID: "thread-agy",
+            sourceKind: .antigravityOrca, model: "synthetic", plan: PlanResolver.resolve(rawValue: "plus"),
+            usage: TokenUsageDelta(uncachedInput: 20, cachedInput: 0, visibleOutput: 0, reasoning: 0),
+            sourceFileID: "different-file", sourceOffset: 1
+        )
+
+        XCTAssertThrowsError(try store.commit(ImportBatch(
+            provider: .antigravity, file: batch.file, usageEvents: [wrongFile],
+            quotaEvents: [], stateEvents: [], sessions: [], threadCheckpoints: []
+        )))
+        XCTAssertEqual(try store.totalUsage(), 0)
+        XCTAssertNil(try store.fileCheckpoint(fileID: "agy"))
+    }
+
+    func testInvalidatingSharedThreadLeavesAllDataIntact() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.antigravity, id: "a", total: 200))
+        try store.commit(providerBatch(.antigravity, id: "b", total: 300))
+        let database = try SQLiteDatabase(url: url)
+        try database.execute(sql: "UPDATE source_files SET thread_id = 'thread-a' WHERE file_id = 'b'")
+
+        XCTAssertThrowsError(try store.invalidateSourceFile(provider: .antigravity, fileID: "a"))
+        XCTAssertEqual(try store.totalUsage(), 500)
+        XCTAssertNotNil(try store.fileCheckpoint(fileID: "a"))
+        XCTAssertEqual(try store.hourlyUsage().map(\.totalTokens), [500])
+    }
+
+    func testRejectsHourlyTableWhosePrimaryKeyCannotSeparateProviders() throws {
+        let url = temporaryDatabaseURL()
+        _ = try UsageStore(databaseURL: url)
+        let database = try SQLiteDatabase(url: url)
+        try database.execute(sql: "DROP TABLE hourly_usage")
+        try database.execute(sql: """
+            CREATE TABLE hourly_usage(
+              hour_start_ms INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, plan TEXT NOT NULL,
+              uncached_input_tokens INTEGER NOT NULL, cached_input_tokens INTEGER NOT NULL,
+              visible_output_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL,
+              total_tokens INTEGER NOT NULL, PRIMARY KEY(hour_start_ms, model, plan)
+            )
+            """)
+        XCTAssertThrowsError(try UsageStore(databaseURL: url))
+    }
+
     func testBatchIsIdempotentAndCheckpointAdvancesAtomically() throws {
         let store = try makeStore()
         let event = StoredUsageEvent.fixture(fingerprint: "usage-1", total: 100)
@@ -160,14 +447,14 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertFalse(columns.contains("response"))
     }
 
-    func testMigrationCreatesExactVersionSixteenLocalOnlyStorageSurface() throws {
+    func testMigrationCreatesExactVersionNineteenLocalOnlyStorageSurface() throws {
         let url = temporaryDatabaseURL()
         _ = try UsageStore(databaseURL: url)
         let store = try UsageStore(databaseURL: url)
 
         XCTAssertEqual(
             try store.schemaVersions(),
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         )
         XCTAssertEqual(
             Set(try store.schemaColumns(table: "source_files")),
@@ -178,7 +465,8 @@ final class UsageStoreTests: XCTestCase {
                 "plan_is_inferred", "input_tokens", "cached_input_tokens", "output_tokens",
                 "reasoning_tokens", "counter_segment", "last_token_at_ms",
                 "activity_committed_offset", "project_id", "project_name", "repository_id",
-                "workspace_id", "workspace_name", "workspace_root_count", "workspace_is_inferred"
+                "workspace_id", "workspace_name", "workspace_root_count", "workspace_is_inferred", "provider",
+                "source_modified_at_ms", "validation_line_offset", "validation_fingerprint"
             ])
         )
         XCTAssertEqual(
@@ -187,7 +475,7 @@ final class UsageStoreTests: XCTestCase {
                 "thread_id", "current_model", "current_turn_id", "plan", "plan_raw", "plan_is_inferred",
                 "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens",
                 "counter_segment", "last_token_at_ms",
-                "workspace_id", "workspace_name", "workspace_root_count", "workspace_is_inferred"
+                "workspace_id", "workspace_name", "workspace_root_count", "workspace_is_inferred", "provider"
             ])
         )
         XCTAssertEqual(
@@ -196,14 +484,14 @@ final class UsageStoreTests: XCTestCase {
                 "thread_id", "source_kind", "created_at_ms", "updated_at_ms",
                 "activity_state", "archive_state", "child_edge_status", "active_turn_id",
                 "last_activity_at_ms", "last_event_key", "archive_observed_at_ms",
-                "last_model", "last_plan", "source_file_id"
+                "last_model", "last_plan", "source_file_id", "provider"
             ])
         )
         XCTAssertEqual(
             Set(try store.schemaColumns(table: "activity_events")),
             Set([
                 "fingerprint", "observed_at_ms", "thread_id", "turn_id", "kind", "name",
-                "source_kind", "source_file_id", "source_offset"
+                "source_kind", "source_file_id", "source_offset", "provider"
             ])
         )
         XCTAssertTrue(try store.schemaColumns(table: "usage_events").contains("project_id"))
@@ -247,13 +535,14 @@ final class UsageStoreTests: XCTestCase {
         try store.upsertWorkspaceCatalog([workspace])
         try store.setWorkspaceAlias(sourceWorkspaceID: "old", targetWorkspaceID: workspace.id)
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try database.execute(sql: "DROP TABLE workspace_configurations")
         try database.execute(sql: "DROP TABLE workspace_configuration_bindings")
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version = 17")
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions().last, 17)
+        XCTAssertEqual(try migrated.schemaVersions().last, 19)
         XCTAssertEqual(try migrated.workspaceCatalog()[workspace.id], workspace)
         XCTAssertEqual(try migrated.totalUsage(), 120)
         XCTAssertEqual(try migrated.usageEventCount(), 1)
@@ -289,6 +578,7 @@ final class UsageStoreTests: XCTestCase {
         let url = temporaryDatabaseURL()
         _ = try UsageStore(databaseURL: url)
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version IN (16, 17)")
         try database.execute(sql: """
             CREATE TABLE account_rate_limit_cache(
@@ -307,7 +597,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migratedStore = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migratedStore.schemaVersions().last, 17)
+        XCTAssertEqual(try migratedStore.schemaVersions().last, 19)
         XCTAssertFalse(try migratedStore.schemaTables().contains("account_rate_limit_cache"))
     }
 
@@ -523,10 +813,51 @@ final class UsageStoreTests: XCTestCase {
             indexHealth: .missing,
             discoveredFileIDs: ["retry-file"],
             issues: [],
-            processedFileCount: 1
+            processedFileCount: 1,
+            successfullyProcessedFileIDs: ["retry-file"]
         )
 
         XCTAssertFalse(try store.sourceFacts().hasDegradedFiles)
+    }
+
+    func testReadFailureWithOlderHealthyCheckpointSurvivesUnrelatedRefresh() throws {
+        let store = try makeStore()
+        try store.commit(ImportBatch(
+            file: .fixture(fileID: "retry-file", committedOffset: 10),
+            usageEvents: [], quotaEvents: [], stateEvents: [], sessions: [], threadCheckpoints: []
+        ))
+        try store.persistSourceStatus(
+            indexHealth: .missing,
+            discoveredFileIDs: ["retry-file", "unrelated-file"],
+            issues: [.init(kind: .read, fileID: "retry-file", detail: "read-failed")],
+            processedFileCount: 0
+        )
+
+        try store.persistSourceStatus(
+            indexHealth: .missing,
+            discoveredFileIDs: ["retry-file", "unrelated-file"],
+            issues: [],
+            processedFileCount: 1
+        )
+
+        XCTAssertTrue(try store.sourceFacts().hasDegradedFiles,
+                      "An earlier successful checkpoint must not clear a later failed read")
+    }
+
+    func testFileFailurePersistsOnlySafeDiagnosticCategory() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.persistSourceStatus(
+            indexHealth: .missing,
+            discoveredFileIDs: ["file-1"],
+            issues: [.init(kind: .store, fileID: "file-1", detail: "SENSITIVE-SENTINEL")],
+            processedFileCount: 0
+        )
+        let database = try SQLiteDatabase(url: url)
+        let rows = try database.query(sql: """
+            SELECT detail FROM source_status WHERE provider = 'codex' AND source_kind = 'file:file-1'
+            """)
+        XCTAssertEqual(rows.first?["detail"]?.string, "file-store-failed")
     }
 
     func testEmptyCurrentInventoryPreservesHistoricalLastSuccessfulRefresh() throws {
@@ -568,7 +899,7 @@ final class UsageStoreTests: XCTestCase {
 
         let store = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try store.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        XCTAssertEqual(try store.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
         XCTAssertNil(try store.fileCheckpoint(fileID: "legacy"))
         XCTAssertTrue(try store.schemaColumns(table: "source_files").contains("input_tokens"))
         XCTAssertTrue(try store.schemaColumns(table: "source_files").contains("activity_committed_offset"))
@@ -585,6 +916,7 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try removeVersionElevenColumns(database)
         try database.execute(sql: "DROP INDEX usage_events_project_time_idx")
         try database.execute(sql: "ALTER TABLE usage_events DROP COLUMN repository_id")
@@ -600,7 +932,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertEqual(try migrated.usageEventCount(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
@@ -618,6 +950,7 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try removeVersionElevenColumns(database)
         try database.execute(sql: "DROP INDEX usage_events_project_time_idx")
         try database.execute(sql: "ALTER TABLE usage_events DROP COLUMN repository_id")
@@ -631,7 +964,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertEqual(try migrated.usageEventCount(), 0)
         XCTAssertEqual(try migrated.quotaEventCount(), 0)
@@ -649,6 +982,7 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try removeVersionElevenColumns(database)
         try database.execute(sql: "ALTER TABLE usage_events DROP COLUMN repository_id")
         try database.execute(sql: "ALTER TABLE source_files DROP COLUMN repository_id")
@@ -657,7 +991,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertEqual(try migrated.usageEventCount(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
@@ -674,13 +1008,14 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try removeVersionElevenColumns(database)
         try removeVersionTenColumns(database)
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version IN (8, 9, 10, 11, 12, 13, 14, 15, 16, 17)")
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
     }
@@ -699,13 +1034,14 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try removeVersionElevenColumns(database)
         try removeVersionTenColumns(database)
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version IN (10, 11, 12, 13, 14, 15, 16, 17)")
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
         XCTAssertTrue(try migrated.schemaColumns(table: "usage_events").contains("turn_id"))
@@ -728,12 +1064,13 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try removeVersionElevenColumns(database)
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version IN (11, 12, 13, 14, 15, 16, 17)")
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
         XCTAssertTrue(try migrated.schemaColumns(table: "usage_events").contains("workspace_id"))
@@ -761,6 +1098,7 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try removeVersionTwelveColumns(database)
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version IN (12, 13, 14, 15, 16, 17)")
 
@@ -768,7 +1106,7 @@ final class UsageStoreTests: XCTestCase {
 
         XCTAssertEqual(
             try migrated.schemaVersions(),
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         )
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
@@ -796,6 +1134,7 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try database.execute(sql: "DROP TABLE workspace_catalog")
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version IN (13, 14, 15, 16, 17)")
 
@@ -803,7 +1142,7 @@ final class UsageStoreTests: XCTestCase {
 
         XCTAssertEqual(
             try migrated.schemaVersions(),
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         )
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
@@ -838,6 +1177,7 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version IN (14, 15, 16, 17)")
 
         let migrated = try UsageStore(databaseURL: url)
@@ -858,6 +1198,7 @@ final class UsageStoreTests: XCTestCase {
             ))
         }
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionSeventeen(database)
         try database.execute(sql: "DROP TABLE workspace_aliases")
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version IN (15, 16, 17)")
 
@@ -1055,6 +1396,97 @@ final class UsageStoreTests: XCTestCase {
 
     private func makeStore() throws -> UsageStore {
         try UsageStore(databaseURL: temporaryDatabaseURL())
+    }
+
+    private func providerBatch(_ provider: UsageProvider, id: String, total: Int64,
+                               source: CodexSourceKind? = nil, activityName: String = "read") -> ImportBatch {
+        let threadID = "thread-\(id)"
+        let source = source ?? (provider == .codex ? .cli : .antigravityOrca)
+        let plan = PlanResolver.resolve(rawValue: "plus")
+        return ImportBatch(
+            provider: provider,
+            file: .fixture(fileID: id, committedOffset: 80, threadID: threadID),
+            usageEvents: [StoredUsageEvent(
+                fingerprint: "usage-\(id)", observedAtMilliseconds: 3_600_001,
+                threadID: threadID, sourceKind: source, model: "shared-model", plan: plan,
+                usage: TokenUsageDelta(uncachedInput: total, cachedInput: 0, visibleOutput: 0, reasoning: 0),
+                sourceFileID: id, sourceOffset: 64
+            )],
+            quotaEvents: [StoredQuotaEvent(
+                fingerprint: "quota-\(id)", threadID: threadID,
+                observation: QuotaObservation(
+                    kind: .weekly, observedAtMilliseconds: 2_000, windowMinutes: 10_080,
+                    remaining: 0.75, resetsAtMilliseconds: 10_000, plan: plan
+                ), sourceKind: source
+            )],
+            stateEvents: [StoredSessionStateEvent(
+                fingerprint: "state-\(id)", threadID: threadID, turnID: "turn",
+                observedAtMilliseconds: 2_000, kind: .started, sourceFileID: id, sourceOffset: 64
+            )],
+            activityEvents: [StoredActivityEvent(
+                fingerprint: "activity-\(id)", observedAtMilliseconds: 2_000, threadID: threadID,
+                turnID: "turn", kind: .tool, name: activityName, sourceKind: source,
+                sourceFileID: id, sourceOffset: 64
+            )],
+            sessions: [StoredSession(
+                threadID: threadID, sourceKind: source, createdAtMilliseconds: 1_000,
+                updatedAtMilliseconds: 2_000,
+                state: SessionStateSnapshot(
+                    threadID: threadID, activity: .running, archive: .active, childEdgeStatus: nil,
+                    activeTurnID: "turn", lastActivityAtMilliseconds: 2_000,
+                    lastActivityEventKey: "key", archiveObservedAtMilliseconds: 2_000
+                ), lastModel: "shared-model", lastPlan: .plus, sourceFileID: id
+            )],
+            threadCheckpoints: [ThreadCheckpoint(
+                threadID: threadID, currentModel: "shared-model", currentPlan: plan,
+                counters: nil, counterSegment: 0, lastTokenAtMilliseconds: 2_000
+            )]
+        )
+    }
+
+    private func downgradeToVersionSeventeen(_ database: SQLiteDatabase) throws {
+        for column in ["source_modified_at_ms", "validation_line_offset", "validation_fingerprint"] {
+            try database.execute(sql: "ALTER TABLE source_files DROP COLUMN \(column)")
+        }
+        try database.execute(sql: "DELETE FROM schema_migrations WHERE version = 19")
+        for index in ["source_files_thread_provider_idx", "sessions_provider_file_idx",
+                      "usage_events_provider_time_idx", "usage_events_provider_file_idx",
+                      "activity_events_provider_file_idx", "session_state_events_provider_file_idx",
+                      "quota_snapshots_provider_file_idx", "quota_snapshots_provider_time_idx"] {
+            try database.execute(sql: "DROP INDEX IF EXISTS \(index)")
+        }
+        for table in ["source_files", "thread_checkpoints", "usage_events", "activity_events",
+                      "session_state_events", "sessions", "quota_snapshots"] {
+            try database.execute(sql: "ALTER TABLE \(table) DROP COLUMN provider")
+        }
+        try database.execute(sql: "ALTER TABLE quota_snapshots DROP COLUMN source_file_id")
+        try database.execute(sql: "ALTER TABLE hourly_usage RENAME TO hourly_usage_v18")
+        try database.execute(sql: """
+            CREATE TABLE hourly_usage(
+              hour_start_ms INTEGER NOT NULL, model TEXT NOT NULL, plan TEXT NOT NULL,
+              uncached_input_tokens INTEGER NOT NULL, cached_input_tokens INTEGER NOT NULL,
+              visible_output_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL,
+              total_tokens INTEGER NOT NULL, PRIMARY KEY(hour_start_ms, model, plan)
+            )
+            """)
+        try database.execute(sql: """
+            INSERT INTO hourly_usage SELECT hour_start_ms, model, plan, uncached_input_tokens,
+              cached_input_tokens, visible_output_tokens, reasoning_tokens, total_tokens FROM hourly_usage_v18
+            """)
+        try database.execute(sql: "DROP TABLE hourly_usage_v18")
+        try database.execute(sql: "ALTER TABLE source_status RENAME TO source_status_v18")
+        try database.execute(sql: """
+            CREATE TABLE source_status(
+              source_kind TEXT PRIMARY KEY, state TEXT NOT NULL, detail TEXT,
+              last_success_at_ms INTEGER, processed_file_count INTEGER NOT NULL DEFAULT 0
+            )
+            """)
+        try database.execute(sql: """
+            INSERT INTO source_status SELECT source_kind, state, detail, last_success_at_ms, processed_file_count
+            FROM source_status_v18
+            """)
+        try database.execute(sql: "DROP TABLE source_status_v18")
+        try database.execute(sql: "DELETE FROM schema_migrations WHERE version = 18")
     }
 
     private func removeVersionTenColumns(_ database: SQLiteDatabase) throws {

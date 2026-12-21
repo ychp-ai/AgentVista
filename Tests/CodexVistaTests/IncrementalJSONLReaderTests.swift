@@ -89,6 +89,62 @@ final class IncrementalJSONLReaderTests: XCTestCase {
         XCTAssertFalse(batch.wasTruncated)
     }
 
+    func testStreamingKeepsCompleteLinesAndOffsetsAcrossChunkBoundaries() throws {
+        let url = try temporaryFile(contents: "α\n\nabcdef\npartial")
+        for chunkSize in [1, 2, 3, 7, 11, 64] {
+            var lines: [JSONLLine] = []
+            let position = try IncrementalJSONLReader(chunkSize: chunkSize).scan(
+                file: url, fromOffset: 0, throughOffset: 13
+            ) { lines.append($0) }
+            XCTAssertEqual(lines.map(\.data), [Data("α".utf8), Data(), Data("abcdef".utf8)])
+            XCTAssertEqual(lines.map(\.endOffset), [3, 4, 11])
+            XCTAssertEqual(position, JSONLReadPosition(committedOffset: 11, wasTruncated: false))
+        }
+    }
+
+    func testStreamingPropagatesConsumerErrors() throws {
+        enum ConsumerError: Error { case stop }
+        let url = try temporaryFile(contents: "first\nsecond\nthird\n")
+        var seen: [String] = []
+        XCTAssertThrowsError(try IncrementalJSONLReader(chunkSize: 64).scan(file: url, fromOffset: 0) { line in
+            seen.append(String(decoding: line.data, as: UTF8.self))
+            if seen.count == 2 { throw ConsumerError.stop }
+        })
+        XCTAssertEqual(seen, ["first", "second"])
+    }
+
+    func testBoundedBatchesResumeAtWholeLinesAndLimitOversizedLine() throws {
+        let url = try temporaryFile(contents: "aaa\nbbb\nccc\nddd\n")
+        let reader = IncrementalJSONLReader(chunkSize: 5)
+        let first = try reader.read(file: url, fromOffset: 0, maxBatchBytes: 8, maxLineBytes: 10)
+        XCTAssertEqual(first.lines.map(\.data), [Data("aaa".utf8), Data("bbb".utf8)])
+        let second = try reader.read(file: url, fromOffset: first.committedOffset, maxBatchBytes: 8, maxLineBytes: 10)
+        XCTAssertEqual(second.lines.map(\.data), [Data("ccc".utf8), Data("ddd".utf8)])
+        XCTAssertEqual(second.committedOffset, 16)
+        let oversized = try temporaryFile(contents: "01234567890\n")
+        XCTAssertThrowsError(try reader.read(file: oversized, fromOffset: 0, maxBatchBytes: 8, maxLineBytes: 10)) {
+            XCTAssertEqual($0 as? IncrementalJSONLReaderError, .lineTooLong)
+        }
+    }
+
+    func testSnapshotBoundaryDefersPartialAndNewlyAppendedLines() throws {
+        let url = try temporaryFile(contents: "one\ntwo\n")
+        let reader = IncrementalJSONLReader(chunkSize: 3)
+
+        let initial = try reader.read(file: url, fromOffset: 0, throughOffset: 6)
+        XCTAssertEqual(initial.lines.map(\.data), [Data("one".utf8)])
+        XCTAssertEqual(initial.committedOffset, 4)
+        XCTAssertFalse(initial.wasTruncated)
+
+        let atBoundary = try reader.read(file: url, fromOffset: 4, throughOffset: 4)
+        XCTAssertTrue(atBoundary.lines.isEmpty)
+        XCTAssertEqual(atBoundary.committedOffset, 4)
+        let resumed = try reader.read(file: url, fromOffset: initial.committedOffset, throughOffset: 8)
+        XCTAssertEqual(resumed.lines.map(\.data), [Data("two".utf8)])
+        XCTAssertEqual(resumed.committedOffset, 8)
+        XCTAssertTrue(try reader.read(file: url, fromOffset: 4, throughOffset: 3).wasTruncated)
+    }
+
     func testTruncationDoesNotReadFromStartUntilImporterResetsGeneration() throws {
         let url = try temporaryFile(contents: "new\n")
 
@@ -585,9 +641,10 @@ final class IncrementalJSONLReaderTests: XCTestCase {
     func testDashboardMetadataReadsParentRelationFromSafeSessionFields() throws {
         let root = try temporaryDirectory()
         let rollout = root.appending(path: "sessions/child.jsonl")
+        let padding = String(repeating: "x", count: 10 * 1_024)
         try write(
             """
-            {"timestamp":"2026-08-21T08:00:00.125Z","type":"session_meta","payload":{"id":"child","parent_thread_id":"parent","source":{"subagent":{"other":"review"}}}}
+            {"timestamp":"2026-08-21T08:00:00.125Z","type":"session_meta","padding":"\(padding)","payload":{"id":"child","parent_thread_id":"parent","source":{"subagent":{"other":"review"}}}}
             """ + "\n",
             to: rollout
         )

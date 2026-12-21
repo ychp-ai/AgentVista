@@ -4,6 +4,7 @@ import SwiftUI
 struct TodayTaskPanel: View {
     let ranking: WorkspaceUsageRanking
     let quotaConsumption: QuotaConsumption
+    let showsCodexQuota: Bool
 
     @State private var selectedTaskID: TodayTaskUsageEntry.ID?
     @State private var detailWindowController: ProjectDetailWindowController?
@@ -91,9 +92,11 @@ struct TodayTaskPanel: View {
             headerMetric("进行中", value: "\(runningTaskCount)")
             headerSeparator
             headerMetric("今日 Token", value: TokenFormatter.compact(ranking.totalTokens))
-            headerSeparator
-            headerMetric("额度消耗", value: quotaConsumption.formatted)
-                .help(QuotaConsumption.help)
+            if showsCodexQuota {
+                headerSeparator
+                headerMetric("Codex 额度消耗", value: quotaConsumption.formatted)
+                    .help(QuotaConsumption.help)
+            }
             headerSeparator
             headerMetric(
                 "耗时",
@@ -161,7 +164,7 @@ struct TodayTaskPanel: View {
         let status = ProjectReplyPresentation.status(task.status)
         return taskColumns(
             status: status.title,
-            task: task.title,
+            task: "\(task.conversation.sourceLabel) · \(task.title)",
             workspace: task.workspace.name,
             lastUpdated: ProjectUsageDateFormatter.relative(task.lastUpdatedAtMilliseconds),
             replies: "\(task.conversation.replies.count)",
@@ -178,7 +181,7 @@ struct TodayTaskPanel: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "\(task.title)，所属项目 \(task.workspace.name)，"
+            "\(task.conversation.sourceLabel)，\(task.title)，所属项目 \(task.workspace.name)，"
                 + "状态 \(status.title)，今日 "
                 + "\(TokenFormatter.compact(task.conversation.tokens)) Token，"
                 + "耗时 \(TokenFormatter.worktime(task.aiWorktimeMilliseconds))，"
@@ -360,6 +363,7 @@ struct TodayTaskDetailView: View {
             VStack(alignment: .leading, spacing: 12) {
                 taskHeader
                 HStack(spacing: 18) {
+                    Text(task.conversation.sourceLabel)
                     Label("\(TokenFormatter.compact(task.conversation.tokens)) Token", systemImage: "number")
                     Label(TokenFormatter.compactWorktime(task.aiWorktimeMilliseconds), systemImage: "stopwatch")
                     Label("\(task.conversation.replies.count) 次回复", systemImage: "bubble.left")
@@ -753,7 +757,8 @@ struct TodayTaskDetailView: View {
             ProjectReplyDetailRow(
                 id: "\(task.id)-\(reply.id)",
                 conversationTitle: task.title,
-                reply: reply
+                reply: reply,
+                sourceLabel: task.conversation.sourceLabel
             )
         }
         .sorted {

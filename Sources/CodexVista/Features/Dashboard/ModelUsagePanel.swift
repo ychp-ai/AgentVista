@@ -542,8 +542,8 @@ private struct ModelCostDetailCard: View {
                 )
                 Text(
                     usesReferencePricing
-                        ? "该模型没有独立公开价，按 GPT-5.5 参考价估算；不代表 Codex 实际账单。"
-                        : "按标准 API 单价估算，不代表 Codex 实际账单；未计长上下文、缓存写入和工具调用附加费。"
+                        ? "该模型没有独立公开价，按 \(rule.modelID) 参考价估算；不代表订阅实际账单。"
+                        : "按标准 API 单价估算，不代表订阅实际账单；未计长上下文、缓存写入和工具调用附加费。"
                 )
                     .font(.system(size: 9.5))
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)

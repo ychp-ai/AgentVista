@@ -15,7 +15,19 @@ struct OutputTokenRate: Equatable, Sendable {
     }
 }
 
+struct ProviderUsageSummary: Sendable {
+    let provider: UsageProvider
+    let todayTokens: Int
+    let sevenDayTokens: Int
+    let thirtyDayTokens: Int
+    let subscriptionCycleTokens: Int?
+    let allTimeTokens: Int
+    let estimatedCostUSD: Double
+    let referencePricedModelCount: Int
+}
+
 struct DashboardSnapshot: Sendable {
+    let channel: UsageChannel
     let planName: String
     let updatedText: String
     let periods: [PeriodUsage]
@@ -31,6 +43,7 @@ struct DashboardSnapshot: Sendable {
     let workspaceUsage: WorkspaceUsageSnapshot
     let modelUsage: ModelUsageSnapshot
     let issues: [DashboardIssue]
+    let providerUsage: [ProviderUsageSummary]
 
     init(
         planName: String,
@@ -47,7 +60,9 @@ struct DashboardSnapshot: Sendable {
         activityRankings: ActivityRankingSnapshot = .empty,
         workspaceUsage: WorkspaceUsageSnapshot = .empty,
         modelUsage: ModelUsageSnapshot = .empty,
-        issues: [DashboardIssue] = []
+        issues: [DashboardIssue] = [],
+        providerUsage: [ProviderUsageSummary] = [],
+        channel: UsageChannel = .all
     ) {
         self.planName = planName
         self.updatedText = updatedText
@@ -64,6 +79,8 @@ struct DashboardSnapshot: Sendable {
         self.workspaceUsage = workspaceUsage
         self.modelUsage = modelUsage
         self.issues = issues
+        self.providerUsage = providerUsage
+        self.channel = channel
     }
 
     var todayTokens: Int { period(id: "today").total }
@@ -73,15 +90,31 @@ struct DashboardSnapshot: Sendable {
     var totalTokens: Int { period(id: "allTime").total }
 
     var fiveHourQuota: QuotaSnapshot? {
-        quotas.first { $0.id == "5h" }
+        visibleQuotas.first { $0.window == .fiveHour }
     }
 
     var weeklyQuota: QuotaSnapshot? {
-        quotas.first { $0.id == "7d" }
+        visibleQuotas.first { $0.window == .weekly }
     }
 
     var visibleQuotas: [QuotaSnapshot] {
-        [fiveHourQuota, weeklyQuota].compactMap { $0 }
+        quotas.filter { $0.window != nil }.sorted {
+            let left = $0.window == .fiveHour ? 0 : 1
+            let right = $1.window == .fiveHour ? 0 : 1
+            if left != right { return left < right }
+            if $0.provider != $1.provider { return $0.provider == .codex }
+            return $0.id < $1.id
+        }
+    }
+
+    func visibleQuotas(showsFiveHour: Bool, showsWeekly: Bool) -> [QuotaSnapshot] {
+        visibleQuotas.filter { quota in
+            switch quota.window {
+            case .fiveHour: showsFiveHour
+            case .weekly: showsWeekly
+            case nil: false
+            }
+        }
     }
 
     var menuBarQuotaLabel: String {
@@ -90,13 +123,9 @@ struct DashboardSnapshot: Sendable {
 
     func menuBarLabel(configuration: MenuBarLabelConfiguration) -> String {
         guard configuration.showsLivePreview else { return "CodexVista" }
-        var components: [String] = []
-        if configuration.showsFiveHour, let fiveHourQuota {
-            components.append(fiveHourQuota.label(for: configuration.quotaDisplay))
-        }
-        if configuration.showsWeekly, let weeklyQuota {
-            components.append(weeklyQuota.label(for: configuration.quotaDisplay))
-        }
+        let components = visibleQuotas(
+            showsFiveHour: configuration.showsFiveHour, showsWeekly: configuration.showsWeekly
+        ).map { $0.label(for: configuration.quotaDisplay) }
         return components.isEmpty ? "CodexVista" : components.joined(separator: " · ")
     }
 
@@ -270,6 +299,7 @@ struct ProjectConversationUsage: Identifiable, Equatable, Sendable {
     let replies: [ProjectReplyUsage]
     let unattributedTokens: Int
     let subagents: [ProjectConversationUsage]
+    let sourceKind: CodexSourceKind
 
     init(
         shortThreadID: String,
@@ -278,7 +308,8 @@ struct ProjectConversationUsage: Identifiable, Equatable, Sendable {
         lastMessageAtMilliseconds: Int64?,
         replies: [ProjectReplyUsage] = [],
         unattributedTokens: Int = 0,
-        subagents: [ProjectConversationUsage] = []
+        subagents: [ProjectConversationUsage] = [],
+        sourceKind: CodexSourceKind = .unknown
     ) {
         self.shortThreadID = shortThreadID
         self.displayTitle = displayTitle
@@ -287,9 +318,18 @@ struct ProjectConversationUsage: Identifiable, Equatable, Sendable {
         self.replies = replies
         self.unattributedTokens = unattributedTokens
         self.subagents = subagents
+        self.sourceKind = sourceKind
     }
 
     var id: String { shortThreadID }
+
+    var sourceLabel: String {
+        switch sourceKind {
+        case .antigravityOrca: "Orca · AGY"
+        case .antigravityIDE, .antigravityCLI: "AGY"
+        case .cli, .desktop, .unknown: "Codex"
+        }
+    }
 
     var modelCalls: [ProjectReplyActivityCall] {
         Self.mergedCalls(replies.flatMap(\.modelCalls))
@@ -666,6 +706,11 @@ struct PeriodUsage: Identifiable, Sendable {
     }
 }
 
+enum QuotaWindow: String, Sendable {
+    case fiveHour = "5h"
+    case weekly = "7d"
+}
+
 struct QuotaSnapshot: Identifiable, Sendable {
     let id: String
     let title: String
@@ -673,6 +718,10 @@ struct QuotaSnapshot: Identifiable, Sendable {
     let resetText: String
     let resetsAt: Date?
     let observedAt: Date?
+    let provider: UsageProvider
+    let window: QuotaWindow?
+    let group: String?
+    let observationSource: String?
 
     init(
         id: String,
@@ -680,7 +729,11 @@ struct QuotaSnapshot: Identifiable, Sendable {
         remaining: Double,
         resetText: String,
         resetsAt: Date? = nil,
-        observedAt: Date? = nil
+        observedAt: Date? = nil,
+        provider: UsageProvider = .codex,
+        window: QuotaWindow? = nil,
+        group: String? = nil,
+        observationSource: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -688,20 +741,35 @@ struct QuotaSnapshot: Identifiable, Sendable {
         self.resetText = resetText
         self.resetsAt = resetsAt
         self.observedAt = observedAt
+        self.provider = provider
+        self.window = window ?? QuotaWindow(rawValue: id)
+        self.group = group
+        self.observationSource = observationSource
     }
 
     var remainingPercent: Int { Int((remaining * 100).rounded()) }
 
     var compactTitle: String {
-        switch id {
-        case "5h": "5H"
-        case "7d": "7d"
-        default: title
+        let windowTitle: String = switch window {
+        case .fiveHour: "5H"
+        case .weekly: "7d"
+        case nil: title
         }
+        guard provider == .antigravity else { return windowTitle }
+        return ["AGY", group, windowTitle].compactMap { $0 }.joined(separator: " ")
+    }
+
+    var displayTitle: String {
+        let name = provider == .antigravity ? "Antigravity" : "Codex"
+        return [name, group, title].compactMap { $0 }.joined(separator: " ")
     }
 
     var remainingLabel: String {
         "\(compactTitle) \(remainingPercent)%"
+    }
+
+    var remainingDescription: String {
+        "剩余额度"
     }
 
     func label(for preference: QuotaDisplayPreference) -> String {
@@ -720,7 +788,7 @@ struct QuotaSnapshot: Identifiable, Sendable {
     }
 
     func resetDescription(now: Date = Date()) -> String? {
-        resetInterval(now: now).map { "\($0.amount) \($0.chineseUnit)后重置" }
+        resetInterval(now: now).map { "\($0.amount) \($0.chineseUnit)后\(resetAction)" }
     }
 
     func detailedResetDescription(now: Date = Date()) -> String? {
@@ -732,21 +800,23 @@ struct QuotaSnapshot: Identifiable, Sendable {
 
         if days > 0 {
             if hours > 0 {
-                return "\(days) 天 \(hours) 小时后重置"
+                return "\(days) 天 \(hours) 小时后\(resetAction)"
             }
             if minutes > 0 {
-                return "\(days) 天 \(minutes) 分钟后重置"
+                return "\(days) 天 \(minutes) 分钟后\(resetAction)"
             }
-            return "\(days) 天后重置"
+            return "\(days) 天后\(resetAction)"
         }
         if hours > 0 {
             if minutes > 0 {
-                return "\(hours) 小时 \(minutes) 分钟后重置"
+                return "\(hours) 小时 \(minutes) 分钟后\(resetAction)"
             }
-            return "\(hours) 小时后重置"
+            return "\(hours) 小时后\(resetAction)"
         }
-        return "\(totalMinutes) 分钟后重置"
+        return "\(totalMinutes) 分钟后\(resetAction)"
     }
+
+    var resetAction: String { "重置" }
 
     func observationDescription(now: Date = Date()) -> String? {
         guard let observedAt else { return nil }
@@ -755,6 +825,11 @@ struct QuotaSnapshot: Identifiable, Sendable {
         if seconds < 3_600 { return "\(max(1, Int(seconds / 60))) 分钟前观测" }
         if seconds < 86_400 { return "\(max(1, Int(seconds / 3_600))) 小时前观测" }
         return "\(max(1, Int(seconds / 86_400))) 天前观测"
+    }
+
+    func sourceObservationDescription(now: Date = Date()) -> String? {
+        let parts = [observationSource, observationDescription(now: now)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func resetInterval(now: Date) -> (amount: Int, compactUnit: String, chineseUnit: String)? {

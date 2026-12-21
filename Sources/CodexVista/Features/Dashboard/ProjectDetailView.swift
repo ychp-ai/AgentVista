@@ -609,6 +609,8 @@ struct ProjectDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 12) {
+                    Text(conversation.sourceLabel)
+                        .fontWeight(.semibold)
                     Label(
                         ProjectUsageDateFormatter.relative(
                             conversation.lastMessageAtMilliseconds
@@ -1002,7 +1004,8 @@ struct ProjectDetailView: View {
                 ProjectReplyDetailRow(
                     id: "\(conversation.id)-\($0.id)",
                     conversationTitle: title,
-                    reply: $0
+                    reply: $0,
+                    sourceLabel: conversation.sourceLabel
                 )
             }
         }
@@ -1089,6 +1092,9 @@ struct ProjectReplyDetailList: View {
             HStack(spacing: 10) {
                 Image(systemName: ProjectReplyPresentation.icon(row.reply.status))
                     .foregroundStyle(status.color)
+                Text(row.sourceLabel)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                 Text(row.conversationTitle)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
@@ -1425,6 +1431,7 @@ struct ProjectReplyDetailRow: Identifiable {
     let id: String
     let conversationTitle: String
     let reply: ProjectReplyUsage
+    var sourceLabel = "Codex"
 }
 
 enum ProjectDetailHoverItem {

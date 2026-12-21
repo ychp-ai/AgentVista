@@ -22,6 +22,8 @@ final class DashboardQueryService: @unchecked Sendable {
         calendar: Calendar,
         usageCalendar: Calendar? = nil,
         firstSubscriptionDate: Date? = nil,
+        channel: UsageChannel = .all,
+        antigravityQuotas: [QuotaSnapshot] = [],
         threadTitlesByThreadID: [String: String] = [:],
         parentThreadIDsByChildThreadID: [String: String] = [:],
         childThreadRelationsByChildThreadID: [String: CodexChildThreadRelation] = [:],
@@ -45,15 +47,17 @@ final class DashboardQueryService: @unchecked Sendable {
         let end = exclusiveEndMilliseconds(for: now)
         let nowMilliseconds = milliseconds(for: now)
         let todayRows = try store.usageEvents(
-            fromMilliseconds: milliseconds(for: todayStart), toMilliseconds: end
+            fromMilliseconds: milliseconds(for: todayStart), toMilliseconds: end, channel: channel
         )
         let sevenDayRows = try store.usageEvents(
-            fromMilliseconds: milliseconds(for: sevenDayStart), toMilliseconds: end
+            fromMilliseconds: milliseconds(for: sevenDayStart), toMilliseconds: end, channel: channel
         )
         let thirtyDayRows = try store.usageEvents(
-            fromMilliseconds: milliseconds(for: thirtyDayStart), toMilliseconds: end
+            fromMilliseconds: milliseconds(for: thirtyDayStart), toMilliseconds: end, channel: channel
         )
-        let allRows = try store.usageEvents()
+        // Quotas belong to the provider, even when viewing one of its clients.
+        let allSourceRows = try store.usageEvents()
+        let allRows = channel == .all ? allSourceRows : allSourceRows.filter { channel.includes($0.provider) }
         let historicalRows = allRows.filter { $0.observedAtMilliseconds < end }
         let workspaceConfigurations = try store.workspaceConfigurations()
         let workspaceAliases = makeWorkspaceUsageAliases(
@@ -63,12 +67,23 @@ final class DashboardQueryService: @unchecked Sendable {
             configurations: workspaceConfigurations,
             configurationBindings: try store.workspaceConfigurationBindings()
         )
-        let trendRows = try store.usageEvents(toMilliseconds: end)
-        let allActivityRows = try store.activityEvents(toMilliseconds: end)
+        let trendRows = historicalRows
+        let allActivityRows = try store.activityEvents(toMilliseconds: end, channel: channel)
+        let sessions = try store.sessions().filter {
+            channel.includes($0.sourceKind.provider)
+        }
+        let matchingThreadIDs = Set(allRows.map(\.threadID))
+            .union(allActivityRows.map(\.threadID)).union(sessions.map(\.threadID))
         let lifecycleRows = try store.turnLifecycleEvents().filter {
             $0.observedAtMilliseconds < end
+                && (channel == .all || (channel.includes($0.provider) && matchingThreadIDs.contains($0.threadID)))
         }
-        let sessions = try store.sessions()
+        var sourceKindsByThread = sessions.reduce(into: [String: CodexSourceKind]()) {
+            $0[$1.threadID] = $1.sourceKind
+        }
+        for row in historicalRows where sourceKindsByThread[row.threadID] == nil {
+            sourceKindsByThread[row.threadID] = row.sourceKind
+        }
         var resolvedParentThreadIDs = parentThreadIDsByChildThreadID
         var childCreatedAtMilliseconds = sessions.reduce(into: [String: Int64]()) {
             result, session in
@@ -79,6 +94,11 @@ final class DashboardQueryService: @unchecked Sendable {
         for (childThreadID, relation) in childThreadRelationsByChildThreadID {
             resolvedParentThreadIDs[childThreadID] = relation.parentThreadID
             childCreatedAtMilliseconds[childThreadID] = relation.childCreatedAtMilliseconds
+        }
+        if channel != .all {
+            resolvedParentThreadIDs = resolvedParentThreadIDs.filter {
+                matchingThreadIDs.contains($0.key) && matchingThreadIDs.contains($0.value)
+            }
         }
         let assignedWorkspaces = assignedWorkspaces(
             threadIDs: Set(historicalRows.map(\.threadID)),
@@ -133,10 +153,15 @@ final class DashboardQueryService: @unchecked Sendable {
                 calendar: calendar
             )
         }
-        let quotaHistory = try store.quotaHistory().filter { $0.observation.observedAtMilliseconds <= nowMilliseconds }
+        let quotaHistory = !channel.includes(.codex) ? [] : try store.quotaHistory().filter {
+            $0.observation.observedAtMilliseconds <= nowMilliseconds
+        }
+        let codexTrendRows = !channel.includes(.codex) ? [] : allSourceRows.filter {
+            $0.provider == .codex && $0.observedAtMilliseconds < end
+        }
         let quotaAnalysis = DailyQuotaCalculator.calculate(
             events: quotaHistory,
-            tokens: trendRows.map { ($0.observedAtMilliseconds, Double($0.totalTokens)) },
+            tokens: codexTrendRows.map { ($0.observedAtMilliseconds, Double($0.totalTokens)) },
             calendar: resolvedUsageCalendar
         )
         let consumption = quotaAnalysis.consumption
@@ -150,7 +175,7 @@ final class DashboardQueryService: @unchecked Sendable {
         if let subscriptionCycle {
             subscriptionRows = try store.usageEvents(
                 fromMilliseconds: milliseconds(for: subscriptionCycle.start),
-                toMilliseconds: end
+                toMilliseconds: end, channel: channel
             )
             periods.insert(
                 try period(
@@ -162,21 +187,25 @@ final class DashboardQueryService: @unchecked Sendable {
                 at: periods.count - 1
             )
         }
-        let quotaResult = try quotas(now: now, calendar: calendar)
+        let quotaResult = !channel.includes(.codex)
+            ? (quotas: [QuotaSnapshot](), issues: [DashboardIssue]())
+            : try quotas(now: now, calendar: calendar)
+        let quotaSnapshots = quotaResult.quotas
+            + (channel.includes(.antigravity) ? antigravityQuotas.filter { $0.provider == .antigravity } : [])
         let activityRankings = ActivityRankingSnapshot(
             today: try activityRanking(
                 fromMilliseconds: milliseconds(for: todayStart),
-                toMilliseconds: end
+                toMilliseconds: end, channel: channel
             ),
             sevenDays: try activityRanking(
                 fromMilliseconds: milliseconds(for: sevenDayStart),
-                toMilliseconds: end
+                toMilliseconds: end, channel: channel
             ),
             thirtyDays: try activityRanking(
                 fromMilliseconds: milliseconds(for: thirtyDayStart),
-                toMilliseconds: end
+                toMilliseconds: end, channel: channel
             ),
-            allTime: try activityRanking(fromMilliseconds: nil, toMilliseconds: end)
+            allTime: try activityRanking(fromMilliseconds: nil, toMilliseconds: end, channel: channel)
         )
         let workspaceTrendDayStarts = try (0..<7).map { offset in
             guard let day = calendar.date(byAdding: .day, value: offset, to: sevenDayStart) else {
@@ -191,6 +220,7 @@ final class DashboardQueryService: @unchecked Sendable {
                 trendDayStarts: workspaceTrendDayStarts,
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -210,6 +240,7 @@ final class DashboardQueryService: @unchecked Sendable {
                 trendDayStarts: workspaceTrendDayStarts,
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -229,6 +260,7 @@ final class DashboardQueryService: @unchecked Sendable {
                 trendDayStarts: workspaceTrendDayStarts,
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -248,6 +280,7 @@ final class DashboardQueryService: @unchecked Sendable {
                 trendDayStarts: workspaceTrendDayStarts,
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -274,6 +307,7 @@ final class DashboardQueryService: @unchecked Sendable {
                 trendDayStarts: [],
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -298,13 +332,13 @@ final class DashboardQueryService: @unchecked Sendable {
             allTime: try modelRanking(from: historicalRows)
         )
 
-        let quotaChartHistory = QuotaHistorySnapshot.make(events: quotaHistory, usageRows: trendRows, now: now)
+        let quotaChartHistory = QuotaHistorySnapshot.make(events: quotaHistory, usageRows: codexTrendRows, now: now)
         return DashboardSnapshot(
-            planName: resolvedPlanName(from: allRows),
+            planName: resolvedPlanName(from: allSourceRows.filter { $0.provider == .codex }),
             updatedText: "刚刚刷新",
             periods: periods,
             subscriptionCycle: subscriptionCycle,
-            quotas: quotaResult.quotas,
+            quotas: quotaSnapshots,
             quotaHistory: quotaChartHistory,
             rollingSevenDayQuotaConsumption: consumption.total(from: quotaChartHistory.start),
             outputTokenRate: try latestReplyOutputRate(
@@ -332,8 +366,34 @@ final class DashboardQueryService: @unchecked Sendable {
             activityRankings: activityRankings,
             workspaceUsage: workspaceUsage,
             modelUsage: modelUsage,
-            issues: quotaResult.issues
+            issues: quotaResult.issues,
+            providerUsage: try providerSummaries(today: todayRows, sevenDays: sevenDayRows,
+                thirtyDays: thirtyDayRows, subscription: subscriptionCycle == nil ? nil : subscriptionRows,
+                allTime: allRows),
+            channel: channel
         )
+    }
+
+    private func providerSummaries(today: [StoredUsageQueryRow], sevenDays: [StoredUsageQueryRow],
+                                   thirtyDays: [StoredUsageQueryRow], subscription: [StoredUsageQueryRow]?,
+                                   allTime: [StoredUsageQueryRow]) throws -> [ProviderUsageSummary] {
+        try [UsageProvider.codex, .antigravity].compactMap { provider in
+            let all = allTime.filter { $0.provider == provider }
+            guard !all.isEmpty else { return nil }
+            func total(_ rows: [StoredUsageQueryRow]) throws -> Int {
+                var sum: Int64 = 0
+                for row in rows where row.provider == provider {
+                    sum = try checkedAdd(sum, row.totalTokens, context: "provider.total")
+                }
+                return Int(clamping: sum)
+            }
+            let pricing = try modelRanking(from: all)
+            return try ProviderUsageSummary(provider: provider, todayTokens: total(today),
+                sevenDayTokens: total(sevenDays), thirtyDayTokens: total(thirtyDays),
+                subscriptionCycleTokens: subscription.map { try total($0) }, allTimeTokens: pricing.totalTokens,
+                estimatedCostUSD: pricing.estimatedCostUSD,
+                referencePricedModelCount: pricing.referencePricedModelCount)
+        }
     }
 
     private func modelRanking(from rows: [StoredUsageQueryRow]) throws -> ModelUsageRanking {
@@ -401,6 +461,7 @@ final class DashboardQueryService: @unchecked Sendable {
         trendDayStarts: [Int64],
         calendar: Calendar,
         sessionLastMessageTimes: [String: Int64],
+        sourceKindsByThread: [String: CodexSourceKind],
         threadTitlesByThreadID: [String: String],
         replyAttribution: ThreadReplyAttributionResolver,
         turnLifecycleFacts: [ThreadTurnKey: TurnLifecycleFact],
@@ -435,6 +496,7 @@ final class DashboardQueryService: @unchecked Sendable {
                     trendDayStarts: [],
                     calendar: calendar,
                     sessionLastMessageTimes: sessionLastMessageTimes,
+                    sourceKindsByThread: sourceKindsByThread,
                     threadTitlesByThreadID: threadTitlesByThreadID,
                     replyAttribution: directAttribution,
                     turnLifecycleFacts: directTurnLifecycleFacts,
@@ -764,7 +826,8 @@ final class DashboardQueryService: @unchecked Sendable {
                     lastMessageAtMilliseconds: aggregate.lastMessageAtMilliseconds,
                     replies: replies,
                     unattributedTokens: Int(clamping: aggregate.unattributedTokens),
-                    subagents: subagentsByWorkspaceAndRoot[entry.key.id]?[threadID] ?? []
+                    subagents: subagentsByWorkspaceAndRoot[entry.key.id]?[threadID] ?? [],
+                    sourceKind: sourceKindsByThread[threadID] ?? .unknown
                 )
             }
             return WorkspaceUsageEntry(
@@ -1021,13 +1084,15 @@ final class DashboardQueryService: @unchecked Sendable {
 
     private func activityRanking(
         fromMilliseconds: Int64?,
-        toMilliseconds: Int64
+        toMilliseconds: Int64,
+        channel: UsageChannel
     ) throws -> ActivityRanking {
         let skillCounts = try store.activityCounts(
             kind: .skill,
             fromMilliseconds: fromMilliseconds,
             toMilliseconds: toMilliseconds,
-            limit: nil
+            limit: nil,
+            channel: channel
         )
         return ActivityRanking(
             skills: try groupedSkillRanking(from: skillCounts),
@@ -1035,7 +1100,8 @@ final class DashboardQueryService: @unchecked Sendable {
                 kind: .tool,
                 fromMilliseconds: fromMilliseconds,
                 toMilliseconds: toMilliseconds,
-                limit: 20
+                limit: 20,
+                channel: channel
             ).map {
                 ActivityRankingEntry(name: $0.name, count: Int(clamping: $0.count))
             }

@@ -68,16 +68,18 @@ struct ModelPricingRule: Equatable, Sendable {
 }
 
 enum ModelPricingCatalog {
-    // Standard API rates verified against the individual model pages.
+    // Text-token API rates. Long-context, multimodal and other surcharges are excluded.
     // https://developers.openai.com/api/docs/models/<modelID>
-    static let lastUpdatedDate = "2026-12-15"
+    // https://ai.google.dev/gemini-api/docs/pricing
+    // https://cloud.google.com/model-garden/pricing
+    static let lastUpdatedDate = "2026-12-19"
     // Spark has no published API price; keep it out of publishedRules.
     static let referencePricedModelIDs = ["gpt-5.3-codex-spark"]
     static var listedModelIDs: [String] {
         publishedRules.map(\.modelID) + referencePricedModelIDs
     }
 
-    static let publishedRules: [ModelPricingRule] = [
+    private static let introductoryRules: [ModelPricingRule] = [
         ModelPricingRule(
             modelID: "gpt-6.3-astra",
             inputPerMillionUSD: 8,
@@ -218,24 +220,68 @@ enum ModelPricingCatalog {
             longContextInputMultiplier: nil,
             longContextOutputMultiplier: nil,
             cacheWriteMultiplier: nil
-        )
+        ),
+        gemini("gemini-4-carbon", input: 4, cached: 0.20, output: 20),
+        gemini("gemini-4-neon", input: 3, cached: 0.15, output: 15),
+        gemini("gemini-4-hydrogen", input: 1.5, cached: 0.075, output: 7.5),
+        // Gemini Developer API rate as published on 2026-12-19, including the
+        // temporary rate through 2026-12-31. The catalog re-prices historical totals.
+        gemini("gemini-3.8-flash", input: 0.75, cached: 0.075, output: 3.75),
+        gemini("gemini-3.1-pro-preview", input: 2, cached: 0.20, output: 12),
+        gemini("gemini-3.1-flash-lite", input: 0.25, cached: 0.025, output: 1.5),
+        gemini("gemini-3-flash-preview", input: 0.5, cached: 0.05, output: 3),
+        // Vertex AI published text rates for legacy 2.5 models.
+        gemini("gemini-2.5-pro", input: 1.25, cached: 0.125, output: 10),
+        gemini("gemini-2.5-flash", input: 0.30, cached: 0.03, output: 2.5),
+        gemini("gemini-2.5-flash-lite", input: 0.10, cached: 0.01, output: 0.40)
     ]
 
-    static func rule(for modelID: String) -> ModelPricingRule? {
-        explicitRule(for: modelID)
-            ?? publishedRules.first { $0.modelID == "gpt-5.5" }
+    private static let regularRules: [ModelPricingRule] = introductoryRules.map { rule in
+        rule.modelID == "gemini-3.8-flash"
+            ? gemini("gemini-3.8-flash", input: 1.5, cached: 0.15, output: 7.5)
+            : rule
+    }
+    private static let gemini38PriceChange = Date(timeIntervalSince1970: 1_798_761_600) // 2027-01-01 UTC
+
+    static var publishedRules: [ModelPricingRule] { rules(asOf: Date()) }
+
+    static func rule(for modelID: String, asOf: Date = Date()) -> ModelPricingRule? {
+        let rules = rules(asOf: asOf)
+        return explicitRule(for: modelID, in: rules)
+            ?? rules.first { $0.modelID == (normalized(modelID).hasPrefix("gemini-") ? "gemini-4-hydrogen" : "gpt-5.5") }
     }
 
     static func usesReferencePricing(for modelID: String) -> Bool {
-        explicitRule(for: modelID) == nil
+        explicitRule(for: modelID, in: introductoryRules) == nil
     }
 
-    private static func explicitRule(for modelID: String) -> ModelPricingRule? {
-        let lowercasedID = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let normalizedID = lowercasedID == "gpt-5.6"
+    private static func rules(asOf date: Date) -> [ModelPricingRule] {
+        date < gemini38PriceChange ? introductoryRules : regularRules
+    }
+
+    private static func explicitRule(for modelID: String, in rules: [ModelPricingRule]) -> ModelPricingRule? {
+        let lowercasedID = normalized(modelID)
+        var normalizedID = lowercasedID == "gpt-5.6"
             ? "gpt-5.6-sol"
             : lowercasedID
-        return publishedRules.first { $0.modelID == normalizedID }
+        if normalizedID.hasPrefix("gemini-") {
+            for suffix in ["-low", "-medium", "-high"] where normalizedID.hasSuffix(suffix) {
+                normalizedID.removeLast(suffix.count)
+                break
+            }
+        }
+        return rules.first { $0.modelID == normalizedID }
+    }
+
+    private static func normalized(_ modelID: String) -> String {
+        modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func gemini(_ id: String, input: Double, cached: Double, output: Double) -> ModelPricingRule {
+        ModelPricingRule(modelID: id, inputPerMillionUSD: input, cachedInputPerMillionUSD: cached,
+                         outputPerMillionUSD: output, longContextThresholdTokens: nil,
+                         longContextInputMultiplier: nil, longContextOutputMultiplier: nil,
+                         cacheWriteMultiplier: nil)
     }
 }
 

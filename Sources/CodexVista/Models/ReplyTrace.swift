@@ -209,7 +209,10 @@ struct ReplyTraceNode: Identifiable, Equatable, Sendable {
     var sourceItemID: String?
     var responseID: String?
 
-    var supportsContent: Bool { kind == .usage || kind == .reasoning || kind == .message }
+    var supportsContent: Bool {
+        kind == .usage || kind == .reasoning || kind == .message
+            || (kind == .tool && threadID.hasPrefix("agy:") && sourceItemID != nil)
+    }
 
     var duration: Int64? { endedAt.map { max(0, $0 - startedAt) } }
 }

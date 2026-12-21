@@ -8,9 +8,10 @@ enum NotchSummaryLayout {
     static let labelFontSize: CGFloat = 11
 
     static func label(for presentation: StatusItemPresentation, quotaDisplay: QuotaDisplayPreference) -> String {
-        presentation.metrics.isEmpty
-            ? "暂无额度"
-            : quotaDisplay == .remaining ? "7 天剩余" : "7 天已用"
+        guard !presentation.metrics.isEmpty else { return "暂无额度" }
+        let term = quotaDisplay == .remaining ? "剩余" : "已用"
+        if presentation.metrics.count > 1 { return "额度\(term)" }
+        return presentation.metrics[0].paletteRole == .fiveHour ? "5H 额度\(term)" : "7 天\(term)"
     }
 
     static func width(for presentation: StatusItemPresentation, quotaDisplay: QuotaDisplayPreference) -> CGFloat {

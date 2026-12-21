@@ -216,8 +216,8 @@ enum DocumentationCapture {
         let emptyStore = DashboardStore(client: DocumentationDataClient(), automaticRefreshEnabled: false)
         // Render the production empty-state component without its data-loading task.
         try capture("codexvista-empty.png", title: "尚无本地数据", width: 800, height: 450,
-                    DashboardView(store: emptyStore).unavailableView("未检测到 Codex 数据", systemImage: "tray",
-                        description: "使用 Codex 后刷新即可在这里查看 Token 用量。"))
+                    DashboardView(store: emptyStore).unavailableView("未检测到本地数据", systemImage: "tray",
+                        description: "使用 Codex 或 Antigravity 后刷新即可查看 Token 用量。"))
         let data = try JSONSerialization.data(withJSONObject: captures, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: output.appendingPathComponent("complete.json"))
     }

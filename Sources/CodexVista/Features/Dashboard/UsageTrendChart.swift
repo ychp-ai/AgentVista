@@ -56,6 +56,7 @@ struct UsageTrendChart: View {
     let usage: [DailyUsage]
     let showsXAxis: Bool
     let modelNames: [String]
+    var showsCodexQuota = true
 
     @State private var hiddenSeriesIDs: Set<String> = []
     @State private var selection: UsageTrendSelection?
@@ -176,7 +177,8 @@ struct UsageTrendChart: View {
                                     DailyUsageHoverCard(
                                         usage: usage.first(where: { $0.id == selectedPoint.usage.id }) ?? selectedPoint.usage,
                                         dateText: selectedPoint.usage.day,
-                                        showsModelDetails: $isShowingModelDetails
+                                        showsModelDetails: $isShowingModelDetails,
+                                        showsCodexQuota: showsCodexQuota
                                     )
                                     .padding(4)
                                     .onHover { active in

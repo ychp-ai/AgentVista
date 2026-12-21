@@ -85,6 +85,11 @@ enum StatusItemLayoutMetrics {
     static let richResetWidth: CGFloat = 12 + resetTextWidth + 5
     static let richMetricSpacing: CGFloat = 5
     static let emptyImageWidth: CGFloat = 24
+
+    static func labelWidth(_ label: String) -> CGFloat {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 9.8, weight: .semibold)
+        return max(17, ceil(NSAttributedString(string: label, attributes: [.font: font]).size().width))
+    }
 }
 
 struct StatusItemMetricPresentation: Equatable, Identifiable {
@@ -94,6 +99,7 @@ struct StatusItemMetricPresentation: Equatable, Identifiable {
     let fraction: CGFloat
     let resetText: String?
     let resetDescription: String?
+    let observationDescription: String?
     let paletteRole: StatusItemQuotaPaletteRole
 }
 
@@ -109,22 +115,9 @@ struct StatusItemPresentation: Equatable {
         configuration: MenuBarLabelConfiguration,
         now: Date = Date()
     ) {
-        let availableQuotas = configuration.showsLivePreview
-            ? snapshot?.visibleQuotas ?? []
+        let selectedQuotas = configuration.showsLivePreview
+            ? snapshot?.visibleQuotas(showsFiveHour: configuration.showsFiveHour, showsWeekly: configuration.showsWeekly) ?? []
             : []
-        var selectedQuotas = availableQuotas.filter { quota in
-            switch quota.id {
-            case "5h": configuration.showsFiveHour
-            case "7d": configuration.showsWeekly
-            default: false
-            }
-        }
-        if configuration.showsLivePreview,
-           selectedQuotas.isEmpty,
-           let fallback = availableQuotas.first {
-            selectedQuotas = [fallback]
-        }
-
         metrics = selectedQuotas.map { quota in
             let fraction: Double
             switch configuration.quotaDisplay {
@@ -143,7 +136,8 @@ struct StatusItemPresentation: Equatable {
                 resetDescription: configuration.showsResetCountdown
                     ? quota.resetDescription(now: now)
                     : nil,
-                paletteRole: quota.id == "7d" ? .weekly : .fiveHour
+                observationDescription: quota.observationSource == nil ? nil : quota.sourceObservationDescription(now: now),
+                paletteRole: quota.window == .weekly ? .weekly : .fiveHour
             )
         }
 
@@ -157,9 +151,11 @@ struct StatusItemPresentation: Equatable {
                     : StatusItemLayoutMetrics.elementSpacing
                         + StatusItemLayoutMetrics.richResetWidth)
             }
-            let metricWidth = metrics.count == 1
-                ? StatusItemLayoutMetrics.richValueWidth
-                : CGFloat(metrics.count) * StatusItemLayoutMetrics.richMetricWidth
+            let showsLabels = metrics.count > 1 || metrics.first?.id == "5h" || metrics.first?.label.hasPrefix("AGY ") == true
+            let metricWidth = metrics.reduce(CGFloat.zero) { width, metric in
+                width + StatusItemLayoutMetrics.richValueWidth
+                    + (showsLabels ? StatusItemLayoutMetrics.labelWidth(metric.label) + 3 : 0)
+            }
             imageWidth = StatusItemLayoutMetrics.leadingContentWidth
                 + metricWidth
                 + CGFloat(max(0, metrics.count - 1)) * StatusItemLayoutMetrics.richMetricSpacing
@@ -177,18 +173,23 @@ struct StatusItemPresentation: Equatable {
             }.joined(separator: " · ")
         let quotaTerm = configuration.quotaDisplay == .remaining ? "剩余" : "已用"
         let quotaDescription = metrics.map { metric in
-            let quotaName = metric.id == "5h" ? "5 小时额度" : "7 天额度"
+            let quotaName = metric.label.hasPrefix("AGY ")
+                ? "Antigravity \(metric.label.dropFirst(4)) 额度"
+                : metric.id == "7d" ? "Codex 7 天额度" : "Codex 5 小时额度"
             var description = "\(quotaName) \(quotaTerm) \(metric.value)"
             if let resetDescription = metric.resetDescription {
                 description += "，\(resetDescription)"
+            }
+            if let observationDescription = metric.observationDescription {
+                description += "，\(observationDescription)"
             }
             return description
         }.joined(separator: "；")
         tooltip = metrics.isEmpty
             ? configuration.showsLivePreview
-                ? "CodexVista · Codex · 暂无可用额度 · 点击查看用量"
-                : "CodexVista · Codex · 实时预览已关闭 · 点击查看用量"
-            : "CodexVista · Codex · \(quotaDescription) · 点击查看用量"
+                ? "CodexVista · 暂无可用额度 · 点击查看用量"
+                : "CodexVista · 实时预览已关闭 · 点击查看用量"
+            : "CodexVista · \(quotaDescription) · 点击查看用量"
     }
 }
 
@@ -235,22 +236,23 @@ struct StatusItemRenderer {
 
     private func drawRich(_ metrics: [StatusItemMetricPresentation]) {
         var x = StatusItemLayoutMetrics.leadingContentWidth
-        let showsPeriodLabels = metrics.count > 1
+        let showsPeriodLabels = metrics.count > 1 || metrics.first?.id == "5h" || metrics.first?.label.hasPrefix("AGY ") == true
         for (index, metric) in metrics.enumerated() {
             if index > 0 {
                 x += StatusItemLayoutMetrics.richMetricSpacing
             }
 
+            let labelWidth = showsPeriodLabels ? StatusItemLayoutMetrics.labelWidth(metric.label) : 0
             if showsPeriodLabels {
                 drawText(
                     metric.label,
-                    in: NSRect(x: x, y: 4, width: 17, height: 14),
+                    in: NSRect(x: x, y: 4, width: labelWidth, height: 14),
                     font: .monospacedDigitSystemFont(ofSize: 9.8, weight: .semibold),
                     color: primaryColor,
                     alignment: .right
                 )
             }
-            let valueOffset: CGFloat = showsPeriodLabels ? 20 : 0
+            let valueOffset: CGFloat = showsPeriodLabels ? labelWidth + 3 : 0
             drawValuePill(
                 metric.value,
                 fraction: metric.fraction,
@@ -262,9 +264,7 @@ struct StatusItemRenderer {
                     height: 18
                 )
             )
-            x += showsPeriodLabels
-                ? StatusItemLayoutMetrics.richMetricWidth
-                : StatusItemLayoutMetrics.richValueWidth
+            x += valueOffset + StatusItemLayoutMetrics.richValueWidth
 
             if let resetText = metric.resetText {
                 x += StatusItemLayoutMetrics.elementSpacing
@@ -475,6 +475,21 @@ struct StatusItemRenderer {
 }
 
 @MainActor
+enum MenuBarPopoverSizing {
+    static func scheduleUpdate(_ popover: NSPopover?) {
+        DispatchQueue.main.async { [weak popover] in
+            guard let popover, let view = popover.contentViewController?.view else { return }
+            view.layoutSubtreeIfNeeded()
+            let size = view.fittingSize
+            guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+            if abs(popover.contentSize.width - size.width) > 0.5 || abs(popover.contentSize.height - size.height) > 0.5 {
+                popover.contentSize = size
+            }
+        }
+    }
+}
+
+@MainActor
 final class StatusItemController: NSObject {
     private let store: DashboardStore
     private let updateService: AppUpdateService
@@ -612,6 +627,8 @@ final class StatusItemController: NSObject {
             MenuBarPopoverView(
                 store: store,
                 updateService: updateService,
+                screenHeight: button.window?.screen?.visibleFrame.height ?? NSScreen.main?.visibleFrame.height ?? 800,
+                onContentHeightChange: { [weak popover] in MenuBarPopoverSizing.scheduleUpdate(popover) },
                 onOpenDashboard: { [weak self] in
                     self?.closePopover()
                     self?.onOpenDashboard()
@@ -706,15 +723,7 @@ final class StatusItemController: NSObject {
     }
 
     private var menuBarConfiguration: MenuBarLabelConfiguration {
-        MenuBarLabelConfiguration(
-            showsLivePreview: defaults.object(forKey: AppPreferenceKeys.showsLivePreview) as? Bool ?? true,
-            quotaDisplay: QuotaDisplayPreference(
-                rawValue: defaults.string(forKey: AppPreferenceKeys.quotaDisplay) ?? ""
-            ) ?? .remaining,
-            showsFiveHour: false,
-            showsWeekly: true,
-            showsResetCountdown: defaults.object(forKey: AppPreferenceKeys.showsResetCountdown) as? Bool ?? true
-        )
+        MenuBarLabelConfiguration.load(from: defaults)
     }
 
 }

@@ -2116,6 +2116,7 @@ final class DashboardQueryServiceTests: XCTestCase {
 
     func testModelPricingCatalogUsesPublishedRatesAndGPT55ReferenceFallback() throws {
         let sol = try XCTUnwrap(ModelPricingCatalog.rule(for: "gpt-5.6-sol"))
+        let flash38 = try XCTUnwrap(ModelPricingCatalog.rule(for: "gemini-3.8-flash"))
         let expectedRates: [(String, Double, Double, Double)] = [
             ("gpt-6.3-astra", 8, 0.4, 40),
             ("gpt-6.2-astra", 8, 0.4, 40),
@@ -2130,7 +2131,17 @@ final class DashboardQueryServiceTests: XCTestCase {
             ("gpt-5.6-luna", 0.2, 0.02, 1.2),
             ("gpt-5.5", 5, 0.5, 30),
             ("gpt-5.4", 2.5, 0.25, 15),
-            ("gpt-5.4-mini", 0.75, 0.075, 4.5)
+            ("gpt-5.4-mini", 0.75, 0.075, 4.5),
+            ("gemini-4-carbon", 4, 0.2, 20),
+            ("gemini-4-neon", 3, 0.15, 15),
+            ("gemini-4-hydrogen", 1.5, 0.075, 7.5),
+            ("gemini-3.8-flash", flash38.inputPerMillionUSD, flash38.cachedInputPerMillionUSD, flash38.outputPerMillionUSD),
+            ("gemini-3.1-pro-preview", 2, 0.2, 12),
+            ("gemini-3.1-flash-lite", 0.25, 0.025, 1.5),
+            ("gemini-3-flash-preview", 0.5, 0.05, 3),
+            ("gemini-2.5-pro", 1.25, 0.125, 10),
+            ("gemini-2.5-flash", 0.3, 0.03, 2.5),
+            ("gemini-2.5-flash-lite", 0.1, 0.01, 0.4)
         ]
         XCTAssertEqual(ModelPricingCatalog.publishedRules.map(\.modelID), expectedRates.map { $0.0 })
         XCTAssertEqual(
@@ -2145,6 +2156,18 @@ final class DashboardQueryServiceTests: XCTestCase {
             XCTAssertFalse(ModelPricingCatalog.usesReferencePricing(for: modelID), modelID)
         }
         XCTAssertEqual(ModelPricingCatalog.rule(for: "gpt-5.6"), sol)
+        for suffix in ["-low", "-medium", "-high"] {
+            XCTAssertEqual(ModelPricingCatalog.rule(for: "GEMINI-4-CARBON\(suffix)")?.modelID, "gemini-4-carbon")
+            XCTAssertFalse(ModelPricingCatalog.usesReferencePricing(for: "gemini-4-carbon\(suffix)"))
+        }
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-future-high")?.modelID, "gemini-4-hydrogen")
+        XCTAssertTrue(ModelPricingCatalog.usesReferencePricing(for: "gemini-future-high"))
+        let beforePriceChange = Date(timeIntervalSince1970: 1_798_761_599)
+        let afterPriceChange = Date(timeIntervalSince1970: 1_798_761_600)
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-3.8-flash", asOf: beforePriceChange)?.inputPerMillionUSD, 0.75)
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-3.8-flash", asOf: afterPriceChange)?.inputPerMillionUSD, 1.5)
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-3.8-flash", asOf: afterPriceChange)?.cachedInputPerMillionUSD, 0.15)
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-3.8-flash", asOf: afterPriceChange)?.outputPerMillionUSD, 7.5)
         XCTAssertEqual(ModelPricingCatalog.rule(for: "  GPT-5.6-LUNA\n")?.modelID, "gpt-5.6-luna")
         XCTAssertEqual(ModelPricingCatalog.rule(for: "  GPT-6.3-ASTRA\n")?.modelID, "gpt-6.3-astra")
         XCTAssertEqual(ModelPricingCatalog.rule(for: "  GPT-6.2-ASTRA\n")?.modelID, "gpt-6.2-astra")

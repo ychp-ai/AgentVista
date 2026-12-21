@@ -45,9 +45,18 @@
 		A00000000000000000000020 /* UsageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000020 /* UsageStore.swift */; };
 		A00000000000000000000021 /* UsageStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000021 /* UsageStoreTests.swift */; };
 		A00000000000000000000022 /* IncrementalJSONLReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000022 /* IncrementalJSONLReaderTests.swift */; };
+		A000000000000000000000A0 /* AntigravitySourceDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A0 /* AntigravitySourceDiscovery.swift */; };
+		A000000000000000000000A8 /* OrcaQuotaReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A8 /* OrcaQuotaReader.swift */; };
+		A000000000000000000000A9 /* AntigravityCLIQuotaReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A9 /* AntigravityCLIQuotaReader.swift */; };
+		A000000000000000000000A1 /* AntigravityEventDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A1 /* AntigravityEventDecoder.swift */; };
+		A000000000000000000000A4 /* AntigravityIndexReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A4 /* AntigravityIndexReader.swift */; };
+		A000000000000000000000A2 /* AntigravityImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A2 /* AntigravityImporter.swift */; };
+		A000000000000000000000A7 /* AntigravityReplyTraceReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A7 /* AntigravityReplyTraceReader.swift */; };
+		A000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift */; };
 		A00000000000000000000023 /* CodexSourceDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000023 /* CodexSourceDiscovery.swift */; };
 		A00000000000000000000024 /* IncrementalJSONLReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000024 /* IncrementalJSONLReader.swift */; };
 		A00000000000000000000025 /* CodexImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000025 /* CodexImporter.swift */; };
+		A000000000000000000000A3 /* AntigravityImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A3 /* AntigravityImporterTests.swift */; };
 		A00000000000000000000026 /* CodexImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000026 /* CodexImporterTests.swift */; };
 		A00000000000000000000027 /* DashboardQueryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000027 /* DashboardQueryService.swift */; };
 		A00000000000000000000028 /* SessionQueryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000028 /* SessionQueryService.swift */; };
@@ -128,9 +137,18 @@
 		B00000000000000000000020 /* UsageStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Storage/UsageStore.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000021 /* UsageStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/CodexVistaTests/UsageStoreTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000022 /* IncrementalJSONLReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/CodexVistaTests/IncrementalJSONLReaderTests.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000A0 /* AntigravitySourceDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Antigravity/AntigravitySourceDiscovery.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000A8 /* OrcaQuotaReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Antigravity/OrcaQuotaReader.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000A9 /* AntigravityCLIQuotaReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Antigravity/AntigravityCLIQuotaReader.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000A1 /* AntigravityEventDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Antigravity/AntigravityEventDecoder.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000A4 /* AntigravityIndexReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Antigravity/AntigravityIndexReader.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000A2 /* AntigravityImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Antigravity/AntigravityImporter.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000A7 /* AntigravityReplyTraceReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Antigravity/AntigravityReplyTraceReader.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/CodexVistaTests/QuotaDisplayPreferencesTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000023 /* CodexSourceDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Codex/CodexSourceDiscovery.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000024 /* IncrementalJSONLReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Codex/IncrementalJSONLReader.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000025 /* CodexImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Codex/CodexImporter.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000A3 /* AntigravityImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/CodexVistaTests/AntigravityImporterTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000026 /* CodexImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/CodexVistaTests/CodexImporterTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000027 /* DashboardQueryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Dashboard/DashboardQueryService.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000028 /* SessionQueryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CodexVista/Data/Dashboard/SessionQueryService.swift; sourceTree = SOURCE_ROOT; };
@@ -236,6 +254,13 @@
 				B00000000000000000000018 /* SessionStateReducer.swift */,
 				B00000000000000000000019 /* SQLiteDatabase.swift */,
 				B00000000000000000000020 /* UsageStore.swift */,
+				B000000000000000000000A0 /* AntigravitySourceDiscovery.swift */,
+				B000000000000000000000A8 /* OrcaQuotaReader.swift */,
+				B000000000000000000000A9 /* AntigravityCLIQuotaReader.swift */,
+				B000000000000000000000A1 /* AntigravityEventDecoder.swift */,
+				B000000000000000000000A4 /* AntigravityIndexReader.swift */,
+				B000000000000000000000A2 /* AntigravityImporter.swift */,
+				B000000000000000000000A7 /* AntigravityReplyTraceReader.swift */,
 				B00000000000000000000023 /* CodexSourceDiscovery.swift */,
 				B0000000000000000000009D /* zstddeclib.c */,
 				B0000000000000000000009E /* Zstd-LICENSE */,
@@ -265,6 +290,8 @@
 				B00000000000000000000016 /* SessionStateReducerTests.swift */,
 				B00000000000000000000021 /* UsageStoreTests.swift */,
 				B00000000000000000000022 /* IncrementalJSONLReaderTests.swift */,
+				B000000000000000000000A3 /* AntigravityImporterTests.swift */,
+				B000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift */,
 				B00000000000000000000026 /* CodexImporterTests.swift */,
 				B00000000000000000000029 /* DashboardQueryServiceTests.swift */,
 				B00000000000000000000030 /* SessionQueryServiceTests.swift */,
@@ -424,6 +451,13 @@
 				A00000000000000000000018 /* SessionStateReducer.swift in Sources */,
 				A00000000000000000000019 /* SQLiteDatabase.swift in Sources */,
 				A00000000000000000000020 /* UsageStore.swift in Sources */,
+				A000000000000000000000A0 /* AntigravitySourceDiscovery.swift in Sources */,
+				A000000000000000000000A8 /* OrcaQuotaReader.swift in Sources */,
+				A000000000000000000000A9 /* AntigravityCLIQuotaReader.swift in Sources */,
+				A000000000000000000000A1 /* AntigravityEventDecoder.swift in Sources */,
+				A000000000000000000000A4 /* AntigravityIndexReader.swift in Sources */,
+				A000000000000000000000A2 /* AntigravityImporter.swift in Sources */,
+				A000000000000000000000A7 /* AntigravityReplyTraceReader.swift in Sources */,
 				A00000000000000000000023 /* CodexSourceDiscovery.swift in Sources */,
 				A0000000000000000000009D /* zstddeclib.c in Sources */,
 				A00000000000000000000024 /* IncrementalJSONLReader.swift in Sources */,
@@ -451,6 +485,8 @@
 				A00000000000000000000016 /* SessionStateReducerTests.swift in Sources */,
 				A00000000000000000000021 /* UsageStoreTests.swift in Sources */,
 				A00000000000000000000022 /* IncrementalJSONLReaderTests.swift in Sources */,
+				A000000000000000000000A3 /* AntigravityImporterTests.swift in Sources */,
+				A000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift in Sources */,
 				A00000000000000000000026 /* CodexImporterTests.swift in Sources */,
 				A00000000000000000000029 /* DashboardQueryServiceTests.swift in Sources */,
 				A00000000000000000000030 /* SessionQueryServiceTests.swift in Sources */,

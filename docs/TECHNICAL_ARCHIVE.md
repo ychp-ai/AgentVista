@@ -1,29 +1,29 @@
 # CodexVista 技术档案
 
-更新日期：2026-10-28
+更新日期：2026-12-21
 
 本文档记录当前代码的架构、统计口径、存储迁移、兼容策略及维护流程。早期设计规格已经归并至此；历史演进仅用于解释决策，当前行为以各章节描述为准。用户功能见 [FEATURES.md](FEATURES.md)，界面与截图维护见 [外观说明](design/README.md) 和 [截图说明](images/README.md)。
 
 ## 1. 产品定位
 
-CodexVista 是一款仅在本机运行的原生 macOS 菜单栏应用，用于观察 Codex CLI 与 Codex Desktop 产生的 Token 用量、额度窗口和使用活动。
+CodexVista 是一款本地优先的原生 macOS 菜单栏应用，用于观察 Codex CLI / Desktop 与 Antigravity IDE / CLI / Orca 托管会话产生的 Token 用量、已观测的官方额度和使用活动，并估算用量的 API 等值费用。
 
 核心目标：
 
-- 自动发现本机 Codex 活跃与归档会话数据。
+- 自动发现本机 Codex 活跃与归档会话，以及已启用的 Antigravity 三类会话数据。
 - 展示今日、近 7 日、近 30 日和累计 Token。
 - 将 Token 拆分为未缓存输入、缓存输入、可见输出和推理输出。
-- 展示 7 天额度、重置时间和数据新鲜度。
+- 展示本地已观测的官方额度百分比、时间和数据新鲜度；目前支持 Codex 7 天额度。
 - 展示每日趋势、月度日历、Skills / Tools 调用排行、项目用量、回复级调用明细和模型用量。
-- 设置第一次订阅时间后，趋势可按同一日和时刻逐月锚定并汇总每个订阅周期；周期悬浮明细按模型价格目录展示 API 等值预计花费，并标记采用 GPT-5.5 参考价的模型。
+- 设置第一次订阅时间后，趋势可按同一日和时刻逐月锚定并汇总每个订阅周期；周期悬浮明细按模型价格目录展示 API 等值预计花费，并标记采用参考价的模型。
 - 根据内置公开 API 标准价格目录提供按模型的 API 等值费用估算。
 - 支持手动刷新、60 秒自动读取本机用量与额度，以及从本机原始记录全量重建。
 - 在额度剩余 20%、10% 或 5% 时发送本机通知。
-- 所有统计数据保留在本机，不上传 Codex 使用记录。
+- 所有统计数据保留在本机，不上传使用记录。
 
 当前非目标：
 
-- Codex 订阅账单还原、账单对账、预算管理或 API Key 实际消费分析。
+- 订阅账单还原、账单对账、账户预算管理或 API Key 实际消费分析。本地估算阈值不控制实际消费。
 - 云同步、账号体系、团队看板或跨设备汇总。
 - 从 Codex 服务端补齐本机不存在的历史记录。
 - Mac App Store 分发。
@@ -52,7 +52,10 @@ CodexVista 是一款仅在本机运行的原生 macOS 菜单栏应用，用于�
 flowchart LR
     A["Codex CLI / Desktop<br/>rollout JSONL / JSONL.ZST"] --> C["来源发现与增量读取"]
     B["state_*.sqlite<br/>只读线程索引"] --> C
+    L["Antigravity IDE / CLI / Orca<br/>transcript.jsonl"] --> M["Antigravity 来源发现与增量读取"]
+    N["conversation_summaries.db<br/>只读会话索引"] --> M
     C --> D["最小事件解码"]
+    M --> D
     D --> E["Token / 额度 / 套餐标准化"]
     D --> F["会话与活动归约"]
     E --> G["CodexVista SQLite"]
@@ -65,15 +68,17 @@ flowchart LR
 
 设计边界：
 
-- rollout JSONL 是 Token 分类、额度和生命周期事件的统计事实来源。
+- Codex rollout JSONL 和 Antigravity `transcript.jsonl` 是各自 Token 与生命周期事件的统计事实来源；Codex 额度来自 rollout。
 - Codex SQLite 仅用于发现线程、补充归档状态、模型和子代理关系，不是精细统计的唯一来源。
 - Codex SQLite 缺失、被锁或格式暂时不兼容时，文件系统发现仍应继续工作。
-- 所有 Codex 文件和数据库始终只读；CodexVista 只写自己的 SQLite。
+- 所有 Codex、Antigravity 和 Orca 原始文件及数据库始终只读；CodexVista 只写自己的 SQLite。
 - 数据导入、查询和 UI 状态解耦，生产界面不使用预览数字兜底。
 
 ### 回复调用链（按需读取）
 
 项目及今日任务的回复明细通过 `ProjectReplyUsage.traceThreadID` 和回复 ID 定位原始 rollout。线程引用仅随查询结果存在于内存中，不新增数据库列，也不改变增量导入、Token 汇总或检查点。`ReplyTraceService` 在独立 actor 上按需扫描所选回复；索引缺失时按 rollout 文件名定位。调用链关闭时取消读取，进行中的回复可手动刷新。
+
+Antigravity 调用链按 `agy:` 线程前缀路由，元数据阶段只读取 `transcript.jsonl` 中的类型、时间、模型、用量与工具名称，不解码工具参数或正文；索引可用时按父子关系与回复时间范围显示子代理。用户打开节点输入 / 输出后才读取 `transcript_full.jsonl`（缺失时回退到 `transcript.jsonl`），内容只留在详情内存。单工具调用之后的相邻输出标为估算关联，多工具调用不推断输出。各节点不具备精确起止时间时显示时间点，不臆造耗时。
 
 `ReplyTraceEvent` 只白名单解码节点类型、ID、线程/回复关系、模型、推理强度、回复阶段、首 Token 延迟、工具名称、状态、退出码、起止时间和用量字段。`item_completed` 的 `started_at_ms` / `completed_at_ms` 用于原始记录区间；`response_item` 的调用与返回按 `call_id` 配对，标记为记录时间估算，返回本身不能证明执行成功。同一回复已有工具节点元数据时优先使用这些节点，避免把 `functions.exec` 等包装调用再次计数；不同回复可分别使用新旧格式。`token_usage_record.usage` 按线程及 `response_id` 去重，只作单点展示，不混入现有累计 Token 统计，不使用 `turn_token_usage` / `thread_token_usage` 累计值。推理阶段不是模型 API 请求，缺少请求起止字段时不估算单次模型耗时。
 
@@ -110,6 +115,7 @@ Sources/CodexVista/
 ├── App/                 应用入口、生命周期、共享状态、额度提醒
 ├── Data/
 │   ├── Codex/           来源发现、JSONL 解码、增量导入、状态归约
+│   ├── Antigravity/     来源发现、增量导入、按需调用链
 │   ├── Dashboard/       看板和会话查询
 │   └── Storage/         SQLite 封装、迁移、持久化和检查点
 ├── Features/
@@ -133,6 +139,8 @@ Sources/CodexVista/
 | `UsageAccumulator` | 将累计计数转换为非重叠 Token 增量 |
 | `SessionStateReducer` | 归约活动、归档和子代理关系等正交事实 |
 | `CodexImporter` | 串行协调发现、读取、解码、去重和原子提交 |
+| `AntigravitySourceDiscovery` / `AntigravityImporter` | 发现 IDE / CLI / Orca 记录并按来源增量导入 |
+| `AntigravityReplyTraceReader` | 按需调用链读取 |
 | `UsageStore` | 管理 SQLite 迁移、事件、聚合、检查点和来源状态 |
 | `DashboardQueryService` | 生成四周期及可选订阅周期、趋势、额度、活动/项目/模型排行和费用估算 |
 | `SessionQueryService` | 提供不含对话内容的会话筛选与新鲜度查询 |
@@ -153,6 +161,8 @@ Sources/CodexVista/
 - 最新可识别的 `state_*.sqlite`：线程索引和关系补充。
 
 索引的 `rollout_path` 在压缩后可能仍以 `.jsonl` 结尾；发现时同时匹配现存的 `.jsonl.zst` 路径，包括符号链接别名。`RolloutByteStream` 共用于统计、首条关系元数据和按需调用链读取，支持连续 Zstandard 帧、未知解压大小和校验和；每次提供有界解压块，解码窗口上限 128 MiB，不写解压文件、不联网。截断或校验失败返回读取错误，统计批次不提交。调用链的行长、总量和取消限制按解压后的字节执行。解码器来源、哈希与更新方式见 `Sources/CodexVista/Vendor/Zstd/README.md`。
+
+普通 JSONL 的每次统计读取以发现时的文件大小为上限，读取期间追加的内容留到下一次刷新；边界内尚未写完的行也只在完整后提交。压缩文件仍以解压后的字节偏移读取，不能用压缩文件的物理大小限制解码偏移。
 
 7 天额度与 Token 用量使用同一条本地读取路径，来自 rollout 的 `event_msg.token_count` 记录。应用不启动 Codex app-server，也不发起独立账户额度请求。
 
@@ -175,7 +185,7 @@ Sources/CodexVista/
 - `task_started`、`task_complete`、`turn_aborted(reason: interrupted)`、`thread_rolled_back`：生命周期事实。
 - 经白名单识别的 Skills / Tools 活动类型、名称、时间、线程和当前回复标识。
 
-后台统计导入不读取、持久化或上传以下内容（节点详情的显式按需正文读取例外见上节）：
+后台统计导入不读取、持久化或上传以下内容（节点详情的显式按需正文读取及下述 Antigravity 路径字段例外）：
 
 - Prompt、用户消息、模型回复、摘要和推理正文。
 - 工具输入输出、文件内容和项目代码。
@@ -183,6 +193,8 @@ Sources/CodexVista/
 - 第一条用户消息，以及展示名称之外的线程内容或预览。
 
 工作目录、项目根路径和 Codex 会话自带的 Git 元数据会临时参与本地身份识别；后台导入不访问这些工作目录，也不启动 Git 子进程。禁止持久化或上传原始 Git remote 和完整路径，仅保存派生哈希、安全展示名和根目录数量。
+
+Antigravity 采集模块仅对文件/目录类工具读取 `Path`、`DirectoryPath`、`SearchPath` 字段，在内存识别 Skill 和已知本地工作区布局；不读取其他工具参数或工具返回，不保存完整路径。该采集器已接入应用刷新、看板和设置；关闭采集保留已导入统计。
 
 应用自有数据库位于：
 
@@ -266,6 +278,12 @@ remaining = clamp(1 - used_percent / 100, 0, 1)
 
 额度展示只使用 rollout 中 `limit_id = codex` 的 10080 分钟窗口。Spark 等模型专属额度池和其他窗口不会进入账户额度结果；观测已过期时不回退猜测为满额。
 
+额度只使用官方百分比，不从 Token 或费用换算。Codex 读取本地 rollout；Antigravity 优先通过本机 `agy usage --json` 请求官方数据，失败时回退 Orca 已保存的默认记录并标明观测时间。无有效记录或已过期的窗口不推断为满额。
+
+快照提供按来源的周期用量和累计 API 等值费用，普通汇总保留全部来源；Codex 额度曲线和每 1% 的 Token 归因仅使用 Codex 事件。5H 与 7d 显示偏好应用于所有额度页面。
+
+渠道视图以 Codex、Antigravity 两个独立按钮控制，默认同时选中并按 provider 聚合；均未选中时不显示用量。周期、趋势、模型、活动、项目和额度使用所选 provider 的数据。切换渠道只重新查询缓存，不触发源数据导入，并复用最近一次聚合查询的内存线程元数据；后台刷新期间保留正在等待的渠道查询，多次更新合并为一次后续查询，避免持续刷新导致界面一直加载。通知始终使用全部渠道的快照。渠道选择在进程内生效，重启后回到全部渠道。
+
 每日额度变动记录复用 `quota_snapshots` 的持久化观测，不增加表或修改导入检查点。查询按时间合并重复观测，仅在剩余比例与前一条有效观测不同时新增记录；首次观测、额度持平期间的 Token 增长以及单独的重置时间或套餐变化都不生成变动记录。后台仍保存并读取每次观测，以便发现下一次额度变化；同时间冲突、无效或已过期的观测中断匹配。历史过期窗口仍可展示其当时有效的记录。重置时间以当前窗口的固定首条观测为基准，允许最多 60 秒的时间戳波动（本地观测显示秒级抖动），不逐条滑动基准，且不得跨越基准重置时刻；该容差同时用于重复观测合并、变动分类与 Token 匹配。额度变化同时伴随超出容差的重置时间变化时仅标注“重置时间变化”，不据此断言真实周期或套餐变更。
 
 每日每 1% Token 估算采用同一统计日、同一重置窗口及同一套餐内的本机 Token 正增量总和，除以匹配区间消耗的额度百分点之和（加权比值，不对各区间比值求算术平均）。Token 区间为前一基准观测之后、当前额度下降观测时刻及之前；额度持平时保留基准以覆盖取整平台期。跨天、重置、套餐变化或额度回升重新建立基准，不估算跨边界消耗；零 Token 或零消耗区间不参与估算。没有有效样本显示“样本不足”。日历与每日趋势明细共享展示，额度变动记录时间按客户端当前时区显示，并包含月日以区分本地跨日记录；每日统计仍按 UTC 日期归属。明细使用固定尺寸的原生弹窗，仅保留弹窗整体的一层滚动，额度记录和模型明细展开后随整体滚动，不设置嵌套滚动区；额度变动记录标题整行（含文字和空白）可点击展开或收起，避免展开、收起或数据刷新触发原生弹窗尺寸动画及其重入崩溃。结果受本机数据覆盖、多设备用量、观测延迟及百分比取整影响，不代表固定兑换比例。
@@ -341,33 +359,35 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 - 文件截断或替换时创建新的读取代次并重新验证。
 - Token 与活动分别维护检查点，避免新增活动解析要求重放 Token 数据。
 
+Antigravity 独立采集器只发现 IDE、CLI 和 Orca 的 `brain/<uuid>/.system_generated/logs/transcript.jsonl`，以 `agy:<uuid>` 标识线程，同一 UUID 多份记录选择修改时间最新的一份；不同副本内容若有分叉，当前不会合并。前台扫描以目标日志的修改时间判断，历史扫描覆盖全部会话；不可访问的根目录会报告问题，不阻止其他根目录。只读 `conversation_summaries.db` 的标题和父子关系留在内存，Orca 索引按 `app_data_dir` 过滤并排除 `chat-scratch` 根。索引不可用时用允许的路径字段推测已知布局，项目目录不进行 Git 或文件读取；Orca worktree 显示仓库名，但缺少仓库身份时不会自动合并不同 worktree。
+
+Antigravity 官方额度在后台运行 `agy usage --json` 获取，按额度池与 5H / 7d 分别展示返回的剩余比例，最短请求间隔 60 秒；子进程独立进程组、限制运行时间与输出大小，不通过 shell、不读取认证文件。请求成功但无额度时不以旧值补造。请求失败时可只读 `orca-usage-readings.json` 中本机默认 Antigravity 的已知额度池观测，标记来源与最后观测时间；该记录不保证与 CLI 当前账户一致，不与 CLI 结果合并。过期、无效或未记录的窗口不推断为满额。CLI 输出和 Orca 原始 JSON 不写入数据库或日志；CLI 额度不参与 Codex 周额度趋势与提醒。
+
+`PLANNER_RESPONSE` 的输入、缓存读取和输出按单步增量统计；可选的推理 Token 从输出中拆分。工具错误不立即结束回复；当新的用户输入到达或可确认索引已更新为 idle 时才对未完成的轮次标记中断。普通增量按最多约 4 MiB 分批提交、单行上限 8 MiB，尾部半行保留；单文件整体替换为保持事务完整性仍需读取该文件的全部完整行。文件修改时间和最后一条可识别记录的白名单字段摘要用于发现同大小改写以及部分改写后增长的情况；该摘要不能证明更早的记录都未改写，若更早内容改变而校验记录保持不变，需手动重建该来源。文件替换时，旧数据清理与新事件、汇总和检查点提交在同一事务内完成。
+
 ### 11.2 事件去重
 
 标准化事件使用稳定 SHA-256 指纹。Token 指纹以线程、计数分段和累计计数等稳定事实为基础，防止同线程的文件复制、归档移动和重复扫描造成重复统计。
 
 旧版分叉历史可能丢失父线程的 `session_meta`，把继承的累计计数记到子线程 ID 下并重写时间戳。`ForkUsageDeduplicator` 只沿首行明确的 `forked_from_id` 关系核对祖先记录：四项累计计数与计数分段必须一致，双方历史 `turn_context` 有 turn ID 时必须相同，原记录时间必须不晚于分叉时间。分叉还可能独立改写 `task_started` / `task_complete` 中的任务 ID，因此不用生命周期事件覆盖历史 turn 身份。普通 `parent_thread_id` / subagent 关系不作为复制证据；不同线程仅数值相同、分叉之后的父记录和计数回退后的新分段不会因此合并。父记录缺失时保留副本，不用 `last_token_usage` 猜测或削减首条累计值。
 
-刷新结束时，只有原事件已经成功入库且不会被本次清理删除，才在同一事务中移除已证明的副本并重算小时聚合；保留原记录的日期、模型和项目归属，保留子线程检查点中的累计基线。此步骤也修复已存在的统计库，不依赖导入顺序、重启或手动重建，不修改 Codex 原文件。核对只在内存保留白名单元数据，文件未变化时复用缓存；无需新增存储表或修改 schema 版本。
+刷新结束时，只有原事件已经成功入库且不会被本次清理删除，才在同一事务中移除已证明的副本并重算小时聚合；保留原记录的日期、模型和项目归属，保留子线程检查点中的累计基线。此步骤也修复已存在的统计库，不依赖导入顺序、重启或手动重建，不修改 Codex 原文件。核对使用系统字节搜索逐块查找换行并逐行处理，避免在 Swift 中逐字节遍历或把整个日志保留在内存；统计路径只解码一次事件类型并复用线程安全的时间解析器，日志首行按小块读取，减少解压多余内容。只缓存白名单快照，文件未变化时复用缓存。普通日志读取上限为发现时的文件大小，随后追加的记录留待下一轮；压缩日志使用解压后的逻辑字节偏移。无需新增存储表或修改 schema 版本。
 
 事件插入使用幂等语义；只有首次成功插入的事件才更新聚合。业务事件、会话状态、线程上下文和文件偏移在同一 SQLite 事务中提交，失败时整体回滚。
 
 ### 11.3 刷新顺序
 
-1. 打开应用数据库并执行迁移。
-2. 立即查询上次成功保存的快照。
-3. 发现 Codex 来源。
-4. 前台优先导入当天更新文件。
-5. 发布首份真实快照。
-6. 后台补齐历史数据并再次发布。
-7. 启动时立即执行一次本地增量刷新，同时导入新增用量和 7 天额度观测；该行为不受自动刷新开关影响。
-8. 启动后默认每 60 秒执行一次本地增量刷新；成功扫描后即使没有新增额度观测，也更新最近成功刷新时间并重新查询、发布快照。
-9. 用户手动刷新时执行同一条本地增量导入与查询流程。
+1. 打开应用数据库并执行迁移，查询上次成功保存的快照。
+2. 如已启用 Antigravity，先导入并发布前台数据，再导入并发布其历史数据。
+3. 执行一次前台刷新：先检查 Antigravity 增量，再导入 Codex 前台用量与 7 天额度并发布结果；该步骤不受自动刷新开关影响。
+4. 前台刷新结束后启动历史补齐和自动刷新；历史补齐分别处理 Antigravity 和 Codex，并再次发布结果。
+5. 自动刷新默认每 60 秒发起一次；成功扫描后即使没有新增额度观测，也更新最近成功刷新时间并重新查询、发布快照。用户手动刷新采用同一增量流程。
 
-`CodexImporter` 与数据客户端都串行化操作；并发刷新会合并或排队，不同时扫描同一来源。前台增量刷新首次返回 `stale` 时会在同一刷新任务内再确认一次，确认期间不发布中间状态；只有确认结果仍不完整时才向界面发布“部分更新”，避免本地索引或活跃 rollout 短暂不可读造成状态闪烁。手动刷新、自动刷新和全量重建共享同一统计口径。全量重建通过异步进度回调上报清理、发现、逐文件导入和最终查询阶段；文件发现完成后以所选 rollout 总数为分母，每处理一个文件更新一次确定进度，`DashboardStore` 作为全局状态所有者向设置页发布进度。
+`CodexImporter` 与数据客户端都串行化操作；并发刷新会合并或排队，不同时扫描同一来源。进程启动后的首次分叉去重仍需流式核对相关历史记录，自动刷新和历史补齐须等待前台刷新完成；60 秒是发起间隔而非最大完成延迟。缓存与先导入的 Antigravity 统计仍可提前展示。前台增量刷新首次返回 `stale` 时会在同一刷新任务内再确认一次，确认期间不发布中间状态；只有确认结果仍不完整时才向界面发布“部分更新”，避免本地索引或活跃 rollout 短暂不可读造成状态闪烁。手动刷新、自动刷新和全量重建共享同一统计口径。全量重建通过异步进度回调上报清理、发现、逐文件导入和最终查询阶段；文件发现完成后以所选 rollout 总数为分母，每处理一个文件更新一次确定进度，`DashboardStore` 作为全局状态所有者向设置页发布进度。
 
 ## 12. SQLite 数据模型与迁移
 
-当前数据库迁移版本为 17。主要表：
+当前数据库迁移版本为 19。主要表：
 
 | 表 | 用途 |
 | --- | --- |
@@ -379,8 +399,8 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 | `workspace_aliases` | 已确认历史工作区的来源与目标派生 ID；重建时保留 |
 | `workspace_configurations` | Codex 项目 ID 哈希、当前名称、安全目录集合和更新时间；重建时保留 |
 | `workspace_configuration_bindings` | 历史根集合 ID 与 Codex 项目 ID 哈希的关联；重建时保留 |
-| `hourly_usage` | 按小时、模型和套餐聚合的 Token |
-| `quota_snapshots` | 额度观测、窗口、剩余比例、重置时间和套餐 |
+| `hourly_usage` | 按小时、来源、模型和套餐聚合的 Token |
+| `quota_snapshots` | 额度观测、窗口、剩余比例、重置时间、套餐及可用的来源文件标识 |
 | `session_state_events` | 白名单生命周期事实 |
 | `sessions` | 活动、归档、子代理关系等会话物化状态 |
 | `activity_events` | Skills / Tools 活动事件，包括可选的线程内回复归属 |
@@ -404,8 +424,12 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 - v15：增加持久化工作区别名，使经确认的临时工作区可以并入目标且不受全量重建影响。
 - v16：删除不再使用的官方账户额度缓存表，只保留 rollout 中的本地额度观测。
 - v17：增加当前项目配置与历史根集合绑定；增量同步关联目录变更，不清空已有用量或检查点。
+- v18：为导入数据和状态增加来源维度，现有记录归为 Codex，并从用量事件按来源重建小时汇总；保留历史用量、检查点、额度和项目配置。新额度观测保存来源文件标识，v17 额度记录缺少该标识，保留为空。
+- v19：为来源文件检查点增加修改时间、校验行偏移及白名单元数据摘要，不清空已有事件或检查点。
 
-结构 v17 不支持直接降级到仅支持 v16 的旧版应用；发布说明应明确升级后的数据库兼容边界。
+结构 v19 不支持直接降级到仅支持 v18 或更早版本的应用；发布说明应明确升级后的数据库兼容边界。
+
+Codex 导入器的重建和截断恢复只清理 Codex 数据。单文件失效在事务内删除该文件的事件、检查点与会话，并重算受影响的小时汇总；若线程由多个文件共享，或历史额度缺少文件归属，则保留数据并要求按来源重建。Codex 额度变化对应的 Token 估算和额度趋势只使用 Codex 用量；普通用量汇总保留所有来源。Antigravity 采集器已接入前台刷新和后台历史补齐，来源问题不会阻止其他来源展示。
 
 迁移需要改变历史统计语义时，允许清空 CodexVista 派生数据并从未修改的 Codex rollout 重建；绝不删除 Codex 原始数据。
 
@@ -425,9 +449,11 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 
 当前每日用量采用 UTC 日期边界，以尽量接近 Codex 服务端日统计。UI 的周期访问按稳定 ID 查找并提供零值回退，避免加载中或不完整数据造成数组越界。
 
-`ModelPricingCatalog` 内置 API 标准单价，最近的价格更新为 2026-12-15。GPT-6.3 Astra 与 GPT-6.2 Astra 的输入 / 缓存输入 / 输出价格为 8 / 0.4 / 40，GPT-6.2 Sol 为 2 / 0.1 / 10，GPT-6.1 Terra 为 1 / 0.05 / 5，GPT-6.1 Sol 为 2 / 0.1 / 10，GPT-6 Astra 为 10 / 1 / 50，GPT-6 Sol 为 2 / 0.2 / 10，GPT-6 Luna 为 0.1 / 0.01 / 0.5，单位为美元每百万 Token。GPT-5.6 Sol（别名 `gpt-5.6`）的优惠已结束，估算统一使用标准价 5 / 0.5 / 30，不按历史日期切换价格。[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) · [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) · [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) · [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) · [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) · [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) · [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol) · [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) · [GPT-5.6 Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol)
+`ModelPricingCatalog` 内置 API 标准单价，最近的价格更新为 2026-12-19。GPT-6.3 Astra 与 GPT-6.2 Astra 的输入 / 缓存输入 / 输出价格为 8 / 0.4 / 40，GPT-6.2 Sol 为 2 / 0.1 / 10，GPT-6.1 Terra 为 1 / 0.05 / 5，GPT-6.1 Sol 为 2 / 0.1 / 10，GPT-6 Astra 为 10 / 1 / 50，GPT-6 Sol 为 2 / 0.2 / 10，GPT-6 Luna 为 0.1 / 0.01 / 0.5，单位为美元每百万 Token。GPT-5.6 Sol（别名 `gpt-5.6`）的优惠已结束，估算统一使用标准价 5 / 0.5 / 30，不按历史日期切换价格。[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) · [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) · [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) · [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) · [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) · [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) · [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol) · [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) · [GPT-5.6 Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol)
 
-目录同时保留 GPT-5.6 Terra / Luna、GPT-5.5 和 GPT-5.4 / Mini 的单价，用于估算历史用量。设置页以可滚动表格展示 15 个模型、最近价格更新日期和官方价格链接，单价保留必要的三位小数，例如 GPT-5.4 Mini 的缓存输入为 $0.075。`gpt-5.3-codex-spark`、`codex-auto-review`、`Unknown Model` 及其他未收录独立价格的模型使用 GPT-5.5 参考价，计入总额并以 `≈` 标记。[Codex 模型说明](https://learn.chatgpt.com/docs/models) · [GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra) · [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) · [GPT-5.5](https://developers.openai.com/api/docs/models/gpt-5.5) · [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) · [GPT-5.4 Mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+目录同时保留 GPT-5.6 Terra / Luna、GPT-5.5 和 GPT-5.4 / Mini 的单价，用于估算历史用量。设置页以可滚动表格展示模型、最近价格更新日期和官方价格链接，单价保留必要的三位小数，例如 GPT-5.4 Mini 的缓存输入为 $0.075。`gpt-5.3-codex-spark`、`codex-auto-review`、`Unknown Model` 及其他未收录独立价格的非 Gemini 模型使用 GPT-5.5 参考价，计入总额并以 `≈` 标记。[Codex 模型说明](https://learn.chatgpt.com/docs/models) · [GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra) · [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) · [GPT-5.5](https://developers.openai.com/api/docs/models/gpt-5.5) · [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) · [GPT-5.4 Mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+
+Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别为 4 / 0.20 / 20、3 / 0.15 / 15、1.5 / 0.075 / 7.5 美元每百万文本 Token；另收录 Gemini 3.8 Flash、3.1 Pro / Flash Lite、3 Flash 和 2.5 系列标准文本价格。Gemini 3.8 Flash 当前优惠价为 0.75 / 0.075 / 3.75，自 2027-01-01 00:00 UTC 切换为 1.5 / 0.15 / 7.5；与其他模型一样，历史用量统一按查询时目录价格重估。Gemini 2.5 使用 [Vertex AI 公开价格](https://cloud.google.com/model-garden/pricing)作为参考，实际 Gemini Developer API 可能将旧模型请求路由至其他模型。`-low`、`-medium`、`-high` 仅作为推理强度后缀归一化；未收录的 `gemini-*` 使用 Gemini 4 Hydrogen 参考价并标记 `≈`。价格静态内置，运行时不请求价目表。[Gemini 官方价格](https://ai.google.dev/gemini-api/docs/pricing)
 
 所有费用入口共用 `(未缓存输入 × 输入单价 + 缓存输入 × 缓存输入单价 + 可见输出 × 输出单价 + 推理输出 × 输出单价) / 1,000,000`，展示按当前标准单价计算的 API 等值费用。目录保留适用模型的 API 长上下文和缓存写入元数据。GPT-6.3 Astra、GPT-6.2 Astra / Sol、GPT-6.1 Sol / Terra 超过 272K 输入时，单次请求的输入及缓存价格为 2 倍，输出为 1.5 倍，30 分钟缓存写入为输入价的 1.25 倍。聚合数据缺少单次请求边界、缓存写入、处理模式、区域和工具计费信息，估算范围为四类 Token 的标准价格。
 
@@ -498,9 +524,9 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 
 `DashboardLoadState` 区分：`loading`、`loaded`、`empty`、`stale`、`failed` 和 `unsupported`。存在部分来源问题时继续展示最后成功数据并明确标记，不回退为预览数字。
 
-提醒规则：
+提醒规则（当前仅提供 Codex 周额度提醒）：
 
-- 固定监控 7 天额度窗口。
+- Codex 提醒监控 7 天额度窗口。
 - 可配置 20%、10%、5% 阈值。
 - 同一额度窗口的同一或更宽松阈值只通知一次。
 - 观察到新的重置时间后开始新的提醒周期。
@@ -520,6 +546,7 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 
 - Codex 根目录不存在：显示未检测到数据。
 - 单个 rollout 不可读：保留其他来源和上次有效数据。
+- Codex 单文件读取或事务失败：保留受控错误类别并在后续刷新重试；即使存在旧的成功检查点，也只在该文件成功处理后清除失败状态。前台每轮额外轮换重试至多 8 个非活跃历史文件，避免历史异常长期阻塞实时刷新。
 - JSON 尾行不完整：等待下一次刷新。
 - 单行 JSON 损坏：暂停该文件后续导入，不越过未知累计状态。
 - Codex SQLite 被锁：短暂重试后退回文件发现。
@@ -670,7 +697,7 @@ GitHub 已为每个 Release 标签自动提供 ZIP 和 tar.gz 源码快照，因
 python3 script/export_screenshots.py
 ```
 
-脚本使用 Python 3 和当前 Xcode Swift 编译器，在临时目录构建独立 `CodexVistaDocs.app`。它复用当前组件，在临时源码副本中开放私有视图和状态入口，并固定组件使用的当前时间；不修改生产源码，不加入正式 App Target。`script/screenshots/DocumentationFixture.swift` 提供手写的匿名快照；数据、通知和更新服务分别注入测试替身，不连接 Codex 原始目录或正式数据库，不发送通知或发起下载。
+脚本使用 Python 3 和当前 Xcode 编译器，在临时目录构建独立 `CodexVistaDocs.app`，并编译项目内置的 Zstandard 解码器。它复用当前组件，在临时源码副本中开放私有视图和状态入口，并固定组件使用的当前时间；不修改生产源码，不加入正式 App Target。`script/screenshots/DocumentationFixture.swift` 提供手写的匿名双来源快照；数据、通知和更新服务分别注入测试替身，不连接任何来源的原始目录或正式数据库，不发送通知或发起下载。
 
 截图应用使用独立 Bundle ID 与进程内易失偏好，不改变 CodexVista 的皮肤、订阅时间或刷新设置。通过 `NSHostingView` 与 AppKit 以 2× 导出当前视图。设置截图直接导出各分类的生产内容，原生工具栏因离屏材质渲染限制另行交互检查；悬浮组件单独导出；不再导出无法可靠捕获的原生重建确认图。文档页头用于标注场景和示例数据，不能当作真实系统标题栏。
 

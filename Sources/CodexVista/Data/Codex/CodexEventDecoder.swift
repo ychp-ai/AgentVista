@@ -1,11 +1,18 @@
 import Foundation
 
-struct CodexEventDecoder {
-    func isResponseItem(line: Data) -> Bool {
-        (try? JSONDecoder().decode(TopLevelDiscriminator.self, from: line).type) == "response_item"
-    }
+struct CodexEventDecoder: Sendable {
+    private let timestampParser = CodexTimestampParser()
 
     func decode(line: Data) throws -> CodexDecodedEvent? {
+        try decode(line: line, includeActivity: true)
+    }
+
+    /// Activity has its own best-effort import; its payload must not affect statistics.
+    func decodeForStatistics(line: Data) throws -> CodexDecodedEvent? {
+        try decode(line: line, includeActivity: false)
+    }
+
+    private func decode(line: Data, includeActivity: Bool) throws -> CodexDecodedEvent? {
         let decoder = JSONDecoder()
         let discriminator = try decoder.decode(TopLevelDiscriminator.self, from: line)
 
@@ -65,6 +72,7 @@ struct CodexEventDecoder {
             )
 
         case "response_item":
+            guard includeActivity else { return nil }
             return try decodeResponseItem(line: line, decoder: decoder)
 
         default:
@@ -183,14 +191,30 @@ struct CodexEventDecoder {
     }
 
     private func milliseconds(from timestamp: String) throws -> Int64 {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = formatter.date(from: timestamp) else {
+        guard let date = timestampParser.date(from: timestamp) else {
             throw DecodingError.dataCorrupted(
                 .init(codingPath: [], debugDescription: "Invalid fractional ISO-8601 timestamp")
             )
         }
         return Int64((date.timeIntervalSince1970 * 1_000).rounded())
+    }
+}
+
+/// Foundation's formatter is expensive to construct and is protected when a decoder is shared.
+final class CodexTimestampParser: @unchecked Sendable {
+    private let lock = NSLock()
+    private let formatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private lazy var wholeSecondsFormatter = ISO8601DateFormatter()
+
+    func date(from timestamp: String, allowWholeSeconds: Bool = false) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.date(from: timestamp)
+            ?? (allowWholeSeconds ? wholeSecondsFormatter.date(from: timestamp) : nil)
     }
 }
 

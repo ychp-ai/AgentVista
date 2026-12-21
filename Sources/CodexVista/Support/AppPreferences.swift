@@ -11,6 +11,10 @@ enum AppPreferenceKeys {
     static let remindsAtTenPercent = "usageReminders.thresholds.ten"
     static let remindsAtFivePercent = "usageReminders.thresholds.five"
     static let usageReminderCheckpoint = "usageReminders.checkpoint.v1"
+    static let antigravityCollectionEnabled = "antigravity.collectionEnabled"
+    static let weeklyReminderEnabled = "usageReminders.codexWeekly"
+    static let showsFiveHourQuota = "menuBar.showsFiveHourQuota"
+    static let showsWeeklyQuota = "menuBar.showsWeeklyQuota"
     static let showsLivePreview = "menuBar.showsLivePreview"
     static let summaryPlacement = "menuBar.summaryPlacement"
     static let showsResetCountdown = "menuBar.showsResetCountdown"
@@ -18,6 +22,16 @@ enum AppPreferenceKeys {
     static let firstSubscriptionDate = "subscription.firstSubscribedAt"
     static let automaticallyChecksForUpdates = "updates.automaticallyChecks"
     static let automaticallyDownloadsUpdates = "updates.automaticallyDownloads"
+}
+
+struct AntigravityPreferences: Equatable, Sendable {
+    let isCollectionEnabled: Bool
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        return Self(
+            isCollectionEnabled: defaults.object(forKey: AppPreferenceKeys.antigravityCollectionEnabled) as? Bool ?? true
+        )
+    }
 }
 
 enum AppTooltipConfiguration {
@@ -240,8 +254,20 @@ struct MenuBarLabelConfiguration: Equatable, Sendable {
     static let standard = MenuBarLabelConfiguration(
         showsLivePreview: true,
         quotaDisplay: .remaining,
-        showsFiveHour: false,
+        showsFiveHour: true,
         showsWeekly: true,
         showsResetCountdown: true
     )
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        Self(
+            showsLivePreview: defaults.object(forKey: AppPreferenceKeys.showsLivePreview) as? Bool ?? true,
+            quotaDisplay: QuotaDisplayPreference(
+                rawValue: defaults.string(forKey: AppPreferenceKeys.quotaDisplay) ?? ""
+            ) ?? .remaining,
+            showsFiveHour: defaults.object(forKey: AppPreferenceKeys.showsFiveHourQuota) as? Bool ?? true,
+            showsWeekly: defaults.object(forKey: AppPreferenceKeys.showsWeeklyQuota) as? Bool ?? true,
+            showsResetCountdown: defaults.object(forKey: AppPreferenceKeys.showsResetCountdown) as? Bool ?? true
+        )
+    }
 }

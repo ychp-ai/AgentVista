@@ -1,0 +1,220 @@
+import Foundation
+import AppKit
+import SwiftUI
+import XCTest
+@testable import CodexVista
+
+final class QuotaDisplayPreferencesTests: XCTestCase {
+    func testCLIQuotaParserReadsIndependentWindowsAndDoesNotInventMissingOnes() {
+        let fixture = """
+        {"status":"SUCCESS","command":{"data":{"groups":[
+          {"name":"Gemini Models","buckets":[
+            {"id":"gemini-5h","window":"5h","remaining_fraction":0.65,"reset_time":"2023-11-15T00:00:00Z"},
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.57,"reset_time":"2023-11-20T00:00:00Z"}
+          ]},
+          {"name":"Third-party Models","buckets":[
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":0.20,"reset_time":"2023-11-20T00:00:00Z"}
+          ]}
+        ]}}}
+        """
+        let quotas = AntigravityCLIQuotaReader.parse(
+            Data(fixture.utf8), observedAt: Date(timeIntervalSince1970: 1_700_000_000), calendar: .current
+        )
+        XCTAssertEqual(quotas?.map(\.id), ["agy-gemini-5h", "agy-gemini-7d", "agy-3p-7d"])
+        XCTAssertEqual(quotas?.map(\.remainingPercent), [65, 57, 20])
+        XCTAssertTrue(quotas?.allSatisfy { $0.observationSource == "AGY CLI 最近观测" } == true)
+    }
+
+    func testCLIQuotaParserRejectsBadStatusExpiredResetAndInvalidPercent() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        XCTAssertNil(AntigravityCLIQuotaReader.parse(Data("{\"status\":\"ERROR\"}".utf8), observedAt: now, calendar: .current))
+        let fixture = """
+        {"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[
+          {"id":"gemini-5h","window":"5h","remaining_fraction":-0.1,"reset_time":"2023-11-15T00:00:00Z"},
+          {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2023-11-01T00:00:00Z"},
+          {"id":"3p-weekly","window":"weekly","remaining_fraction":true,"reset_time":"2023-11-20T00:00:00Z"}
+        ]}]}}}
+        """
+        XCTAssertEqual(AntigravityCLIQuotaReader.parse(Data(fixture.utf8), observedAt: now, calendar: .current)?.count, 0)
+    }
+
+    func testCLIQuotaRunnerPassesArgumentsAndStopsHungCommand() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agy-cli-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let executable = directory.appendingPathComponent("agy")
+        let script = """
+        #!/bin/sh
+        [ "$1" = "usage" ] && [ "$2" = "--json" ] || exit 1
+        cat <<'JSON'
+        {"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.57,"reset_time":"2023-11-20T00:00:00Z"}]}]}}}
+        JSON
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let observedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let quotas = await AntigravityCLIQuotaReader.fetch(executable: executable, observedAt: observedAt, calendar: .current)
+        XCTAssertEqual(quotas?.map(\.remainingPercent), [57])
+
+        try "#!/bin/sh\nsleep 3\n".write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let started = Date()
+        let timedOut = await AntigravityCLIQuotaReader.fetch(executable: executable, observedAt: observedAt, calendar: .current, timeout: 0.2)
+        XCTAssertNil(timedOut)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
+    func testOrcaQuotaReaderSelectsOnlyDefaultAntigravitySeriesAndKeepsPoolsSeparate() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("quota-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let fixture = """
+        {"version":1,"series":{
+          "local|antigravity|default|gemini-5h":{"windowMinutes":300,"points":[[1699999000,20,1700007200],[1699999900,35,1700007200]]},
+          "local|antigravity|default|gemini-weekly":{"windowMinutes":10080,"points":[[1699999900,43,1700500000]]},
+          "local|antigravity|default|3p-weekly":{"windowMinutes":10080,"points":[[1699999900,80,1700500000]]},
+          "local|antigravity|other|gemini-5h":{"windowMinutes":300,"points":[[1699999990,99,1700007200]]},
+          "local|codex|default|gemini-weekly":{"arbitrary":"ignored"}
+        }}
+        """
+        try fixture.write(to: url, atomically: true, encoding: .utf8)
+        let quotas = OrcaQuotaReader.read(at: url, now: Date(timeIntervalSince1970: 1_700_000_000), calendar: .current)
+        XCTAssertEqual(quotas.map(\.id), ["agy-gemini-5h", "agy-gemini-7d", "agy-3p-7d"])
+        XCTAssertEqual(quotas.map(\.remainingPercent), [65, 57, 20])
+        XCTAssertEqual(quotas.map(\.window), [.fiveHour, .weekly, .weekly])
+        XCTAssertTrue(quotas.allSatisfy { $0.observationSource == "Orca 默认记录（账户未确认）" })
+        XCTAssertEqual(quotas.first?.observedAt, Date(timeIntervalSince1970: 1_699_999_900))
+    }
+
+    func testOrcaQuotaReaderRejectsExpiredFutureAndInvalidObservations() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("quota-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let cases = [
+            ("300", "[1699999900,20,1699999999]"),
+            ("300", "[1700000001,20,1700007200]"),
+            ("300", "[1699999900,101,1700007200]"),
+            ("300", "[1699999900,-1,1700007200]"),
+            ("300", "[1699999900,20,null]"),
+            ("10080", "[1699999900,20,1700007200]"),
+            ("300", "[1699999900,true,1700007200]")
+        ]
+        for (minutes, point) in cases {
+            let fixture = "{\"version\":1,\"series\":{\"local|antigravity|default|gemini-5h\":{\"windowMinutes\":\(minutes),\"points\":[\(point)]}}}"
+            try fixture.write(to: url, atomically: true, encoding: .utf8)
+            XCTAssertTrue(OrcaQuotaReader.read(at: url, now: now, calendar: .current).isEmpty, "Invalid point \(point)")
+        }
+        try "{\"version\":2,\"series\":{}}".write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertTrue(OrcaQuotaReader.read(at: url, now: now, calendar: .current).isEmpty)
+        try "{".write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertTrue(OrcaQuotaReader.read(at: url, now: now, calendar: .current).isEmpty)
+    }
+
+    func testCollectionDefaultsAndOverride() {
+        let suite = "AntigravityCollectionPreferences-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(AntigravityPreferences.load(from: defaults).isCollectionEnabled)
+        defaults.set(false, forKey: AppPreferenceKeys.antigravityCollectionEnabled)
+        XCTAssertFalse(AntigravityPreferences.load(from: defaults).isCollectionEnabled)
+    }
+
+    func testQuotaPreferencesAreIndependentAndPreserveExistingDefaults() {
+        let suite = "QuotaDisplayPreferences-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(MenuBarLabelConfiguration.load(from: defaults), .standard)
+        defaults.set(true, forKey: AppPreferenceKeys.showsFiveHourQuota)
+        defaults.set(false, forKey: AppPreferenceKeys.showsWeeklyQuota)
+        let configuration = MenuBarLabelConfiguration.load(from: defaults)
+        XCTAssertTrue(configuration.showsFiveHour)
+        XCTAssertFalse(configuration.showsWeekly)
+        XCTAssertTrue(configuration.showsLivePreview)
+    }
+
+    func testMenuBarGroupsQuotasBySelectedProviderEvenWhenOneHasNoData() {
+        let quotas = [
+            QuotaSnapshot(id: "agy-gemini-5h", title: "5 小时额度", remaining: 0.6, resetText: "稍后",
+                          provider: .antigravity, window: .fiveHour),
+            QuotaSnapshot(id: "7d", title: "7 天额度", remaining: 0.9, resetText: "稍后"),
+            QuotaSnapshot(id: "agy-gemini-7d", title: "7 天额度", remaining: 0.5, resetText: "稍后",
+                          provider: .antigravity, window: .weekly)
+        ]
+
+        let both = MenuBarQuotaGroup.groups(channel: .all, quotas: quotas)
+        XCTAssertEqual(both.map(\.provider), [.codex, .antigravity])
+        XCTAssertEqual(both[0].quotas.map(\.id), ["7d"])
+        XCTAssertEqual(both[1].quotas.map(\.id), ["agy-gemini-5h", "agy-gemini-7d"])
+
+        let codexOnly = MenuBarQuotaGroup.groups(channel: .codex, quotas: quotas)
+        XCTAssertEqual(codexOnly.map(\.provider), [.codex])
+        XCTAssertEqual(codexOnly[0].quotas.map(\.id), ["7d"])
+        let antigravityOnly = MenuBarQuotaGroup.groups(channel: .antigravity, quotas: [])
+        XCTAssertEqual(antigravityOnly.map(\.provider), [.antigravity])
+        XCTAssertTrue(antigravityOnly[0].quotas.isEmpty)
+        XCTAssertTrue(MenuBarQuotaGroup.groups(channel: .noneSelected, quotas: quotas).isEmpty)
+    }
+
+    @MainActor
+    func testMenuBarPopoverFitsContentAndRespectsScreenHeight() async throws {
+        func fittedHeight(screenHeight: CGFloat) async throws -> CGFloat {
+            let host = NSHostingView(rootView: MenuBarAdaptiveScrollView(screenHeight: screenHeight) {
+                VStack(spacing: 10) {
+                    Color.clear.frame(height: 200)
+                    Color.clear.frame(height: 180)
+                    Color.clear.frame(height: 100)
+                }
+            }.frame(width: 390))
+            host.layoutSubtreeIfNeeded()
+            _ = host.fittingSize
+            try await Task.sleep(for: .milliseconds(150))
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+
+        let fullHeight = try await fittedHeight(screenHeight: 1_000)
+        let constrainedHeight = try await fittedHeight(screenHeight: 480)
+        XCTAssertEqual(fullHeight, 500, accuracy: 1, "The content should fit without clipping")
+        XCTAssertEqual(constrainedHeight, 300, accuracy: 1, "A short screen should limit the scroll viewport")
+    }
+
+    @MainActor
+    func testNativePopoverTracksContentHeightAfterLayout() async throws {
+        let content = PopoverTestContentState()
+        let popover = NSPopover()
+        let hostingController = NSHostingController(rootView: MenuBarAdaptiveScrollView(
+            screenHeight: 1_000, onHeightChange: { [weak popover] in MenuBarPopoverSizing.scheduleUpdate(popover) }
+        ) {
+            PopoverTestContent(state: content)
+        })
+        popover.contentViewController = hostingController
+        hostingController.view.layoutSubtreeIfNeeded()
+        popover.contentSize = hostingController.view.fittingSize
+        try await Task.sleep(for: .milliseconds(150))
+        hostingController.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(popover.contentSize.height, 200, accuracy: 1)
+
+        content.height = 500
+        try await Task.sleep(for: .milliseconds(150))
+        hostingController.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(popover.contentSize.height, 500, accuracy: 1)
+
+        content.height = 120
+        try await Task.sleep(for: .milliseconds(150))
+        hostingController.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(popover.contentSize.height, 120, accuracy: 1)
+    }
+}
+
+@MainActor
+@Observable
+private final class PopoverTestContentState {
+    var height: CGFloat = 200
+}
+
+private struct PopoverTestContent: View {
+    let state: PopoverTestContentState
+
+    var body: some View {
+        Color.clear.frame(width: 390, height: state.height)
+    }
+}

@@ -138,7 +138,7 @@ final class UsageReminderController {
 
     private func observeStore() {
         withObservationTracking {
-            _ = store.state
+            _ = store.aggregateSnapshot
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 self?.observeStore()
@@ -168,7 +168,7 @@ final class UsageReminderController {
 
     private func evaluateCurrentSnapshot() async {
         let configuration = UsageReminderConfiguration.load(from: defaults)
-        guard configuration.isEnabled, let snapshot = store.snapshot else { return }
+        guard configuration.isEnabled, let snapshot = store.aggregateSnapshot else { return }
 
         let checkpoint = UsageReminderCheckpointCodec.decode(
             defaults.data(forKey: AppPreferenceKeys.usageReminderCheckpoint)

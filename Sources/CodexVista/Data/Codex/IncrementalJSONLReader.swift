@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CZstd
 
 /// Shared streaming input. Offsets and caller limits always refer to decoded bytes.
@@ -114,11 +115,17 @@ struct JSONLReadBatch: Equatable, Sendable {
     let wasTruncated: Bool
 }
 
+struct JSONLReadPosition: Equatable, Sendable {
+    let committedOffset: Int64
+    let wasTruncated: Bool
+}
+
 enum IncrementalJSONLReaderError: Error, Equatable {
     case invalidChunkSize(Int)
     case invalidOffset(Int64)
     case invalidFileSize
     case offsetOverflow
+    case lineTooLong
 }
 
 struct IncrementalJSONLReader: Sendable {
@@ -128,49 +135,81 @@ struct IncrementalJSONLReader: Sendable {
         self.chunkSize = chunkSize
     }
 
-    func read(file url: URL, fromOffset requestedOffset: Int64) throws -> JSONLReadBatch {
+    func read(file url: URL, fromOffset requestedOffset: Int64,
+              maxBatchBytes: Int? = nil, maxLineBytes: Int? = nil,
+              throughOffset: Int64? = nil) throws -> JSONLReadBatch {
+        var lines: [JSONLLine] = []
+        let position = try scan(file: url, fromOffset: requestedOffset, maxBatchBytes: maxBatchBytes,
+                                maxLineBytes: maxLineBytes, throughOffset: throughOffset) {
+            lines.append($0)
+        }
+        return JSONLReadBatch(lines: lines, committedOffset: position.committedOffset,
+                              wasTruncated: position.wasTruncated)
+    }
+
+    /// Delivers each complete line as it is read without retaining the entire batch.
+    func scan(file url: URL, fromOffset requestedOffset: Int64,
+              maxBatchBytes: Int? = nil, maxLineBytes: Int? = nil,
+              throughOffset: Int64? = nil, onLine: (JSONLLine) throws -> Void) throws -> JSONLReadPosition {
         guard chunkSize > 0 else {
             throw IncrementalJSONLReaderError.invalidChunkSize(chunkSize)
         }
         guard requestedOffset >= 0 else {
             throw IncrementalJSONLReaderError.invalidOffset(requestedOffset)
         }
+        if let throughOffset, throughOffset < 0 {
+            throw IncrementalJSONLReaderError.invalidOffset(throughOffset)
+        }
+        if let throughOffset, requestedOffset > throughOffset {
+            return JSONLReadPosition(committedOffset: 0, wasTruncated: true)
+        }
+        guard maxBatchBytes.map({ $0 > 0 }) ?? true, maxLineBytes.map({ $0 > 0 }) ?? true else {
+            throw IncrementalJSONLReaderError.invalidChunkSize(0)
+        }
 
         let stream = try RolloutByteStream(url: url)
         guard try stream.seek(to: requestedOffset) else {
-            return JSONLReadBatch(lines: [], committedOffset: 0, wasTruncated: true)
+            return JSONLReadPosition(committedOffset: 0, wasTruncated: true)
         }
 
-        var lines: [JSONLLine] = []
         var pending = Data()
         var absoluteChunkStart = requestedOffset
         var committedOffset = requestedOffset
 
-        while let chunk = try stream.read(upToCount: chunkSize), !chunk.isEmpty {
-            var segmentStart = chunk.startIndex
+        while true {
+            let count = throughOffset.map { min(Int64(chunkSize), $0 - absoluteChunkStart) }
+                ?? Int64(chunkSize)
+            guard count > 0, let chunk = try stream.read(upToCount: Int(count)), !chunk.isEmpty else { break }
+            try chunk.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return }
+                let byteBase = base.assumingMemoryBound(to: UInt8.self)
+                var segmentStart = 0
+                // Darwin's vectorized byte search avoids visiting every byte in Swift.
+                while segmentStart < bytes.count,
+                      let newline = memchr(base.advanced(by: segmentStart), 0x0A, bytes.count - segmentStart) {
+                    let index = base.distance(to: UnsafeRawPointer(newline))
+                    pending.append(byteBase.advanced(by: segmentStart), count: index - segmentStart)
+                    if let maxLineBytes, pending.count > maxLineBytes {
+                        throw IncrementalJSONLReaderError.lineTooLong
+                    }
+                    let (endOffset, overflow) = absoluteChunkStart.addingReportingOverflow(Int64(index + 1))
+                    guard !overflow else { throw IncrementalJSONLReaderError.offsetOverflow }
 
-            for index in chunk.indices where chunk[index] == 0x0A {
-                pending.append(contentsOf: chunk[segmentStart..<index])
-                let bytesThroughNewline = chunk.distance(from: chunk.startIndex, to: index) + 1
-                let (endOffset, overflow) = absoluteChunkStart.addingReportingOverflow(Int64(bytesThroughNewline))
-                guard !overflow else { throw IncrementalJSONLReaderError.offsetOverflow }
-
-                lines.append(JSONLLine(data: pending, endOffset: endOffset))
-                committedOffset = endOffset
-                pending.removeAll(keepingCapacity: true)
-                segmentStart = chunk.index(after: index)
+                    try onLine(JSONLLine(data: pending, endOffset: endOffset))
+                    committedOffset = endOffset
+                    pending.removeAll(keepingCapacity: true)
+                    segmentStart = index + 1
+                }
+                pending.append(byteBase.advanced(by: segmentStart), count: bytes.count - segmentStart)
             }
-
-            pending.append(contentsOf: chunk[segmentStart..<chunk.endIndex])
+            if let maxLineBytes, pending.count > maxLineBytes { throw IncrementalJSONLReaderError.lineTooLong }
             let (nextChunkStart, overflow) = absoluteChunkStart.addingReportingOverflow(Int64(chunk.count))
             guard !overflow else { throw IncrementalJSONLReaderError.offsetOverflow }
             absoluteChunkStart = nextChunkStart
+            if let maxBatchBytes, absoluteChunkStart - requestedOffset >= Int64(maxBatchBytes),
+               committedOffset > requestedOffset { break }
         }
 
-        return JSONLReadBatch(
-            lines: lines,
-            committedOffset: committedOffset,
-            wasTruncated: false
-        )
+        return JSONLReadPosition(committedOffset: committedOffset, wasTruncated: false)
     }
 }

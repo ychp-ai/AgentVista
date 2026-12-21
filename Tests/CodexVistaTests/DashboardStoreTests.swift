@@ -6,6 +6,83 @@ import XCTest
 
 @MainActor
 final class DashboardStoreTests: XCTestCase {
+    func testChannelSwitchIgnoresOlderQueriesAndRefreshKeepsAggregateForReminders() async {
+        let client = ChannelDashboardDataClient()
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        XCTAssertEqual(store.selectedChannel, .all)
+        XCTAssertEqual(store.snapshot?.todayTokens, 1_000)
+
+        store.selectChannel(.codex)
+        await eventually { await client.isFirstChannelWaiting }
+        XCTAssertNil(store.snapshot)
+        store.selectChannel(.antigravity)
+        await eventually { store.snapshot?.channel == .antigravity }
+        XCTAssertEqual(store.snapshot?.todayTokens, 400)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_000)
+
+        await client.resumeFirstChannel()
+        await Task.yield()
+        XCTAssertEqual(store.snapshot?.channel, .antigravity)
+
+        await store.refresh()
+        await eventually { store.snapshot?.todayTokens == 450 }
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_100)
+        await client.makeNextRefreshUnsupported()
+        await store.refresh()
+        await eventually { !store.isChannelLoading }
+        store.selectChannel(.all)
+        XCTAssertEqual(store.snapshot?.todayTokens, 1_100)
+        if case .stale = store.state {} else { XCTFail("The aggregate snapshot must retain the unsupported warning") }
+        XCTAssertFalse(store.isChannelLoading)
+    }
+
+    func testChannelButtonsToggleIndependentlyAndKeepRemindersOnAggregate() async {
+        let client = ChannelDashboardDataClient()
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        XCTAssertTrue(store.selectedChannel.includes(.codex))
+        XCTAssertTrue(store.selectedChannel.includes(.antigravity))
+
+        store.toggleChannel(.codex)
+        await eventually { store.snapshot?.channel == .antigravity }
+        XCTAssertEqual(store.selectedChannel, .antigravity)
+        store.toggleChannel(.antigravity)
+        XCTAssertEqual(store.selectedChannel, .noneSelected)
+        XCTAssertNil(store.snapshot)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_000)
+        await store.refresh()
+        XCTAssertEqual(store.selectedChannel, .noneSelected)
+        XCTAssertNil(store.snapshot)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_100)
+
+        store.toggleChannel(.antigravity)
+        await eventually { store.snapshot?.channel == .antigravity }
+        store.toggleChannel(.codex)
+        XCTAssertEqual(store.selectedChannel, .all)
+        XCTAssertEqual(store.snapshot?.todayTokens, 1_100)
+        XCTAssertEqual(UsageChannel.noneSelected.toggling(.codex), .codex)
+    }
+
+    func testRepeatedRefreshDoesNotStarveChannelSelection() async {
+        let client = ContendedChannelDashboardDataClient()
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        store.selectChannel(.antigravity)
+        await eventually { await client.isFirstChannelWaiting }
+
+        for _ in 0..<3 { await store.refresh() }
+        let queriesWhileWaiting = await client.channelQueryCount
+        XCTAssertEqual(queriesWhileWaiting, 1)
+        XCTAssertTrue(store.isChannelLoading)
+
+        await client.resumeFirstChannel()
+        await eventually { store.snapshot?.todayTokens == 430 && !store.isChannelLoading }
+        let finalQueryCount = await client.channelQueryCount
+        XCTAssertEqual(finalQueryCount, 2)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_030)
+    }
+
     func testMenuBarOutputTokenRateKeepsLastCompletedReplyEvenWhenRefreshIsStale() {
         let rate = OutputTokenRate(outputTokens: 600, durationMilliseconds: 30_000,
                                         measuredAt: Date(timeIntervalSince1970: 0))
@@ -585,6 +662,238 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(refreshedSummary.lastSuccessfulRefresh, Date(timeIntervalSince1970: 1_000))
     }
 
+    func testOrcaQuotaAloneLoadsAndRespectsSelectedChannel() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("orca-quota-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let roots = AntigravitySourceRoots(home: home)
+        let orcaDirectory = roots.orca.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: orcaDirectory, withIntermediateDirectories: true)
+        let fixture = """
+        {"version":1,"series":{
+          "local|antigravity|default|gemini-weekly":{"windowMinutes":10080,"points":[[1699990000,43,1700050000]]},
+          "local|antigravity|named-account|gemini-weekly":{"windowMinutes":10080,"points":[[1699999000,99,1700050000]]},
+          "local|codex|default|gemini-weekly":{"windowMinutes":10080,"points":[[1699999000,90,1700050000]]}
+        }}
+        """
+        try fixture.write(to: orcaDirectory.appendingPathComponent("orca-usage-readings.json"), atomically: true, encoding: .utf8)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let client = try LiveDashboardDataClient(
+            codexRootURL: home.appendingPathComponent("empty-codex"),
+            databaseURL: home.appendingPathComponent("store/usage.sqlite"), now: { now },
+            antigravityRoots: roots,
+            antigravityPreferences: { .init(isCollectionEnabled: true) }
+        )
+
+        guard case let .loaded(snapshot, _) = try await client.loadCached() else {
+            return XCTFail("A valid local quota should be visible even when there are no usage events")
+        }
+        XCTAssertEqual(snapshot.visibleQuotas.count, 1)
+        XCTAssertEqual(snapshot.visibleQuotas.first?.provider, .antigravity)
+        XCTAssertEqual(snapshot.visibleQuotas.first?.remaining ?? -1, 0.57, accuracy: 0.000_001)
+        XCTAssertEqual(snapshot.visibleQuotas.first?.observedAt, Date(timeIntervalSince1970: 1_699_990_000))
+        guard case let .loaded(codex, _) = try await client.loadCached(channel: .codex) else {
+            return XCTFail("Expected a channel snapshot")
+        }
+        XCTAssertTrue(codex.visibleQuotas.isEmpty)
+    }
+
+    func testCLIQuotaTakesPrecedenceAndIsRateLimited() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("quota-refresh-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let roots = AntigravitySourceRoots(home: home)
+        let orcaDirectory = roots.orca.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: orcaDirectory, withIntermediateDirectories: true)
+        let fixture = "{\"version\":1,\"series\":{\"local|antigravity|default|gemini-weekly\":{\"windowMinutes\":10080,\"points\":[[1699999000,43,1700050000]]}}}"
+        try fixture.write(to: orcaDirectory.appendingPathComponent("orca-usage-readings.json"), atomically: true, encoding: .utf8)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let cliQuota = QuotaSnapshot(id: "agy-gemini-7d", title: "7 天", remaining: 0.65,
+            resetText: "—", resetsAt: now.addingTimeInterval(3_600), observedAt: now,
+            provider: .antigravity, window: .weekly, group: "Gemini", observationSource: "AGY CLI 最近观测")
+        let client = try LiveDashboardDataClient(
+            codexRootURL: home.appendingPathComponent("empty-codex"),
+            databaseURL: home.appendingPathComponent("store/usage.sqlite"), now: { now },
+            antigravityRoots: roots, antigravityPreferences: { .init(isCollectionEnabled: true) },
+            antigravityQuotaFetcher: { _, _ in [cliQuota] }
+        )
+        guard case let .loaded(cached, _) = try await client.loadCached() else { return XCTFail("Expected local fallback") }
+        XCTAssertEqual(cached.visibleQuotas.first?.remainingPercent, 57)
+        guard case let .loaded(fresh, _)? = try await client.refreshAntigravityQuota() else { return XCTFail("Expected CLI quota") }
+        XCTAssertEqual(fresh.visibleQuotas.first?.remainingPercent, 65)
+        XCTAssertEqual(fresh.visibleQuotas.first?.observationSource, "AGY CLI 最近观测")
+        let throttled = try await client.refreshAntigravityQuota()
+        XCTAssertNil(throttled)
+
+        let emptyCLI = try LiveDashboardDataClient(
+            codexRootURL: home.appendingPathComponent("empty-codex"),
+            databaseURL: home.appendingPathComponent("other-store/usage.sqlite"), now: { now },
+            antigravityRoots: roots, antigravityPreferences: { .init(isCollectionEnabled: true) },
+            antigravityQuotaFetcher: { _, _ in [] }
+        )
+        guard case .empty? = try await emptyCLI.refreshAntigravityQuota() else {
+            return XCTFail("A successful empty CLI response must not be mixed with Orca's possibly different account")
+        }
+    }
+
+    func testLiveClientLoadsAntigravityWithoutCodexData() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("AGY-dashboard-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let roots = AntigravitySourceRoots(home: home)
+        let logDirectory = roots.orca.appendingPathComponent("synthetic/brain/11111111-1111-4111-8111-111111111111/.system_generated/logs")
+        try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        let now = Date()
+        let timestamp = ISO8601DateFormatter().string(from: now.addingTimeInterval(-3))
+        let user = "{\"type\":\"USER_INPUT\",\"step_index\":0,\"created_at\":\"\(timestamp)\"}\n"
+        let response = "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"created_at\":\"\(timestamp)\",\"model\":\"gemini-4-hydrogen\",\"input_tokens\":10,\"cache_read_tokens\":5,\"output_tokens\":4}\n"
+        try (user + response).write(to: logDirectory.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+        let client = try LiveDashboardDataClient(
+            codexRootURL: home.appendingPathComponent("empty-codex"),
+            databaseURL: home.appendingPathComponent("store/usage.sqlite"), now: { now },
+            antigravityRoots: roots,
+            antigravityPreferences: { .init(isCollectionEnabled: true) }
+        )
+        guard case let .loaded(snapshot, summary) = try await client.refreshUsage() else {
+            return XCTFail("An Antigravity-only source must load without Codex")
+        }
+        XCTAssertEqual(snapshot.totalTokens, 19)
+        XCTAssertNil(snapshot.fiveHourQuota)
+        XCTAssertNil(snapshot.weeklyQuota)
+        XCTAssertEqual(summary.antigravityOrca, .connected)
+        XCTAssertEqual(summary.cli, .missing)
+        XCTAssertEqual(summary.lastSuccessfulRefresh, now)
+        XCTAssertEqual(snapshot.workspaceUsage.allTime.entries.first?.conversations.first?.sourceLabel, "Orca · AGY")
+        let disabled = try LiveDashboardDataClient(
+            codexRootURL: home.appendingPathComponent("empty-codex"),
+            databaseURL: home.appendingPathComponent("store/usage.sqlite"), now: { now },
+            antigravityRoots: roots,
+            antigravityPreferences: { .init(isCollectionEnabled: false) }
+        )
+        guard case let .loaded(retained, disabledSummary) = try await disabled.loadCached() else {
+            return XCTFail("Disabling collection must retain previously imported statistics")
+        }
+        XCTAssertEqual(retained.totalTokens, 19)
+        XCTAssertNil(retained.fiveHourQuota)
+        XCTAssertFalse(disabledSummary.antigravityEnabled)
+    }
+
+    func testStartPublishesAntigravityBeforeSlowCodexImportFinishes() async throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AGY-startup-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let roots = AntigravitySourceRoots(home: home)
+        let logDirectory = roots.orca.appendingPathComponent(
+            "synthetic/brain/11111111-1111-4111-8111-111111111111/.system_generated/logs"
+        )
+        try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        let now = Date()
+        let timestamp = ISO8601DateFormatter().string(from: now.addingTimeInterval(-3))
+        let response = "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"created_at\":\"\(timestamp)\",\"model\":\"gemini-4-hydrogen\",\"input_tokens\":10,\"output_tokens\":4}\n"
+        try response.write(to: logDirectory.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+        let oldDate = now.addingTimeInterval(-3 * 86_400)
+        let oldTimestamp = ISO8601DateFormatter().string(from: oldDate)
+        let oldLogDirectory = roots.orca.appendingPathComponent(
+            "older/brain/22222222-2222-4222-8222-222222222222/.system_generated/logs"
+        )
+        try FileManager.default.createDirectory(at: oldLogDirectory, withIntermediateDirectories: true)
+        let oldLog = oldLogDirectory.appendingPathComponent("transcript.jsonl")
+        let oldResponse = "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"created_at\":\"\(oldTimestamp)\",\"model\":\"gemini-4-hydrogen\",\"input_tokens\":2}\n"
+        try oldResponse.write(to: oldLog, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: oldLog.path)
+        let probe = LiveSerializationProbe()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: home.appendingPathComponent("empty-codex"),
+            databaseURL: home.appendingPathComponent("store/usage.sqlite"), now: { now },
+            antigravityRoots: roots,
+            antigravityPreferences: { .init(isCollectionEnabled: true) },
+            beforeImport: { scope in await probe.pauseForegroundImport(scope) }
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let start = Task { await store.start() }
+        for _ in 0..<200 {
+            if await probe.foregroundImportIsPaused { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let codexIsPaused = await probe.foregroundImportIsPaused
+        XCTAssertTrue(codexIsPaused)
+        XCTAssertEqual(store.snapshot?.totalTokens, 16)
+        XCTAssertNil(store.snapshot?.fiveHourQuota)
+        XCTAssertEqual(store.sourceSummary?.antigravityOrca, .connected)
+        await probe.resumeForegroundImport()
+        await start.value
+    }
+
+    func testSameWindowAcrossProvidersRemainsVisibleAndHonorsWindowSwitches() {
+        let codex = QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.75, resetText: "—")
+        let agyWeekly = QuotaSnapshot(id: "agy-gemini-7d", title: "7 天", remaining: 0.57,
+            resetText: "—", observedAt: Date(timeIntervalSince1970: 1_699_999_000), provider: .antigravity,
+            window: .weekly, group: "Gemini", observationSource: "Orca 默认记录（账户未确认）")
+        let agyFiveHour = QuotaSnapshot(id: "agy-gemini-5h", title: "5 小时", remaining: 0.65,
+            resetText: "—", provider: .antigravity, window: .fiveHour, group: "Gemini")
+        let snapshot = DashboardSnapshot(planName: "Free", updatedText: "", periods: [],
+            quotas: [agyWeekly, codex, agyFiveHour], models: [], dailyUsage: [])
+        XCTAssertEqual(snapshot.visibleQuotas.map(\.id), ["agy-gemini-5h", "7d", "agy-gemini-7d"])
+        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: false, showsWeekly: true).map(\.id), ["7d", "agy-gemini-7d"])
+        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: true, showsWeekly: false).map(\.id), ["agy-gemini-5h"])
+        let status = StatusItemPresentation(snapshot: snapshot, configuration: .standard,
+            now: Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertEqual(status.metrics.map(\.value), ["65%", "75%", "57%"])
+        XCTAssertTrue(status.tooltip.contains("账户未确认"))
+        XCTAssertTrue(status.tooltip.contains("分钟前观测"))
+    }
+
+    func testAntigravityStatusPresentationUsesPercentAndRespectsVisibility() {
+        let quota = QuotaSnapshot(id: "5h", title: "5 小时", remaining: 0.5,
+                                  resetText: "—", provider: .antigravity)
+        let snapshot = DashboardSnapshot(planName: "Free", updatedText: "", periods: [], quotas: [quota], models: [], dailyUsage: [])
+        let shown = StatusItemPresentation(snapshot: snapshot, configuration: .standard)
+        XCTAssertEqual(shown.metrics.first?.label, "AGY 5H")
+        XCTAssertTrue(shown.tooltip.contains("Antigravity 5H 额度"))
+        XCTAssertEqual(NotchSummaryLayout.label(for: shown, quotaDisplay: .remaining), "5H 额度剩余")
+        if let appearance = NSAppearance(named: .aqua) {
+            for skin in AppSkinPreference.allCases {
+                let theme = StatusItemTheme.resolve(skin: skin, preference: .system, appearance: appearance)
+                let image = StatusItemRenderer(theme: theme).render(shown, appearance: appearance)
+                XCTAssertEqual(image.size, shown.imageSize)
+            }
+        }
+        let hidden = StatusItemPresentation(snapshot: snapshot, configuration: .init(
+            showsLivePreview: true, quotaDisplay: .remaining, showsFiveHour: false,
+            showsWeekly: false, showsResetCountdown: false
+        ))
+        XCTAssertTrue(hidden.metrics.isEmpty)
+    }
+
+    func testBothProvidersRenderAcrossSkinsAndCanBeHiddenIndependently() throws {
+        let antigravity = QuotaSnapshot(id: "5h", title: "5 小时", remaining: 0.5,
+                                        resetText: "—", provider: .antigravity)
+        let codex = QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.75, resetText: "—")
+        let snapshot = DashboardSnapshot(planName: "Free", updatedText: "", periods: [],
+                                         quotas: [codex, antigravity], models: [], dailyUsage: [])
+        let presentation = StatusItemPresentation(snapshot: snapshot, configuration: .standard)
+        XCTAssertEqual(presentation.metrics.map(\.label), ["AGY 5H", "7d"])
+        XCTAssertEqual(presentation.metrics.map(\.value), ["50%", "75%"])
+        XCTAssertEqual(antigravity.remainingDescription, "剩余额度")
+        XCTAssertEqual(codex.remainingDescription, "剩余额度")
+        XCTAssertTrue(presentation.tooltip.contains("Antigravity 5H 额度"))
+        XCTAssertTrue(presentation.tooltip.contains("Codex 7 天额度"))
+        for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+            for style in [StatusItemRenderer.Style.menuBar, .notch] {
+                for skin in AppSkinPreference.allCases {
+                    let theme = StatusItemTheme.resolve(skin: skin, preference: .system, appearance: appearance)
+                    let image = StatusItemRenderer(style: style, theme: theme).render(presentation, appearance: appearance)
+                    XCTAssertEqual(image.size, presentation.imageSize)
+                    XCTAssertNotNil(image.tiffRepresentation)
+                }
+            }
+        }
+        for (showFiveHour, showWeekly, expected) in [(true, false, ["AGY 5H"]), (false, true, ["7d"])] {
+            let configuration = MenuBarLabelConfiguration(showsLivePreview: true, quotaDisplay: .remaining,
+                                                          showsFiveHour: showFiveHour, showsWeekly: showWeekly,
+                                                          showsResetCountdown: false)
+            XCTAssertEqual(StatusItemPresentation(snapshot: snapshot, configuration: configuration).metrics.map(\.label), expected)
+        }
+    }
+
     func testLiveClientLoadsLocalWeeklyQuota() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("DashboardStoreLocalQuotaTests-\(UUID().uuidString)", isDirectory: true)
@@ -875,6 +1184,81 @@ private enum FakeClientError: Error, Sendable {
     var sensitiveText: String { "fixture-secret" }
 }
 
+private actor ContendedChannelDashboardDataClient: DashboardDataClient {
+    private var firstChannelContinuation: CheckedContinuation<Void, Never>?
+    private var refreshCount = 0
+    private(set) var channelQueryCount = 0
+    var isFirstChannelWaiting: Bool { firstChannelContinuation != nil }
+
+    func loadCached() async throws -> DashboardDataResult {
+        .loaded(.fixture(todayTokens: 1_000 + refreshCount * 10), .fixture)
+    }
+
+    func loadCached(channel: UsageChannel) async throws -> DashboardDataResult {
+        channelQueryCount += 1
+        let tokens = 400 + refreshCount * 10
+        if channelQueryCount == 1 {
+            await withCheckedContinuation { firstChannelContinuation = $0 }
+        }
+        return .loaded(.fixture(todayTokens: tokens, channel: channel), .fixture)
+    }
+
+    func refreshUsage() async throws -> DashboardDataResult {
+        refreshCount += 1
+        return try await loadCached()
+    }
+
+    func backfillHistory() async throws -> DashboardDataResult { try await loadCached() }
+    func rebuildFromLocalData(progress: @escaping CodexImportProgressHandler) async throws -> DashboardDataResult {
+        try await loadCached()
+    }
+
+    func resumeFirstChannel() {
+        firstChannelContinuation?.resume()
+        firstChannelContinuation = nil
+    }
+}
+
+private actor ChannelDashboardDataClient: DashboardDataClient {
+    private var firstChannelContinuation: CheckedContinuation<Void, Never>?
+    private var refreshed = false
+    private var nextRefreshUnsupported = false
+    var isFirstChannelWaiting: Bool { firstChannelContinuation != nil }
+
+    func loadCached() async throws -> DashboardDataResult {
+        .loaded(.fixture(todayTokens: refreshed ? 1_100 : 1_000), .fixture)
+    }
+
+    func loadCached(channel: UsageChannel) async throws -> DashboardDataResult {
+        if channel == .codex {
+            await withCheckedContinuation { firstChannelContinuation = $0 }
+        }
+        let tokens = channel == .antigravity ? (refreshed ? 450 : 400) : 100
+        return .loaded(.fixture(todayTokens: tokens, channel: channel), .fixture)
+    }
+
+    func refreshUsage() async throws -> DashboardDataResult {
+        if nextRefreshUnsupported {
+            nextRefreshUnsupported = false
+            return .unsupported("fixture")
+        }
+        refreshed = true
+        return try await loadCached()
+    }
+
+    func backfillHistory() async throws -> DashboardDataResult { try await loadCached() }
+    func rebuildFromLocalData(progress: @escaping CodexImportProgressHandler) async throws -> DashboardDataResult {
+        try await loadCached()
+    }
+
+    func resumeFirstChannel() {
+        firstChannelContinuation?.resume()
+        firstChannelContinuation = nil
+    }
+
+    func makeNextRefreshUnsupported() { nextRefreshUnsupported = true }
+}
+
 private actor FakeDashboardDataClient: DashboardDataClient {
     private let loadResult: DashboardDataResult
     private var currentResult: DashboardDataResult
@@ -1010,11 +1394,12 @@ private actor SuspendedSleeper {
 
 private actor LiveSerializationProbe {
     private var foregroundContinuation: CheckedContinuation<Void, Never>?
+    private var foregroundReleased = false
     private(set) var foregroundImportIsPaused = false
     private(set) var queryEntryCount = 0
 
     func pauseForegroundImport(_ scope: ImportScope) async {
-        guard scope == .foreground else { return }
+        guard scope == .foreground, !foregroundReleased else { return }
         foregroundImportIsPaused = true
         await withCheckedContinuation { foregroundContinuation = $0 }
     }
@@ -1024,6 +1409,7 @@ private actor LiveSerializationProbe {
     }
 
     func resumeForegroundImport() {
+        foregroundReleased = true
         foregroundContinuation?.resume()
         foregroundContinuation = nil
     }
@@ -1042,7 +1428,8 @@ private extension DashboardSnapshot {
     static func fixture(
         todayTokens: Int,
         updatedText: String = "已刷新",
-        quotas: [QuotaSnapshot] = []
+        quotas: [QuotaSnapshot] = [],
+        channel: UsageChannel = .all
     ) -> DashboardSnapshot {
         DashboardSnapshot(
             planName: "Plus",
@@ -1065,7 +1452,7 @@ private extension DashboardSnapshot {
                     uncachedInput: todayTokens, cachedInput: 0, output: 0, reasoning: 0
                 )
             ],
-            quotas: quotas, models: [], dailyUsage: []
+            quotas: quotas, models: [], dailyUsage: [], channel: channel
         )
     }
 }

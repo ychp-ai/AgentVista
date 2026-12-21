@@ -14,6 +14,8 @@ enum UsageEventIdentity {
 struct ForkUsageDeduplicator {
     private var headerCache: [String: (file: RolloutFile, header: Header?)] = [:]
     private var snapshotCache: [String: (file: RolloutFile, snapshots: [Snapshot])] = [:]
+    private let decoder = CodexEventDecoder()
+    private let timestampParser = CodexTimestampParser()
 
     mutating func copiedFingerprints(in files: [RolloutFile]) throws -> [String: String] {
         let fileIDs = Set(files.map(\.fileID))
@@ -50,7 +52,7 @@ struct ForkUsageDeduplicator {
         for file in files {
             guard let header = headerCache[file.fileID]?.header, related.contains(header.id) else { continue }
             if snapshotCache[file.fileID]?.file != file {
-                snapshotCache[file.fileID] = (file, try readSnapshots(file.url))
+                snapshotCache[file.fileID] = (file, try readSnapshots(file))
             }
             for snapshot in snapshotCache[file.fileID]?.snapshots ?? [] {
                 if let existing = snapshots[snapshot.threadID]?[snapshot.counterKey],
@@ -82,42 +84,40 @@ struct ForkUsageDeduplicator {
         var data = Data()
         // Metadata is the first line. Never read an unbounded body to find it.
         while data.count < 2 * 1_024 * 1_024 {
-            guard let chunk = try stream.read(upToCount: 16 * 1_024) else { return nil }
-            data.append(chunk)
-            if let newline = data.firstIndex(of: 0x0A) {
-                let envelope = try JSONDecoder().decode(HeaderEnvelope.self, from: data[..<newline])
+            guard let chunk = try stream.read(upToCount: 4 * 1_024), !chunk.isEmpty else { return nil }
+            if let newline = chunk.firstIndex(of: 0x0A) {
+                data.append(contentsOf: chunk[..<newline])
+                let envelope = try JSONDecoder().decode(HeaderEnvelope.self, from: data)
                 guard envelope.type == "session_meta" else { return nil }
                 let payload = envelope.payload
-                let formatter = ISO8601DateFormatter()
-                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
                 let timestamp = envelope.timestamp ?? payload.timestamp
-                var date = timestamp.flatMap(formatter.date(from:))
-                if date == nil {
-                    formatter.formatOptions = [.withInternetDateTime]
-                    date = timestamp.flatMap(formatter.date(from:))
-                }
+                let date = timestamp.flatMap { timestampParser.date(from: $0, allowWholeSeconds: true) }
                 return Header(id: payload.id, forkedFromID: payload.forkedFromID,
                               createdAt: date.map { Int64(($0.timeIntervalSince1970 * 1_000).rounded()) })
             }
+            data.append(chunk)
         }
         return nil
     }
 
-    private func readSnapshots(_ url: URL) throws -> [Snapshot] {
-        let batch = try IncrementalJSONLReader().read(file: url, fromOffset: 0)
-        let decoder = CodexEventDecoder()
+    private func readSnapshots(_ file: RolloutFile) throws -> [Snapshot] {
         var threadID: String?
         var turnID: String?
         var previous: TokenCounters?
         var segment: Int64 = 0
         var result: [Snapshot] = []
-        for line in batch.lines {
+        var encounteredMalformedLine = false
+        let snapshotEnd = RolloutByteStream.isCompressed(file.url) ? nil : file.fileSize
+        _ = try IncrementalJSONLReader().scan(file: file.url, fromOffset: 0, throughOffset: snapshotEnd) { line in
+            guard !encounteredMalformedLine else { return }
             // Match the usage importer's boundary: activity payloads are neither
             // needed nor decoded for this reconciliation.
-            if decoder.isResponseItem(line: line.data) { continue }
             // Stop at the same malformed line as the main importer.
             let event: CodexDecodedEvent?
-            do { event = try decoder.decode(line: line.data) } catch { break }
+            do { event = try decoder.decodeForStatistics(line: line.data) } catch {
+                encounteredMalformedLine = true
+                return
+            }
             switch event {
             case .session(let metadata):
                 if threadID != metadata.threadID {
@@ -131,7 +131,7 @@ struct ForkUsageDeduplicator {
                 // Forks can rewrite task_started/task_complete IDs independently.
                 turnID = turn.turnID
             case .token(let token):
-                guard let threadID, let counters = token.counters else { continue }
+                guard let threadID, let counters = token.counters else { return }
                 let baseline = previous ?? TokenCounters(input: 0, cachedInput: 0, output: 0, reasoning: 0)
                 if previous != nil, counters.input < baseline.input || counters.cachedInput < baseline.cachedInput
                     || counters.output < baseline.output || counters.reasoning < baseline.reasoning {

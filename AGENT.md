@@ -4,15 +4,15 @@
 
 ## 1. 项目目标
 
-CodexVista 是一款原生 macOS 菜单栏应用，用于读取本机 Codex CLI 和 Codex Desktop 产生的记录，并展示 Token 用量、7 天额度、趋势、活动/项目/模型排行和 API 等值费用估算。
+CodexVista 是一款原生 macOS 菜单栏应用，用于读取本机 Codex CLI / Desktop 和 Antigravity IDE / CLI / Orca 托管会话的记录，并展示 Token 用量、已观测的官方额度、趋势、活动/项目/模型排行和 API 等值费用估算。
 
 必须保持以下产品边界：
 
 - 所有统计和导入进度只保存在本机。
-- 后台统计导入不读取提示词、回复、摘要、推理正文或工具输入输出。仅当用户打开模型、推理或回复节点的“输入 / 输出”详情时，可按需读取该回复的本地文本片段（包括记录中的工具调用参数和返回）；只在当前详情的内存中保留，不入库、不写日志、不上传。不得主动读取记录引用的附件、文件内容、项目代码或认证文件。
+- 后台统计导入不读取提示词、回复、摘要、推理正文或工具输入输出；Antigravity 文件/目录类工具调用的路径字段例外，仅在内存用于 Skill 与项目身份识别，不保存完整路径或其他参数。仅当用户打开模型、推理、回复或 Antigravity 工具节点的“输入 / 输出”详情时，可按需读取该回复的本地文本片段（包括记录中的工具调用参数和返回）；只在当前详情的内存中保留，不入库、不写日志、不上传。不得主动读取记录引用的附件、文件内容、项目代码或认证文件。
 - 不读取认证文件内容，不保存原始 Git remote 或完整项目路径。
-- 不修改或删除 Codex 原始文件和数据库。
-- 不把 API 等值费用估算描述为 Codex 实际账单；暂不实现账单对账、预算管理、API Key 实际消费分析、账号体系、云同步或跨设备汇总。
+- 不修改或删除 Codex、Antigravity 或 Orca 原始文件和数据库。
+- 不把 API 等值费用估算描述为订阅实际账单或服务商额度。暂不实现账单对账、账户预算管理、API Key 实际消费分析、账号体系、云同步或跨设备汇总。
 
 ## 2. 技术基线
 
@@ -36,6 +36,7 @@ Sources/CodexVista/
 ├── App/                  应用入口、生命周期、共享状态和额度提醒
 ├── Data/
 │   ├── Codex/            来源发现、事件解码、增量导入和会话归约
+│   ├── Antigravity/      多来源发现、增量导入与按需调用链
 │   ├── Dashboard/        看板与会话查询
 │   └── Storage/          SQLite、迁移、事件、聚合和检查点
 ├── Features/
@@ -61,6 +62,8 @@ docs/                     截图和技术档案
 | 事件白名单解码 | `Sources/CodexVista/Data/Codex/CodexEventDecoder.swift` |
 | Token 增量计算 | `Sources/CodexVista/Data/Codex/UsageAccumulator.swift` |
 | 幂等导入 | `Sources/CodexVista/Data/Codex/CodexImporter.swift` |
+| Antigravity 发现与导入 | `Sources/CodexVista/Data/Antigravity/AntigravitySourceDiscovery.swift`、`AntigravityImporter.swift` |
+| Antigravity 按需调用链 | `Sources/CodexVista/Data/Antigravity/AntigravityReplyTraceReader.swift` |
 | SQLite 存储 | `Sources/CodexVista/Data/Storage/UsageStore.swift` |
 | 看板查询 | `Sources/CodexVista/Data/Dashboard/DashboardQueryService.swift` |
 | 模型价格 | `Sources/CodexVista/Support/ModelPricing.swift` |
@@ -73,7 +76,7 @@ docs/                     截图和技术档案
 ### 数据与隐私
 
 - 统计链路只解码统计白名单中的最小字段；正文详情使用独立、有限额、可取消的读取器。不得把完整 JSON、消息正文或工具参数写入日志或数据库；正文按原始文本展示，不执行内容，不加载外部资源。
-- Codex SQLite 必须只读访问。索引不可用时应降级到文件系统发现，不能阻断全部导入。
+- Codex 与 Antigravity 的索引数据库必须只读访问。索引不可用时应降级到文件系统发现，不能阻断全部导入。
 - Codex 页面展示名称优先从只读索引的 `threads.name` / `threads.title` 临时读取；系统模板不可透传，仅可使用 `agent_nickname`、`agent_role` 或 `source` 中的安全代理类型元数据生成回退名称。名称不得写入 CodexVista 数据库、日志或网络请求；不得用第一条用户消息生成回退标题。
 - 项目身份只保存派生 ID、展示名和哈希指纹，不保存原始 remote 和完整路径。
 - 测试只能使用匿名合成数据，不能提交真实 rollout、认证信息或对话内容。
@@ -86,8 +89,10 @@ docs/                     截图和技术档案
 - 每日统计继续按 UTC 日期归属，除非产品明确改变口径并同步迁移、测试和文档。
 - 7 天额度按 `window_minutes = 10080` 识别。
 - 额度过期且没有新观测时不得推断为 100%。
-- 7 天额度与 Token 用量必须通过同一条本地 rollout 增量导入路径读取；只接受 `limit_id = codex` 且 `window_minutes = 10080` 的额度观测，不启动 Codex app-server、不发起独立账户请求，也不依赖系统代理或额度缓存。
-- API 等值费用优先使用显式收录的模型价格；未收录独立价格的模型只能按统一指定的 GPT-5.5 参考价回退，并在界面标记为近似值，不能按相似名称猜价。长上下文、缓存写入等无法从聚合事件可靠还原的附加倍率不得计入总额。
+- Codex 7 天额度与 Token 用量必须通过同一条本地 rollout 增量导入路径读取；只接受 `limit_id = codex` 且 `window_minutes = 10080` 的额度观测，不启动 Codex app-server、不发起独立 Codex 账户请求，也不依赖系统代理或额度缓存。
+- API 等值费用优先使用显式收录的模型价格；未收录独立价格的 Gemini 模型按 Gemini 4 Hydrogen 参考价回退，其他模型按 GPT-5.5 参考价回退，均须标记为近似值，不能按相似名称猜价。长上下文、缓存写入等无法从聚合事件可靠还原的附加倍率不得计入总额。
+- 额度只展示官方百分比，不以 API 等值费用或美元预算换算。Codex 周额度和 Token 归因只使用 Codex 来源；Antigravity 额度可运行用户本机 `agy usage --json` 请求官方数据，失败时只读 Orca 本地默认额度观测并标明来源和时间，不合并不同来源或账户。不得自行读取认证文件或直接调用额度接口。
+- 渠道筛选只区分 Codex 与 Antigravity，默认同时选中；Codex 额度按账户观测，额度提醒目前仅针对 Codex 周额度且不受渠道筛选影响。5H、7d 的显示开关适用于所有额度页面。
 
 ### 增量导入与存储
 
