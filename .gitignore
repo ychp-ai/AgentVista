@@ -8,8 +8,9 @@ dist/
 dmg-root/
 AgentVista-release-notes.md
 
-# Local worktrees
-.worktrees/
+# Project-local directories
+/.codex/
+/.worktrees/
 
 # Xcode user state
 xcuserdata/
