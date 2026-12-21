@@ -2,10 +2,58 @@ import CryptoKit
 import Darwin
 import Foundation
 
+enum UsageProvider: String, Codable, Sendable {
+    case codex
+    case antigravity
+}
+
 enum CodexSourceKind: String, Codable, Sendable {
     case cli
     case desktop
     case unknown
+    case antigravityIDE
+    case antigravityCLI
+    case antigravityOrca
+
+    var provider: UsageProvider {
+        switch self {
+        case .cli, .desktop, .unknown: .codex
+        case .antigravityIDE, .antigravityCLI, .antigravityOrca: .antigravity
+        }
+    }
+}
+
+/// A view of imported usage grouped by provider.
+enum UsageChannel: String, CaseIterable, Sendable {
+    case all, codex, antigravity, noneSelected
+
+    var provider: UsageProvider? {
+        switch self {
+        case .all, .noneSelected: nil
+        case .codex: .codex
+        case .antigravity: .antigravity
+        }
+    }
+
+    func includes(_ provider: UsageProvider) -> Bool {
+        switch self {
+        case .all: true
+        case .noneSelected: false
+        case .codex: provider == .codex
+        case .antigravity: provider == .antigravity
+        }
+    }
+
+    func toggling(_ provider: UsageProvider) -> UsageChannel {
+        let codex = includes(.codex) != (provider == .codex)
+        let antigravity = includes(.antigravity) != (provider == .antigravity)
+        return switch (codex, antigravity) {
+        case (true, true): .all
+        case (true, false): .codex
+        case (false, true): .antigravity
+        case (false, false): .noneSelected
+        }
+    }
 }
 
 enum PlanKind: String, Codable, Sendable {
@@ -19,6 +67,7 @@ enum PlanKind: String, Codable, Sendable {
     case businessPremium
     case enterprise
     case edu
+    case antigravityLocalBudget
 
     var displayName: String {
         switch self {
@@ -32,6 +81,7 @@ enum PlanKind: String, Codable, Sendable {
         case .businessPremium: "Business Premium"
         case .enterprise: "Enterprise"
         case .edu: "Edu"
+        case .antigravityLocalBudget: "Antigravity"
         }
     }
 }

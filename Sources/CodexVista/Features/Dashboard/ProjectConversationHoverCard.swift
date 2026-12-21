@@ -73,7 +73,7 @@ struct ProjectConversationHoverCard: View {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("任务标识 \(conversation.shortThreadID)")
+                Text("\(conversation.sourceLabel) · 任务标识 \(conversation.shortThreadID)")
                     .font(.system(size: 9, weight: .medium, design: .rounded))
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)
             }
@@ -337,11 +337,11 @@ struct ProjectTokenCostEstimateCard: View {
         if costBreakdown == nil {
             pricingDescription = "\(contextName)使用的模型均未收录公开 API 单价"
         } else if unpricedModelCount > 0 {
-            pricingDescription = "部分估算 · \(unpricedModelCount) 个模型未定价；不代表 Codex 实际账单"
+            pricingDescription = "部分估算 · \(unpricedModelCount) 个模型未定价；不代表订阅实际账单"
         } else if referencePricedModelCount > 0 {
-            pricingDescription = "参考估算 · \(referencePricedModelCount) 个模型按 GPT-5.5 参考价；不代表 Codex 实际账单"
+            pricingDescription = "参考估算 · \(referencePricedModelCount) 个模型使用参考单价；不代表订阅实际账单"
         } else {
-            pricingDescription = "按公开 API 标准单价估算，不代表 Codex 实际账单"
+            pricingDescription = "按公开 API 标准单价估算，不代表订阅实际账单"
         }
 
         guard excludedTokenCount > 0 else { return pricingDescription }

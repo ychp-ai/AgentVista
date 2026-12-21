@@ -22,6 +22,9 @@ final class DashboardQueryService: @unchecked Sendable {
         calendar: Calendar,
         usageCalendar: Calendar? = nil,
         firstSubscriptionDate: Date? = nil,
+        channel: UsageChannel = .all,
+        antigravityQuotas: [QuotaSnapshot] = [],
+        antigravityPlanInference: AntigravityPlanInference? = nil,
         threadTitlesByThreadID: [String: String] = [:],
         parentThreadIDsByChildThreadID: [String: String] = [:],
         childThreadRelationsByChildThreadID: [String: CodexChildThreadRelation] = [:],
@@ -44,17 +47,16 @@ final class DashboardQueryService: @unchecked Sendable {
 
         let end = exclusiveEndMilliseconds(for: now)
         let nowMilliseconds = milliseconds(for: now)
-        let todayRows = try store.usageEvents(
-            fromMilliseconds: milliseconds(for: todayStart), toMilliseconds: end
-        )
-        let sevenDayRows = try store.usageEvents(
-            fromMilliseconds: milliseconds(for: sevenDayStart), toMilliseconds: end
-        )
-        let thirtyDayRows = try store.usageEvents(
-            fromMilliseconds: milliseconds(for: thirtyDayStart), toMilliseconds: end
-        )
-        let allRows = try store.usageEvents()
+        // Read each selected usage event once. The bounded periods are subsets of
+        // the same ordered rows, so they do not need additional SQLite scans.
+        let allRows = try store.usageEvents(channel: channel)
         let historicalRows = allRows.filter { $0.observedAtMilliseconds < end }
+        let todayStartMilliseconds = milliseconds(for: todayStart)
+        let sevenDayStartMilliseconds = milliseconds(for: sevenDayStart)
+        let thirtyDayStartMilliseconds = milliseconds(for: thirtyDayStart)
+        let todayRows = historicalRows.filter { $0.observedAtMilliseconds >= todayStartMilliseconds }
+        let sevenDayRows = historicalRows.filter { $0.observedAtMilliseconds >= sevenDayStartMilliseconds }
+        let thirtyDayRows = historicalRows.filter { $0.observedAtMilliseconds >= thirtyDayStartMilliseconds }
         let workspaceConfigurations = try store.workspaceConfigurations()
         let workspaceAliases = makeWorkspaceUsageAliases(
             from: historicalRows,
@@ -63,12 +65,26 @@ final class DashboardQueryService: @unchecked Sendable {
             configurations: workspaceConfigurations,
             configurationBindings: try store.workspaceConfigurationBindings()
         )
-        let trendRows = try store.usageEvents(toMilliseconds: end)
-        let allActivityRows = try store.activityEvents(toMilliseconds: end)
-        let lifecycleRows = try store.turnLifecycleEvents().filter {
-            $0.observedAtMilliseconds < end
+        let trendRows = historicalRows
+        let activityCounts = try store.dashboardActivityCounts(
+            todayStart: todayStartMilliseconds,
+            sevenDayStart: sevenDayStartMilliseconds,
+            thirtyDayStart: thirtyDayStartMilliseconds,
+            toMilliseconds: end,
+            channel: channel
+        )
+        let sessions = try store.sessions(channel: channel)
+        let matchingThreadIDs = Set(allRows.map(\.threadID))
+            .union(activityCounts.map(\.threadID)).union(sessions.map(\.threadID))
+        let lifecycleRows = try store.turnLifecycleEvents(toMilliseconds: end, channel: channel).filter {
+            channel == .all || matchingThreadIDs.contains($0.threadID)
         }
-        let sessions = try store.sessions()
+        var sourceKindsByThread = sessions.reduce(into: [String: CodexSourceKind]()) {
+            $0[$1.threadID] = $1.sourceKind
+        }
+        for row in historicalRows where sourceKindsByThread[row.threadID] == nil {
+            sourceKindsByThread[row.threadID] = row.sourceKind
+        }
         var resolvedParentThreadIDs = parentThreadIDsByChildThreadID
         var childCreatedAtMilliseconds = sessions.reduce(into: [String: Int64]()) {
             result, session in
@@ -80,6 +96,11 @@ final class DashboardQueryService: @unchecked Sendable {
             resolvedParentThreadIDs[childThreadID] = relation.parentThreadID
             childCreatedAtMilliseconds[childThreadID] = relation.childCreatedAtMilliseconds
         }
+        if channel != .all {
+            resolvedParentThreadIDs = resolvedParentThreadIDs.filter {
+                matchingThreadIDs.contains($0.key) && matchingThreadIDs.contains($0.value)
+            }
+        }
         let assignedWorkspaces = assignedWorkspaces(
             threadIDs: Set(historicalRows.map(\.threadID)),
             configurationIDsByThreadID: workspaceConfigurationIDsByThreadID,
@@ -90,7 +111,7 @@ final class DashboardQueryService: @unchecked Sendable {
             parentThreadIDsByChildThreadID: resolvedParentThreadIDs,
             childCreatedAtMillisecondsByThreadID: childCreatedAtMilliseconds,
             lifecycleRows: lifecycleRows,
-            activityRows: allActivityRows
+            spawnActivities: try store.spawnActivities(toMilliseconds: end, channel: channel)
         )
         let turnLifecycleFacts = makeTurnLifecycleFacts(
             from: lifecycleRows,
@@ -107,7 +128,7 @@ final class DashboardQueryService: @unchecked Sendable {
             parentThreadIDsByChildThreadID: [:],
             childCreatedAtMillisecondsByThreadID: [:],
             lifecycleRows: [],
-            activityRows: []
+            spawnActivities: []
         )
         let directTurnLifecycleFacts = makeTurnLifecycleFacts(
             from: lifecycleRows,
@@ -133,10 +154,13 @@ final class DashboardQueryService: @unchecked Sendable {
                 calendar: calendar
             )
         }
-        let quotaHistory = try store.quotaHistory().filter { $0.observation.observedAtMilliseconds <= nowMilliseconds }
+        let quotaHistory = !channel.includes(.codex) ? [] : try store.quotaHistory().filter {
+            $0.observation.observedAtMilliseconds <= nowMilliseconds
+        }
+        let codexTrendRows = !channel.includes(.codex) ? [] : historicalRows.filter { $0.provider == .codex }
         let quotaAnalysis = DailyQuotaCalculator.calculate(
             events: quotaHistory,
-            tokens: trendRows.map { ($0.observedAtMilliseconds, Double($0.totalTokens)) },
+            tokens: codexTrendRows.map { ($0.observedAtMilliseconds, Double($0.totalTokens)) },
             calendar: resolvedUsageCalendar
         )
         let consumption = quotaAnalysis.consumption
@@ -148,10 +172,8 @@ final class DashboardQueryService: @unchecked Sendable {
             period(id: "allTime", title: "累计", rows: allRows, consumption: consumption.total())
         ]
         if let subscriptionCycle {
-            subscriptionRows = try store.usageEvents(
-                fromMilliseconds: milliseconds(for: subscriptionCycle.start),
-                toMilliseconds: end
-            )
+            let subscriptionStart = milliseconds(for: subscriptionCycle.start)
+            subscriptionRows = historicalRows.filter { $0.observedAtMilliseconds >= subscriptionStart }
             periods.insert(
                 try period(
                     id: "subscriptionCycle",
@@ -162,21 +184,25 @@ final class DashboardQueryService: @unchecked Sendable {
                 at: periods.count - 1
             )
         }
-        let quotaResult = try quotas(now: now, calendar: calendar)
+        let quotaResult = !channel.includes(.codex)
+            ? (quotas: [QuotaSnapshot](), issues: [DashboardIssue]())
+            : try quotas(now: now, calendar: calendar)
+        let quotaSnapshots = quotaResult.quotas
+            + (channel.includes(.antigravity) ? antigravityQuotas.filter { $0.provider == .antigravity } : [])
         let activityRankings = ActivityRankingSnapshot(
             today: try activityRanking(
                 fromMilliseconds: milliseconds(for: todayStart),
-                toMilliseconds: end
+                toMilliseconds: end, channel: channel
             ),
             sevenDays: try activityRanking(
                 fromMilliseconds: milliseconds(for: sevenDayStart),
-                toMilliseconds: end
+                toMilliseconds: end, channel: channel
             ),
             thirtyDays: try activityRanking(
                 fromMilliseconds: milliseconds(for: thirtyDayStart),
-                toMilliseconds: end
+                toMilliseconds: end, channel: channel
             ),
-            allTime: try activityRanking(fromMilliseconds: nil, toMilliseconds: end)
+            allTime: try activityRanking(fromMilliseconds: nil, toMilliseconds: end, channel: channel)
         )
         let workspaceTrendDayStarts = try (0..<7).map { offset in
             guard let day = calendar.date(byAdding: .day, value: offset, to: sevenDayStart) else {
@@ -184,13 +210,25 @@ final class DashboardQueryService: @unchecked Sendable {
             }
             return milliseconds(for: day)
         }
+        // Workspace and reply views need per-reply totals, rather than each
+        // individual usage event. Keep every period boundary separate so that
+        // rolling windows and a subscription starting mid-day remain exact.
+        var workspaceBoundaries = workspaceTrendDayStarts + [thirtyDayStartMilliseconds]
+        if let subscriptionCycle {
+            workspaceBoundaries.append(milliseconds(for: subscriptionCycle.start))
+        }
+        let workspaceRows = try rollupWorkspaceRows(historicalRows, boundaries: workspaceBoundaries)
+        let workspaceTodayRows = workspaceRows.filter { $0.observedAtMilliseconds >= todayStartMilliseconds }
+        let workspaceSevenDayRows = workspaceRows.filter { $0.observedAtMilliseconds >= sevenDayStartMilliseconds }
+        let workspaceThirtyDayRows = workspaceRows.filter { $0.observedAtMilliseconds >= thirtyDayStartMilliseconds }
         let workspaceUsage = WorkspaceUsageSnapshot(
             today: try workspaceRanking(
-                from: todayRows,
-                trendRows: sevenDayRows,
+                from: workspaceTodayRows,
+                trendRows: workspaceSevenDayRows,
                 trendDayStarts: workspaceTrendDayStarts,
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -200,16 +238,16 @@ final class DashboardQueryService: @unchecked Sendable {
                 workspaceAliases: workspaceAliases,
                 workspaceConfigurations: workspaceConfigurations,
                 assignedWorkspaces: assignedWorkspaces,
-                activityRows: allActivityRows.filter {
-                    $0.observedAtMilliseconds >= milliseconds(for: todayStart)
-                }
+                activityCounts: activityCounts,
+                activityWindow: .today
             ),
             sevenDays: try workspaceRanking(
-                from: sevenDayRows,
-                trendRows: sevenDayRows,
+                from: workspaceSevenDayRows,
+                trendRows: workspaceSevenDayRows,
                 trendDayStarts: workspaceTrendDayStarts,
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -219,16 +257,16 @@ final class DashboardQueryService: @unchecked Sendable {
                 workspaceAliases: workspaceAliases,
                 workspaceConfigurations: workspaceConfigurations,
                 assignedWorkspaces: assignedWorkspaces,
-                activityRows: allActivityRows.filter {
-                    $0.observedAtMilliseconds >= milliseconds(for: sevenDayStart)
-                }
+                activityCounts: activityCounts,
+                activityWindow: .sevenDays
             ),
             thirtyDays: try workspaceRanking(
-                from: thirtyDayRows,
-                trendRows: sevenDayRows,
+                from: workspaceThirtyDayRows,
+                trendRows: workspaceSevenDayRows,
                 trendDayStarts: workspaceTrendDayStarts,
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -238,16 +276,16 @@ final class DashboardQueryService: @unchecked Sendable {
                 workspaceAliases: workspaceAliases,
                 workspaceConfigurations: workspaceConfigurations,
                 assignedWorkspaces: assignedWorkspaces,
-                activityRows: allActivityRows.filter {
-                    $0.observedAtMilliseconds >= milliseconds(for: thirtyDayStart)
-                }
+                activityCounts: activityCounts,
+                activityWindow: .thirtyDays
             ),
             allTime: try workspaceRanking(
-                from: historicalRows,
-                trendRows: sevenDayRows,
+                from: workspaceRows,
+                trendRows: workspaceSevenDayRows,
                 trendDayStarts: workspaceTrendDayStarts,
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -257,7 +295,8 @@ final class DashboardQueryService: @unchecked Sendable {
                 workspaceAliases: workspaceAliases,
                 workspaceConfigurations: workspaceConfigurations,
                 assignedWorkspaces: assignedWorkspaces,
-                activityRows: allActivityRows
+                activityCounts: activityCounts,
+                activityWindow: .allTime
             )
         )
         var worktimeByPeriodID: [String: Int64] = [
@@ -269,11 +308,12 @@ final class DashboardQueryService: @unchecked Sendable {
         if let subscriptionCycle {
             let cycleStart = milliseconds(for: subscriptionCycle.start)
             let subscriptionRanking = try workspaceRanking(
-                from: subscriptionRows,
+                from: workspaceRows.filter { $0.observedAtMilliseconds >= cycleStart },
                 trendRows: [],
                 trendDayStarts: [],
                 calendar: calendar,
                 sessionLastMessageTimes: sessionLastMessageTimes,
+                sourceKindsByThread: sourceKindsByThread,
                 threadTitlesByThreadID: threadTitlesByThreadID,
                 replyAttribution: replyAttribution,
                 turnLifecycleFacts: turnLifecycleFacts,
@@ -283,7 +323,8 @@ final class DashboardQueryService: @unchecked Sendable {
                 workspaceAliases: workspaceAliases,
                 workspaceConfigurations: workspaceConfigurations,
                 assignedWorkspaces: assignedWorkspaces,
-                activityRows: []
+                activityCounts: [],
+                activityWindow: .allTime
             )
             worktimeByPeriodID["subscriptionCycle"] = subscriptionRanking.totalAIWorktimeMilliseconds
         }
@@ -298,13 +339,15 @@ final class DashboardQueryService: @unchecked Sendable {
             allTime: try modelRanking(from: historicalRows)
         )
 
-        let quotaChartHistory = QuotaHistorySnapshot.make(events: quotaHistory, usageRows: trendRows, now: now)
+        let quotaChartHistory = QuotaHistorySnapshot.make(events: quotaHistory, usageRows: codexTrendRows, now: now)
         return DashboardSnapshot(
-            planName: resolvedPlanName(from: allRows),
+            planName: channel.includes(.codex)
+                ? resolvedPlanName(from: allRows.filter { $0.provider == .codex })
+                : (try store.latestExplicitCodexPlan() ?? .free).displayName,
             updatedText: "刚刚刷新",
             periods: periods,
             subscriptionCycle: subscriptionCycle,
-            quotas: quotaResult.quotas,
+            quotas: quotaSnapshots,
             quotaHistory: quotaChartHistory,
             rollingSevenDayQuotaConsumption: consumption.total(from: quotaChartHistory.start),
             outputTokenRate: try latestReplyOutputRate(
@@ -332,8 +375,35 @@ final class DashboardQueryService: @unchecked Sendable {
             activityRankings: activityRankings,
             workspaceUsage: workspaceUsage,
             modelUsage: modelUsage,
-            issues: quotaResult.issues
+            issues: quotaResult.issues,
+            providerUsage: try providerSummaries(today: todayRows, sevenDays: sevenDayRows,
+                thirtyDays: thirtyDayRows, subscription: subscriptionCycle == nil ? nil : subscriptionRows,
+                allTime: allRows),
+            channel: channel,
+            antigravityPlanInference: antigravityPlanInference
         )
+    }
+
+    private func providerSummaries(today: [StoredUsageQueryRow], sevenDays: [StoredUsageQueryRow],
+                                   thirtyDays: [StoredUsageQueryRow], subscription: [StoredUsageQueryRow]?,
+                                   allTime: [StoredUsageQueryRow]) throws -> [ProviderUsageSummary] {
+        try [UsageProvider.codex, .antigravity].compactMap { provider in
+            let all = allTime.filter { $0.provider == provider }
+            guard !all.isEmpty else { return nil }
+            func total(_ rows: [StoredUsageQueryRow]) throws -> Int {
+                var sum: Int64 = 0
+                for row in rows where row.provider == provider {
+                    sum = try checkedAdd(sum, row.totalTokens, context: "provider.total")
+                }
+                return Int(clamping: sum)
+            }
+            let pricing = try modelRanking(from: all)
+            return try ProviderUsageSummary(provider: provider, todayTokens: total(today),
+                sevenDayTokens: total(sevenDays), thirtyDayTokens: total(thirtyDays),
+                subscriptionCycleTokens: subscription.map { try total($0) }, allTimeTokens: pricing.totalTokens,
+                estimatedCostUSD: pricing.estimatedCostUSD,
+                referencePricedModelCount: pricing.referencePricedModelCount)
+        }
     }
 
     private func modelRanking(from rows: [StoredUsageQueryRow]) throws -> ModelUsageRanking {
@@ -395,12 +465,37 @@ final class DashboardQueryService: @unchecked Sendable {
         )
     }
 
+    private func rollupWorkspaceRows(
+        _ rows: [StoredUsageQueryRow],
+        boundaries: [Int64]
+    ) throws -> [StoredUsageQueryRow] {
+        let starts = Array(Set(boundaries)).sorted()
+        var nextBoundary = 0
+        var positions: [WorkspaceRollupKey: Int] = [:]
+        var rollups: [WorkspaceUsageRollup] = []
+        // usageEvents() returns rows in timestamp order, so each boundary is crossed once.
+        for row in rows {
+            while nextBoundary < starts.count && row.observedAtMilliseconds >= starts[nextBoundary] {
+                nextBoundary += 1
+            }
+            let key = WorkspaceRollupKey(row: row, partition: nextBoundary)
+            if let position = positions[key] {
+                try rollups[position].add(row)
+            } else {
+                positions[key] = rollups.count
+                rollups.append(try WorkspaceUsageRollup(row: row))
+            }
+        }
+        return rollups.map(\.row)
+    }
+
     private func workspaceRanking(
         from rows: [StoredUsageQueryRow],
         trendRows: [StoredUsageQueryRow],
         trendDayStarts: [Int64],
         calendar: Calendar,
         sessionLastMessageTimes: [String: Int64],
+        sourceKindsByThread: [String: CodexSourceKind],
         threadTitlesByThreadID: [String: String],
         replyAttribution: ThreadReplyAttributionResolver,
         turnLifecycleFacts: [ThreadTurnKey: TurnLifecycleFact],
@@ -410,7 +505,8 @@ final class DashboardQueryService: @unchecked Sendable {
         workspaceAliases: [WorkspaceUsageKey: WorkspaceUsageKey],
         workspaceConfigurations: [String: StoredWorkspaceConfiguration],
         assignedWorkspaces: [String: WorkspaceUsageKey],
-        activityRows: [StoredActivityEvent]
+        activityCounts: [StoredDashboardActivityCount],
+        activityWindow: DashboardActivityWindow
     ) throws -> WorkspaceUsageRanking {
         // A separate projection preserves each agent's own replies and lifecycle.
         // These rows are for drill-down only and never added to project totals.
@@ -427,7 +523,7 @@ final class DashboardQueryService: @unchecked Sendable {
                     parentThreadIDsByChildThreadID: [:],
                     childCreatedAtMillisecondsByThreadID: [:],
                     lifecycleRows: [],
-                    activityRows: []
+                    spawnActivities: []
                 )
                 let childRanking = try workspaceRanking(
                     from: childRows,
@@ -435,6 +531,7 @@ final class DashboardQueryService: @unchecked Sendable {
                     trendDayStarts: [],
                     calendar: calendar,
                     sessionLastMessageTimes: sessionLastMessageTimes,
+                    sourceKindsByThread: sourceKindsByThread,
                     threadTitlesByThreadID: threadTitlesByThreadID,
                     replyAttribution: directAttribution,
                     turnLifecycleFacts: directTurnLifecycleFacts,
@@ -443,7 +540,8 @@ final class DashboardQueryService: @unchecked Sendable {
                     workspaceAliases: workspaceAliases,
                     workspaceConfigurations: workspaceConfigurations,
                     assignedWorkspaces: assignedWorkspaces,
-                    activityRows: activityRows
+                    activityCounts: activityCounts,
+                    activityWindow: activityWindow
                 )
                 let rootByChildID = childRows.reduce(into: [String: String]()) { result, row in
                     result[ThreadDisplayIdentifier.make(from: row.threadID)] =
@@ -459,7 +557,8 @@ final class DashboardQueryService: @unchecked Sendable {
             }
         }
         let turnActivityFacts = makeTurnActivityFacts(
-            from: activityRows,
+            from: activityCounts,
+            window: activityWindow,
             replyAttribution: replyAttribution,
             threadTitlesByThreadID: threadTitlesByThreadID
         )
@@ -583,22 +682,23 @@ final class DashboardQueryService: @unchecked Sendable {
                     activityAt
                 )
             }
-            let currentConversation = conversationTotals[workspaceKey]?[taskThreadID]
-                ?? ProjectConversationUsageAccumulator(
+            // Remove the value while mutating its nested replies. Keeping a copy in
+            // the dictionary forces a copy of every reply on each usage event.
+            var updatedConversation = conversationTotals[workspaceKey, default: [:]]
+                .removeValue(forKey: taskThreadID) ?? ProjectConversationUsageAccumulator(
                     tokens: 0,
                     lastMessageAtMilliseconds: sessionLastMessageTimes[row.threadID]
                         ?? row.observedAtMilliseconds,
                     unattributedTokens: 0,
                     replies: [:]
                 )
-            var updatedConversation = currentConversation
             updatedConversation.tokens = try checkedAdd(
-                currentConversation.tokens,
+                updatedConversation.tokens,
                 row.totalTokens,
                 context: "workspace.conversation.total"
             )
             updatedConversation.lastMessageAtMilliseconds = max(
-                currentConversation.lastMessageAtMilliseconds,
+                updatedConversation.lastMessageAtMilliseconds,
                 sessionLastMessageTimes[row.threadID] ?? row.observedAtMilliseconds
             )
             if let turnID = row.turnID, !turnID.isEmpty {
@@ -608,7 +708,7 @@ final class DashboardQueryService: @unchecked Sendable {
                     replyAttribution: replyAttribution,
                     threadTitlesByThreadID: threadTitlesByThreadID
                 )
-                var reply = updatedConversation.replies[replyKey.turnID]
+                var reply = updatedConversation.replies.removeValue(forKey: replyKey.turnID)
                     ?? ProjectReplyUsageAccumulator(
                         modelCalls: [],
                         modelUsage: [:],
@@ -764,7 +864,8 @@ final class DashboardQueryService: @unchecked Sendable {
                     lastMessageAtMilliseconds: aggregate.lastMessageAtMilliseconds,
                     replies: replies,
                     unattributedTokens: Int(clamping: aggregate.unattributedTokens),
-                    subagents: subagentsByWorkspaceAndRoot[entry.key.id]?[threadID] ?? []
+                    subagents: subagentsByWorkspaceAndRoot[entry.key.id]?[threadID] ?? [],
+                    sourceKind: sourceKindsByThread[threadID] ?? .unknown
                 )
             }
             return WorkspaceUsageEntry(
@@ -950,13 +1051,15 @@ final class DashboardQueryService: @unchecked Sendable {
     }
 
     private func makeTurnActivityFacts(
-        from rows: [StoredActivityEvent],
+        from rows: [StoredDashboardActivityCount],
+        window: DashboardActivityWindow,
         replyAttribution: ThreadReplyAttributionResolver,
         threadTitlesByThreadID: [String: String]
     ) -> [ThreadTurnKey: TurnActivityFact] {
         var counts: [ThreadTurnKey: TurnActivityCounts] = [:]
         for row in rows {
-            guard let turnID = row.turnID, !turnID.isEmpty, !row.name.isEmpty else {
+            let count = window.count(for: row)
+            guard count > 0, let turnID = row.turnID, !turnID.isEmpty, !row.name.isEmpty else {
                 continue
             }
             let key = resolvedReplyKey(
@@ -965,14 +1068,12 @@ final class DashboardQueryService: @unchecked Sendable {
                 replyAttribution: replyAttribution,
                 threadTitlesByThreadID: threadTitlesByThreadID
             )
-            var turnCounts = counts[key] ?? TurnActivityCounts()
             switch row.kind {
             case .skill:
-                turnCounts.skills[row.name, default: 0] += 1
+                counts[key, default: TurnActivityCounts()].skills[row.name, default: 0] += count
             case .tool:
-                turnCounts.tools[row.name, default: 0] += 1
+                counts[key, default: TurnActivityCounts()].tools[row.name, default: 0] += count
             }
-            counts[key] = turnCounts
         }
         return counts.mapValues { turnCounts in
             TurnActivityFact(
@@ -1021,13 +1122,15 @@ final class DashboardQueryService: @unchecked Sendable {
 
     private func activityRanking(
         fromMilliseconds: Int64?,
-        toMilliseconds: Int64
+        toMilliseconds: Int64,
+        channel: UsageChannel
     ) throws -> ActivityRanking {
         let skillCounts = try store.activityCounts(
             kind: .skill,
             fromMilliseconds: fromMilliseconds,
             toMilliseconds: toMilliseconds,
-            limit: nil
+            limit: nil,
+            channel: channel
         )
         return ActivityRanking(
             skills: try groupedSkillRanking(from: skillCounts),
@@ -1035,7 +1138,8 @@ final class DashboardQueryService: @unchecked Sendable {
                 kind: .tool,
                 fromMilliseconds: fromMilliseconds,
                 toMilliseconds: toMilliseconds,
-                limit: 20
+                limit: 20,
+                channel: channel
             ).map {
                 ActivityRankingEntry(name: $0.name, count: Int(clamping: $0.count))
             }
@@ -1504,6 +1608,67 @@ private struct WorkspaceUsageKey: Hashable {
     }
 }
 
+private struct WorkspaceRollupKey: Hashable {
+    let partition: Int
+    let provider: UsageProvider
+    let threadID: String
+    let turnID: String?
+    let model: String
+    let projectID: String
+    let projectName: String
+    let repositoryID: String?
+    let workspace: WorkspaceUsageKey
+
+    init(row: StoredUsageQueryRow, partition: Int) {
+        self.partition = partition
+        provider = row.provider
+        threadID = row.threadID
+        turnID = row.turnID
+        model = row.model
+        projectID = row.project.id
+        projectName = row.project.name
+        repositoryID = row.project.repositoryID
+        workspace = WorkspaceUsageKey(identity: row.workspace)
+    }
+}
+
+private struct WorkspaceUsageRollup {
+    private let template: StoredUsageQueryRow
+    private var latestMilliseconds: Int64
+    private var aggregate = UsageAggregate()
+
+    init(row: StoredUsageQueryRow) throws {
+        template = row
+        latestMilliseconds = row.observedAtMilliseconds
+        try aggregate.add(row, context: "workspace.rollup")
+    }
+
+    mutating func add(_ row: StoredUsageQueryRow) throws {
+        latestMilliseconds = max(latestMilliseconds, row.observedAtMilliseconds)
+        try aggregate.add(row, context: "workspace.rollup")
+    }
+
+    var row: StoredUsageQueryRow {
+        StoredUsageQueryRow(
+            fingerprint: template.fingerprint,
+            provider: template.provider,
+            observedAtMilliseconds: latestMilliseconds,
+            threadID: template.threadID,
+            turnID: template.turnID,
+            model: template.model,
+            plan: template.plan,
+            uncachedInputTokens: aggregate.uncachedInput,
+            cachedInputTokens: aggregate.cachedInput,
+            visibleOutputTokens: aggregate.visibleOutput,
+            reasoningTokens: aggregate.reasoning,
+            totalTokens: aggregate.total,
+            project: template.project,
+            workspace: template.workspace,
+            sourceKind: template.sourceKind
+        )
+    }
+}
+
 private struct WorkspaceUsageMergeAnchor: Hashable {
     let workspaceName: String
     let identity: String
@@ -1710,21 +1875,16 @@ private struct ThreadTurnKey: Hashable {
 private struct ThreadReplyAttributionResolver {
     private static let spawnMatchToleranceMilliseconds: Int64 = 5_000
 
-    private let parentThreadIDsByChildThreadID: [String: String]
-    private let parentReplyByChildThreadID: [String: ThreadTurnKey]
+    private let rootThreadIDsByChildThreadID: [String: String]
+    private let rootReplyByChildThreadID: [String: ThreadTurnKey]
 
     init(
         parentThreadIDsByChildThreadID: [String: String],
         childCreatedAtMillisecondsByThreadID: [String: Int64],
         lifecycleRows: [StoredTurnLifecycleQueryRow],
-        activityRows: [StoredActivityEvent]
+        spawnActivities: [StoredSpawnActivity]
     ) {
-        self.parentThreadIDsByChildThreadID = parentThreadIDsByChildThreadID
-        let spawnCallsByThreadID = Dictionary(grouping: activityRows.filter {
-            $0.kind == .tool
-                && $0.name == "spawn_agent"
-                && $0.turnID?.isEmpty == false
-        }, by: \.threadID)
+        let spawnCallsByThreadID = Dictionary(grouping: spawnActivities, by: \.threadID)
         let startsByThreadID = Dictionary(grouping: lifecycleRows.filter {
             $0.kind == .started && !$0.turnID.isEmpty
         }, by: \.threadID)
@@ -1751,11 +1911,10 @@ private struct ThreadReplyAttributionResolver {
                Self.distance(
                 between: nearestSpawn.observedAtMilliseconds,
                 and: childCreatedAt
-               ) <= Self.spawnMatchToleranceMilliseconds,
-               let turnID = nearestSpawn.turnID {
+               ) <= Self.spawnMatchToleranceMilliseconds {
                 replies[childThreadID] = ThreadTurnKey(
                     threadID: parentThreadID,
-                    turnID: turnID
+                    turnID: nearestSpawn.turnID
                 )
                 continue
             }
@@ -1772,28 +1931,47 @@ private struct ThreadReplyAttributionResolver {
                 )
             }
         }
-        parentReplyByChildThreadID = replies
+        var rootThreads: [String: String] = [:]
+        for child in parentThreadIDsByChildThreadID.keys {
+            var current = child
+            var visited: Set<String> = [child]
+            var hasCycle = false
+            while let parent = parentThreadIDsByChildThreadID[current], !parent.isEmpty {
+                guard visited.insert(parent).inserted else {
+                    hasCycle = true
+                    break
+                }
+                current = parent
+            }
+            if !hasCycle { rootThreads[child] = current }
+        }
+        rootThreadIDsByChildThreadID = rootThreads
+
+        var rootReplies: [String: ThreadTurnKey] = [:]
+        for child in replies.keys {
+            var currentThread = child
+            var lastReply: ThreadTurnKey?
+            var visited: Set<String> = [child]
+            var hasCycle = false
+            while let parentReply = replies[currentThread] {
+                guard visited.insert(parentReply.threadID).inserted else {
+                    hasCycle = true
+                    break
+                }
+                lastReply = parentReply
+                currentThread = parentReply.threadID
+            }
+            if !hasCycle { rootReplies[child] = lastReply }
+        }
+        rootReplyByChildThreadID = rootReplies
     }
 
     func rootThreadID(for threadID: String) -> String {
-        var current = threadID
-        var visited: Set<String> = [threadID]
-        while let parentThreadID = parentThreadIDsByChildThreadID[current],
-              !parentThreadID.isEmpty {
-            guard visited.insert(parentThreadID).inserted else { return threadID }
-            current = parentThreadID
-        }
-        return current
+        rootThreadIDsByChildThreadID[threadID] ?? threadID
     }
 
     func rootReplyKey(for key: ThreadTurnKey) -> ThreadTurnKey {
-        var current = key
-        var visited: Set<String> = [key.threadID]
-        while let parentReply = parentReplyByChildThreadID[current.threadID] {
-            guard visited.insert(parentReply.threadID).inserted else { return key }
-            current = parentReply
-        }
-        return current
+        rootReplyByChildThreadID[key.threadID] ?? key
     }
 
     private static func distance(between left: Int64, and right: Int64) -> Int64 {
@@ -1835,6 +2013,19 @@ private struct TurnLifecycleInterval {
 private struct TurnActivityFact {
     let skills: [ProjectReplyActivityCall]
     let tools: [ProjectReplyActivityCall]
+}
+
+private enum DashboardActivityWindow {
+    case today, sevenDays, thirtyDays, allTime
+
+    func count(for row: StoredDashboardActivityCount) -> Int {
+        switch self {
+        case .today: row.today
+        case .sevenDays: row.sevenDays
+        case .thirtyDays: row.thirtyDays
+        case .allTime: row.allTime
+        }
+    }
 }
 
 private struct TurnActivityCounts {

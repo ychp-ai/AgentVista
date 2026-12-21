@@ -11,6 +11,11 @@ enum AppPreferenceKeys {
     static let remindsAtTenPercent = "usageReminders.thresholds.ten"
     static let remindsAtFivePercent = "usageReminders.thresholds.five"
     static let usageReminderCheckpoint = "usageReminders.checkpoint.v1"
+    static let antigravityCollectionEnabled = "antigravity.collectionEnabled"
+    static let antigravityPlan = "antigravity.manualPlan"
+    static let weeklyReminderEnabled = "usageReminders.codexWeekly"
+    static let showsFiveHourQuota = "menuBar.showsFiveHourQuota"
+    static let showsWeeklyQuota = "menuBar.showsWeeklyQuota"
     static let showsLivePreview = "menuBar.showsLivePreview"
     static let summaryPlacement = "menuBar.summaryPlacement"
     static let showsResetCountdown = "menuBar.showsResetCountdown"
@@ -18,6 +23,146 @@ enum AppPreferenceKeys {
     static let firstSubscriptionDate = "subscription.firstSubscribedAt"
     static let automaticallyChecksForUpdates = "updates.automaticallyChecks"
     static let automaticallyDownloadsUpdates = "updates.automaticallyDownloads"
+}
+
+struct AntigravityPreferences: Equatable, Sendable {
+    let isCollectionEnabled: Bool
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        return Self(
+            isCollectionEnabled: defaults.object(forKey: AppPreferenceKeys.antigravityCollectionEnabled) as? Bool ?? true
+        )
+    }
+}
+
+/// A short-lived hint based on CLI quota windows, not an account subscription record.
+struct AntigravityPlanInference: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case fiveHour
+        case advancedModel
+        case weeklyOnly
+    }
+
+    let kind: Kind
+    let observedAt: Date
+    let expiresAt: Date
+
+    func isCurrent(at date: Date) -> Bool {
+        date >= observedAt && date < expiresAt
+    }
+
+    var title: String {
+        switch kind {
+        case .fiveHour, .advancedModel: "可能为 Pro / Ultra"
+        case .weeklyOnly: "周额度套餐"
+        }
+    }
+
+    var detail: String {
+        switch kind {
+        case .fiveHour:
+            "AGY CLI 检测到 Gemini 5H 窗口，可能为 Pro / Ultra；具体套餐与价格以账户为准。"
+        case .advancedModel:
+            "AGY CLI 模型列表包含 Neon / Carbon，可能为 Pro / Ultra 或企业套餐；具体套餐与价格以账户为准。"
+        case .weeklyOnly:
+            "AGY CLI 检测到 Gemini 7d 窗口且无 5H，可能为 Free、Plus 或试用等；具体套餐以账户为准。"
+        }
+    }
+
+    var sourceLabel: String {
+        kind == .advancedModel ? "AGY CLI 模型推测" : "AGY CLI 额度推测"
+    }
+}
+
+enum AntigravityPlanPreference: String, CaseIterable, Identifiable, Sendable {
+    case unspecified
+    case free
+    case plus
+    case proTrial
+    case pro
+    case ultra5x
+    case ultra20x
+    case teamStandard
+    case teamPremium
+    case enterprise
+    case other
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .unspecified: "自动推测"
+        case .free: "Free"
+        case .plus: "Google AI Plus"
+        case .proTrial: "Google AI Pro（普通试用）"
+        case .pro: "Google AI Pro"
+        case .ultra5x: "Google AI Ultra 5x"
+        case .ultra20x: "Google AI Ultra 20x"
+        case .teamStandard: "Gemini Team Standard"
+        case .teamPremium: "Gemini Team Premium"
+        case .enterprise: "Gemini Enterprise"
+        case .other: "其他"
+        }
+    }
+
+    var priceSummary: String {
+        switch self {
+        case .unspecified: "未设置"
+        case .free: "$0/月"
+        case .plus: "$4.99/月"
+        case .proTrial: "试用价因活动而异"
+        case .pro: "$19.99/月"
+        case .ultra5x: "$99.99/月"
+        case .ultra20x: "$199.99/月"
+        case .teamStandard: "年付 $20/席/月起"
+        case .teamPremium: "年付 $100/席/月起"
+        case .enterprise: "年付 $30/席/月起"
+        case .other: "价格因方案而异"
+        }
+    }
+
+    var pickerTitle: String {
+        guard self != .unspecified else { return title }
+        return "\(title) · \(priceSummary)"
+    }
+
+    var detail: String {
+        switch self {
+        case .unspecified: "等待 AGY CLI 有效额度窗口，也可手动选择套餐"
+        case .free: "美国参考价 \(priceSummary) · 基础额度通常按周刷新"
+        case .plus: "美国参考价 \(priceSummary) · 额度通常按周刷新"
+        case .proTrial: "试用价因活动而异 · 权益可能低于付费 Pro"
+        case .pro, .ultra5x, .ultra20x:
+            "美国参考价 \(priceSummary) · 通常每 5 小时刷新并受周额度限制"
+        case .teamStandard: "美国参考价 \(priceSummary) · 月付 $25/席/月"
+        case .teamPremium: "美国参考价 \(priceSummary) · 月付 $125/席/月"
+        case .enterprise: "美国参考价 \(priceSummary) · 月付 $35/席/月起 · 也可按量计费"
+        case .other: "价格因方案而异 · 额度和权益以账户及官方说明为准"
+        }
+    }
+
+    func detail(inference: AntigravityPlanInference?, at date: Date = Date()) -> String {
+        guard self == .unspecified, let inference, inference.isCurrent(at: date) else { return detail }
+        return inference.detail
+    }
+
+    func providerLabel(
+        _ provider: String,
+        inference: AntigravityPlanInference? = nil,
+        at date: Date = Date()
+    ) -> String {
+        guard self == .unspecified else { return "\(provider) · \(title)（手动）" }
+        guard let inference, inference.isCurrent(at: date) else { return provider }
+        return "\(provider) · \(inference.title)（\(inference.sourceLabel)）"
+    }
+
+    static func resolved(from rawValue: String) -> Self {
+        Self(rawValue: rawValue) ?? .unspecified
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        resolved(from: defaults.string(forKey: AppPreferenceKeys.antigravityPlan) ?? "")
+    }
 }
 
 enum AppTooltipConfiguration {
@@ -240,8 +385,20 @@ struct MenuBarLabelConfiguration: Equatable, Sendable {
     static let standard = MenuBarLabelConfiguration(
         showsLivePreview: true,
         quotaDisplay: .remaining,
-        showsFiveHour: false,
+        showsFiveHour: true,
         showsWeekly: true,
         showsResetCountdown: true
     )
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        Self(
+            showsLivePreview: defaults.object(forKey: AppPreferenceKeys.showsLivePreview) as? Bool ?? true,
+            quotaDisplay: QuotaDisplayPreference(
+                rawValue: defaults.string(forKey: AppPreferenceKeys.quotaDisplay) ?? ""
+            ) ?? .remaining,
+            showsFiveHour: defaults.object(forKey: AppPreferenceKeys.showsFiveHourQuota) as? Bool ?? true,
+            showsWeekly: defaults.object(forKey: AppPreferenceKeys.showsWeeklyQuota) as? Bool ?? true,
+            showsResetCountdown: defaults.object(forKey: AppPreferenceKeys.showsResetCountdown) as? Bool ?? true
+        )
+    }
 }

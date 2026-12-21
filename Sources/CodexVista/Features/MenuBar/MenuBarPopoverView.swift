@@ -25,7 +25,7 @@ enum MenuBarUpdateText {
         case .loaded(let snapshot, let summary):
             snapshotText(snapshot, summary: summary, calendar: calendar)
         case .empty:
-            "未检测到 Codex 数据"
+            "未检测到本地数据"
         case .stale(let snapshot, let summary, _):
             "部分数据待更新 · \(snapshotText(snapshot, summary: summary, calendar: calendar))"
         case .failed(let message), .unsupported(let message):
@@ -59,7 +59,8 @@ enum MenuBarQuotaResetText {
 enum MenuBarQuotaTimingText {
     static func text(for quota: QuotaSnapshot, now: Date = Date()) -> String {
         let resetText = MenuBarQuotaResetText.text(for: quota, now: now)
-        guard let observationText = quota.observationDescription(now: now) else {
+        guard let observationText = quota.observationSource == nil
+            ? quota.observationDescription(now: now) : quota.sourceObservationDescription(now: now) else {
             return resetText
         }
         return "\(resetText) · \(observationText)"
@@ -88,15 +89,15 @@ struct MenuBarUnavailableContent: Equatable {
         switch state {
         case .loading:
             MenuBarUnavailableContent(
-                title: "正在载入 Codex 数据",
+                title: "正在载入本地数据",
                 description: "CodexVista 正在读取本地统计。",
                 systemImage: "chart.bar.doc.horizontal",
                 showsRefresh: false
             )
         case .empty:
             MenuBarUnavailableContent(
-                title: "未检测到 Codex 数据",
-                description: "使用 Codex 后重新刷新即可查看 Token 用量。",
+                title: "未检测到本地数据",
+                description: "使用 Codex 或 Antigravity 后重新刷新即可查看 Token 用量。",
                 systemImage: "tray",
                 showsRefresh: true
             )
@@ -129,26 +130,97 @@ enum MenuBarSummaryLayout: Equatable {
     }
 }
 
+struct MenuBarQuotaGroup: Identifiable {
+    let provider: UsageProvider
+    let quotas: [QuotaSnapshot]
+
+    var id: String { provider.rawValue }
+
+    static func groups(channel: UsageChannel, quotas: [QuotaSnapshot]) -> [MenuBarQuotaGroup] {
+        [UsageProvider.codex, .antigravity]
+            .filter { channel.includes($0) }
+            .map { provider in
+                MenuBarQuotaGroup(provider: provider, quotas: quotas.filter { $0.provider == provider })
+            }
+    }
+}
+
+private struct MenuBarContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+struct MenuBarAdaptiveScrollView<Content: View>: View {
+    let screenHeight: CGFloat
+    private let content: Content
+    private let onHeightChange: () -> Void
+    @State private var contentHeight: CGFloat = 0
+
+    init(screenHeight: CGFloat, onHeightChange: @escaping () -> Void = {}, @ViewBuilder content: () -> Content) {
+        self.screenHeight = screenHeight
+        self.onHeightChange = onHeightChange
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            content.background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: MenuBarContentHeightKey.self, value: geometry.size.height)
+                }
+            }
+        }
+        .scrollIndicators(.automatic)
+        .frame(height: min(contentHeight > 0 ? contentHeight : 270, max(160, screenHeight - 180)))
+        .onPreferenceChange(MenuBarContentHeightKey.self) { height in
+            guard abs(contentHeight - height) > 0.5 else { return }
+            contentHeight = height
+            onHeightChange()
+        }
+    }
+}
+
 struct MenuBarPopoverView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AppPreferenceKeys.showsFiveHourQuota) private var showsFiveHourQuota = true
+    @AppStorage(AppPreferenceKeys.showsWeeklyQuota) private var showsWeeklyQuota = true
+    @AppStorage(AppPreferenceKeys.antigravityPlan) private var antigravityPlanRaw = AntigravityPlanPreference.unspecified.rawValue
 
     let store: DashboardStore
     let updateService: AppUpdateService
     private let onOpenDashboard: (() -> Void)?
     private let onOpenSettings: (() -> Void)?
+    private let onContentHeightChange: () -> Void
+    private let screenHeight: CGFloat
     @State private var showsDetails = false
     @State private var quotaRange: MenuBarQuotaRange = .today
+
+    private var visibleQuotas: [QuotaSnapshot] {
+        store.snapshot?.visibleQuotas(showsFiveHour: showsFiveHourQuota, showsWeekly: showsWeeklyQuota) ?? []
+    }
+
+    private func missingAntigravityWeeklyText(in quotas: [QuotaSnapshot]) -> String? {
+        guard showsWeeklyQuota, !quotas.contains(where: { $0.window == .weekly }) else { return nil }
+        return "7d 暂无额度数据"
+    }
 
     init(
         store: DashboardStore,
         updateService: AppUpdateService,
+        screenHeight: CGFloat = NSScreen.main?.visibleFrame.height ?? 800,
+        onContentHeightChange: @escaping () -> Void = {},
         onOpenDashboard: (() -> Void)? = nil,
         onOpenSettings: (() -> Void)? = nil
     ) {
         self.store = store
         self.updateService = updateService
+        self.screenHeight = screenHeight
+        self.onContentHeightChange = onContentHeightChange
         self.onOpenDashboard = onOpenDashboard
         self.onOpenSettings = onOpenSettings
     }
@@ -157,7 +229,7 @@ struct MenuBarPopoverView: View {
         CodexVistaGlassGroup(spacing: 10) {
             VStack(spacing: 10) {
                 header
-                ScrollView {
+                MenuBarAdaptiveScrollView(screenHeight: screenHeight, onHeightChange: onContentHeightChange) {
                     VStack(spacing: 10) {
                         popoverContent
                         if store.snapshot != nil {
@@ -173,8 +245,6 @@ struct MenuBarPopoverView: View {
                         }
                     }
                 }
-                .scrollIndicators(.automatic)
-                .frame(height: min(showsDetails ? 560 : 270, max(160, (NSScreen.main?.visibleFrame.height ?? 800) - 180)))
                 if showsUpdateStatus { updateStatus }
                 footerActions
             }
@@ -183,6 +253,7 @@ struct MenuBarPopoverView: View {
         .frame(width: 390)
         .background { CodexVistaBackdrop() }
         .foregroundStyle(CodexVistaTheme.dashboardPrimaryText)
+        .onChange(of: showsUpdateStatus) { _, _ in onContentHeightChange() }
         .task { await store.start() }
         .task(id: store.isAutomaticRefreshEnabled) {
             await store.refreshWhileMenuBarIsPresented()
@@ -287,10 +358,17 @@ struct MenuBarPopoverView: View {
 
     @ViewBuilder
     private var popoverContent: some View {
-        if let content = MenuBarUnavailableContent.content(for: store.state) {
+        if store.selectedChannel == .noneSelected {
+            unavailableCard(MenuBarUnavailableContent(
+                title: "未选择渠道", description: "选择 Codex 或 Antigravity 查看用量。",
+                systemImage: "line.3.horizontal.decrease.circle", showsRefresh: false
+            ))
+        } else if let content = MenuBarUnavailableContent.content(for: store.state) {
             unavailableCard(content)
-        } else {
-            usageCard
+        } else if let snapshot = store.snapshot {
+            ForEach(MenuBarQuotaGroup.groups(channel: snapshot.channel, quotas: visibleQuotas)) { group in
+                usageCard(group)
+            }
             todayCard
         }
     }
@@ -315,7 +393,7 @@ struct MenuBarPopoverView: View {
                     Task { await store.refresh() }
                 }
                 .buttonStyle(.bordered)
-                .disabled(store.isRefreshing)
+                .disabled(store.isRefreshing || store.isChannelLoading)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 136)
@@ -323,7 +401,7 @@ struct MenuBarPopoverView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 13) {
+        HStack(spacing: 8) {
             Image("MenuBarIcon")
                 .renderingMode(.template)
                 .resizable()
@@ -336,13 +414,16 @@ struct MenuBarPopoverView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("CodexVista")
                     .font(CodexVistaTheme.headingFont(size: 14.5))
-                Text(MenuBarUpdateText.text(for: store.state))
+                Text(store.selectedChannel == .noneSelected ? "请选择渠道"
+                    : store.isChannelLoading ? "正在更新渠道数据" : MenuBarUpdateText.text(for: store.state))
                     .font(.system(size: 10.5))
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                     .lineLimit(1)
             }
 
             Spacer()
+
+            UsageChannelPicker(store: store, compact: true)
 
             Button {
                 Task { await store.refresh() }
@@ -351,7 +432,7 @@ struct MenuBarPopoverView: View {
                     RoundedRectangle(cornerRadius: CodexVistaTheme.cornerRadius(8))
                         .fill(CodexVistaTheme.dashboardControlBackground)
 
-                    if store.isRefreshing {
+                    if store.isRefreshing || store.isChannelLoading {
                         ProgressView()
                             .controlSize(.small)
                             .tint(CodexVistaTheme.accent)
@@ -363,37 +444,47 @@ struct MenuBarPopoverView: View {
                 .frame(width: 30, height: 30)
             }
             .buttonStyle(.plain)
-            .disabled(store.isRefreshing)
-            .accessibilityLabel(store.isRefreshing ? "正在刷新" : "刷新")
-            .help(store.isRefreshing ? "正在刷新" : "刷新")
+            .disabled(store.isRefreshing || store.isChannelLoading)
+            .accessibilityLabel(store.isRefreshing ? "正在刷新" : store.isChannelLoading ? "正在更新渠道数据" : "刷新")
+            .help(store.isRefreshing ? "正在刷新" : store.isChannelLoading ? "正在更新渠道数据" : "刷新")
         }
     }
 
-    private var usageCard: some View {
+    private func usageCard(_ group: MenuBarQuotaGroup) -> some View {
         VStack(spacing: 12) {
             HStack {
                 HStack(spacing: 6) {
-                    Image("CodexIcon")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 18, height: 18)
-                    Text("Codex · \(store.snapshot?.planName ?? "未检测到")")
+                    if group.provider == .codex {
+                        Image("CodexIcon")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 18, height: 18)
+                    } else {
+                        Image(systemName: "sparkles")
+                    }
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        let title = group.provider == .codex
+                            ? "Codex · \(store.snapshot?.planName ?? "未检测到")"
+                            : AntigravityPlanPreference.resolved(from: antigravityPlanRaw).providerLabel(
+                                "Antigravity", inference: store.snapshot?.antigravityPlanInference, at: context.date
+                            )
+                        Text(title)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .help(title)
+                    }
                 }
                 .font(CodexVistaTheme.headingFont(size: 13))
                 Spacer()
-                Label(availabilityText, systemImage: availabilitySymbol)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(availabilityColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(availabilityColor.opacity(0.12), in: Capsule())
             }
 
-            quotaSection
+            quotaSection(group)
 
-            if let snapshot = store.snapshot {
+            if let snapshot = store.snapshot,
+               group.provider == .codex,
+               group.quotas.contains(where: { $0.window == .weekly }) {
                 HStack {
-                    LabeledContent(quotaRange == .today ? "今日额度消耗" : "近 7 日额度消耗") {
+                    LabeledContent(quotaRange == .today ? "Codex 今日额度消耗" : "Codex 近 7 日额度消耗") {
                         Text(quotaRange.consumption(in: snapshot).formatted)
                             .font(CodexVistaTheme.metricFont(size: 16))
                             .foregroundStyle(CodexVistaTheme.dashboardAccent)
@@ -519,8 +610,9 @@ struct MenuBarPopoverView: View {
     }
 
     @ViewBuilder
-    private var quotaSection: some View {
-        let quotas = store.snapshot?.visibleQuotas ?? []
+    private func quotaSection(_ group: MenuBarQuotaGroup) -> some View {
+        let quotas = group.quotas
+        let missingWeeklyText = group.provider == .antigravity ? missingAntigravityWeeklyText(in: quotas) : nil
 
         if quotas.isEmpty {
             HStack(spacing: 8) {
@@ -529,28 +621,35 @@ struct MenuBarPopoverView: View {
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("暂无可用额度数据")
+                    Text(!showsFiveHourQuota && !showsWeeklyQuota ? "额度显示已关闭" : "暂无可用额度数据")
                         .font(.subheadline.weight(.semibold))
-                    Text("等待 Codex 返回额度信息")
+                    Text(!showsFiveHourQuota && !showsWeeklyQuota
+                         ? "在设置中启用额度显示" : missingWeeklyText ?? "等待官方额度数据")
                         .font(.caption)
                         .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
         } else {
-            HStack(spacing: 12) {
+            VStack(spacing: 10) {
                 ForEach(quotas) { quota in
                     quotaColumn(quota, color: quotaColor(for: quota))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if let missingWeeklyText {
+                Text(missingWeeklyText)
+                    .font(.caption2)
+                    .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
     private func quotaColumn(_ quota: QuotaSnapshot, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                Text("\(quota.title)剩余")
+                Text("\([quota.group, quota.title].compactMap { $0 }.joined(separator: " "))剩余")
                     .font(.caption)
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                 Spacer(minLength: 6)
@@ -572,34 +671,11 @@ struct MenuBarPopoverView: View {
                 .allowsTightening(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .help("额度信息来自最近一次 Codex 本地观测")
+        .help(quota.sourceObservationDescription() ?? "额度信息来自最近一次本地观测")
     }
 
     private func quotaColor(for quota: QuotaSnapshot) -> Color {
-        quota.id == "7d" ? CodexVistaTheme.accent : CodexVistaTheme.accentBlue
-    }
-
-    private var availabilityText: String {
-        MenuBarAvailabilityText.text(for: store.state)
-    }
-
-    private var availabilityColor: Color {
-        switch store.state {
-        case .loaded: .green
-        case .stale: .orange
-        case .loading, .empty: CodexVistaTheme.dashboardMutedText
-        case .failed, .unsupported: .red
-        }
-    }
-
-    private var availabilitySymbol: String {
-        switch store.state {
-        case .loaded: "checkmark.circle.fill"
-        case .stale: "clock.badge.exclamationmark"
-        case .loading: "arrow.triangle.2.circlepath"
-        case .empty: "minus.circle"
-        case .failed, .unsupported: "exclamationmark.triangle.fill"
-        }
+        quota.provider == .codex ? CodexVistaTheme.accent : CodexVistaTheme.accentBlue
     }
 
     private var unavailableIconColor: Color {

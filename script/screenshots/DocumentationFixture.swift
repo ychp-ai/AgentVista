@@ -225,7 +225,9 @@ struct DocumentationDataClient: DashboardDataClient {
     func rebuildFromLocalData(progress: @escaping CodexImportProgressHandler) async throws -> DashboardDataResult { result }
     var result: DashboardDataResult { .loaded(DocumentationFixture.snapshot, Self.summary) }
     static let summary = SourceSummary(cli: .connected, desktop: .connected, index: .connected,
-                                       lastSuccessfulRefresh: DocumentationFixture.now)
+                                       lastSuccessfulRefresh: DocumentationFixture.now,
+                                       antigravity: .connected, antigravityIDE: .connected,
+                                       antigravityOrca: .connected, antigravityEnabled: true)
 }
 
 @MainActor

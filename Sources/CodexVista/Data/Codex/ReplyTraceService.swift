@@ -6,7 +6,7 @@ enum ReplyTraceError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingSource: "找不到这次回复的本地记录。记录可能已移动或删除。"
-        case .unreadableSource: "无法读取本地调用记录，请检查 Codex 数据目录后重试。"
+        case .unreadableSource: "无法读取本地调用记录，请检查数据目录后重试。"
         }
     }
 }
@@ -14,13 +14,19 @@ enum ReplyTraceError: Error, LocalizedError {
 actor ReplyTraceService {
     static let shared = ReplyTraceService()
     private let rootURL: URL
+    private let antigravityRoots: AntigravitySourceRoots
 
-    init(rootURL: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".codex")) {
+    init(rootURL: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".codex"),
+         antigravityRoots: AntigravitySourceRoots = AntigravitySourceRoots()) {
         self.rootURL = rootURL
+        self.antigravityRoots = antigravityRoots
     }
 
     func load(reply: ProjectReplyUsage) throws -> ReplyTrace {
         guard let threadID = reply.traceThreadID else { throw ReplyTraceError.missingSource }
+        if threadID.hasPrefix("agy:") {
+            return try AntigravityReplyTraceReader(roots: antigravityRoots).load(reply: reply, threadID: threadID)
+        }
         let inventory: CodexSourceInventory
         do { inventory = try CodexSourceDiscovery().discover(rootURL: rootURL) }
         catch { throw ReplyTraceError.unreadableSource }
@@ -29,6 +35,9 @@ actor ReplyTraceService {
 
     func loadContent(node: ReplyTraceNode) throws -> ReplyTraceNodeContent {
         try Task.checkCancellation()
+        if node.threadID.hasPrefix("agy:") {
+            return try AntigravityReplyTraceReader(roots: antigravityRoots).loadContent(node: node)
+        }
         let inventory: CodexSourceInventory
         do { inventory = try CodexSourceDiscovery().discover(rootURL: rootURL) }
         catch { throw ReplyTraceError.unreadableSource }

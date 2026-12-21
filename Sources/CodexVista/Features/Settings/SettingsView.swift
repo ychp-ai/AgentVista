@@ -95,6 +95,11 @@ struct SettingsView: View {
     @AppStorage(AppPreferenceKeys.remindsAtTenPercent) private var remindsAtTenPercent = true
     @AppStorage(AppPreferenceKeys.remindsAtFivePercent) private var remindsAtFivePercent = true
     @AppStorage(AppPreferenceKeys.showsLivePreview) private var showsLivePreview = true
+    @AppStorage(AppPreferenceKeys.showsFiveHourQuota) private var showsFiveHourQuota = true
+    @AppStorage(AppPreferenceKeys.showsWeeklyQuota) private var showsWeeklyQuota = true
+    @AppStorage(AppPreferenceKeys.antigravityCollectionEnabled) private var antigravityCollectionEnabled = true
+    @AppStorage(AppPreferenceKeys.antigravityPlan) private var antigravityPlanRaw = AntigravityPlanPreference.unspecified.rawValue
+    @AppStorage(AppPreferenceKeys.weeklyReminderEnabled) private var weeklyReminderEnabled = true
     @AppStorage(AppPreferenceKeys.summaryPlacement) private var summaryPlacementRaw = SummaryPlacementPreference.menuBar.rawValue
     @AppStorage(AppPreferenceKeys.showsResetCountdown) private var showsResetCountdown = true
     @AppStorage(AppPreferenceKeys.quotaDisplay) private var quotaDisplayRaw = QuotaDisplayPreference.remaining.rawValue
@@ -138,13 +143,17 @@ struct SettingsView: View {
         .onDisappear {
             finishEditingSubscriptionDate()
         }
+        .onChange(of: antigravityCollectionEnabled) { _, enabled in
+            Task { await store.antigravityCollectionPreferenceDidChange(isEnabled: enabled) }
+        }
+        .onChange(of: weeklyReminderEnabled) { _, _ in reminderController.configurationDidChange() }
         .alert("清空并重新抓取所有数据？", isPresented: $showsRebuildConfirmation) {
             Button("取消", role: .cancel) {}
             Button("清空并重新抓取", role: .destructive) {
                 Task { await store.rebuildFromLocalData() }
             }
         } message: {
-            Text("这会清空 CodexVista 已抓取的用量、额度、会话和 Skills / Tools 统计，然后从本机 Codex 数据全量重新抓取。不会删除 Codex 原始数据。")
+            Text("这会清空 CodexVista 已抓取的用量、额度、会话和 Skills / Tools 统计，然后从已启用的本机数据源重新抓取。不会删除原始记录。")
         }
     }
 
@@ -327,6 +336,15 @@ struct SettingsView: View {
                         .toggleStyle(.switch)
                 }
 
+                settingsDivider
+                preferenceRow("显示的额度", detail: "控制所有额度页面的时间窗口") {
+                    HStack(spacing: 12) {
+                        Toggle("5H", isOn: $showsFiveHourQuota)
+                        Toggle("7d", isOn: $showsWeeklyQuota)
+                    }
+                    .toggleStyle(.checkbox)
+                }
+
                 VStack(spacing: 0) {
                     settingsDivider
                     preferenceRow("预览效果", detail: "与所选位置使用同一绘制样式") {
@@ -402,8 +420,15 @@ struct SettingsView: View {
                         }
                     }
                     settingsDivider
+                    preferenceRow("提醒来源", detail: "基于本地观测的官方额度") {
+                        HStack(spacing: 12) {
+                            Toggle("Codex 7d", isOn: $weeklyReminderEnabled)
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                    settingsDivider
                     preferenceRow("提醒规则", detail: "避免同一额度周期重复打扰") {
-                        Text("每档每周期一次")
+                        Text("Codex 每周期一次；AGY 按阈值冷却")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -475,6 +500,20 @@ struct SettingsView: View {
                     health: store.sourceSummary?.index
                 )
                 settingsDivider
+                preferenceRow("Antigravity 采集", detail: "读取本机会话并通过 agy 请求官方额度；关闭后保留已采集统计") {
+                    Toggle("", isOn: $antigravityCollectionEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                settingsDivider
+                healthRow("Antigravity 总体", detail: antigravityCollectionEnabled ? "本地采集状态" : "采集已关闭", health: store.sourceSummary?.antigravity)
+                settingsDivider
+                healthRow("Antigravity IDE", detail: "桌面版本地会话", health: store.sourceSummary?.antigravityIDE)
+                settingsDivider
+                healthRow("Antigravity CLI", detail: "命令行本地会话", health: store.sourceSummary?.antigravityCLI)
+                settingsDivider
+                healthRow("Orca 托管会话", detail: "Orca 中的 Antigravity 会话", health: store.sourceSummary?.antigravityOrca)
+                settingsDivider
                 preferenceRow("最近成功刷新", detail: "最近一次成功读取本机数据的时间") {
                     Text(lastRefreshText)
                         .font(.callout)
@@ -484,7 +523,7 @@ struct SettingsView: View {
                 preferenceRow(
                     "自动刷新",
                     detail: automaticRefreshEnabled
-                        ? "每 60 秒读取本机 Codex 用量与额度"
+                        ? "每 60 秒读取已启用的本机数据源"
                         : "已关闭，仍可启动时读取或手动刷新"
                 ) {
                     HStack(spacing: 10) {
@@ -498,7 +537,7 @@ struct SettingsView: View {
                 }
                 settingsDivider
                 settingsRow {
-                    settingLabel("手动刷新", detail: "立即重新读取本机 Codex 数据")
+                    settingLabel("手动刷新", detail: "立即重新读取已启用的本机数据")
                 } control: {
                     Button {
                         Task { await store.refresh() }
@@ -670,6 +709,40 @@ struct SettingsView: View {
                 .padding(.horizontal, 4)
             }
 
+            settingsSection("Antigravity 套餐") {
+                VStack(spacing: 0) {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        preferenceRow(
+                            "当前套餐",
+                            detail: AntigravityPlanPreference.resolved(from: antigravityPlanRaw).detail(
+                                inference: antigravityCollectionEnabled ? store.aggregateSnapshot?.antigravityPlanInference : nil,
+                                at: context.date
+                            )
+                        ) {
+                            Picker("Antigravity 当前套餐", selection: $antigravityPlanRaw) {
+                                ForEach(AntigravityPlanPreference.allCases) { plan in
+                                    Text(plan.pickerTitle).tag(plan.rawValue)
+                                }
+                            }
+                            .labelsHidden()
+                        }
+                        .padding(.horizontal, Layout.cardHorizontalPadding)
+                    }
+                }
+                .settingsCard()
+                HStack {
+                    Text("手动选择优先；推测仅供参考，价格为美国参考价。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Link("Google AI 价格", destination: URL(string: "https://gemini.google/us/subscriptions/")!)
+                        .foregroundStyle(CodexVistaTheme.dashboardAccent)
+                    Link("AGY 价格", destination: URL(string: "https://antigravity.google/pricing/")!)
+                        .foregroundStyle(CodexVistaTheme.dashboardAccent)
+                }
+                .padding(.horizontal, 4)
+            }
+
             settingsSection("其他计费方式") {
                 VStack(spacing: 0) {
                     settingsRow {
@@ -687,7 +760,7 @@ struct SettingsView: View {
                     settingsRow {
                         settingLabel(
                             "模型费用说明",
-                            detail: "已收录模型按公开价，其他模型按 GPT-5.5 参考价"
+                            detail: "已收录模型按公开价，其他模型按对应参考价"
                         )
                     } control: {
                         Button("查看说明") {
@@ -1060,15 +1133,15 @@ struct SettingsView: View {
     }
 
     private func isCurrent(_ plan: CodexPlan) -> Bool {
-        CodexPlanCatalog.isCurrent(plan, currentPlanName: store.snapshot?.planName)
+        CodexPlanCatalog.isCurrent(plan, currentPlanName: store.aggregateSnapshot?.planName)
     }
 
     private var menuBarConfiguration: MenuBarLabelConfiguration {
         MenuBarLabelConfiguration(
             showsLivePreview: showsLivePreview,
             quotaDisplay: QuotaDisplayPreference(rawValue: quotaDisplayRaw) ?? .remaining,
-            showsFiveHour: false,
-            showsWeekly: true,
+            showsFiveHour: showsFiveHourQuota,
+            showsWeekly: showsWeeklyQuota,
             showsResetCountdown: showsResetCountdown
         )
     }
@@ -1176,6 +1249,7 @@ struct SettingsView: View {
         case "软件更新": "arrow.triangle.2.circlepath"
         case "订阅周期": "calendar.badge.clock"
         case "Codex 套餐": "creditcard"
+        case "Antigravity 套餐": "sparkles"
         case "其他计费方式": "dollarsign.circle"
         default: "gearshape"
         }
@@ -1314,11 +1388,19 @@ private struct ModelPricingExplanationView: View {
                 Divider()
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(ModelPricingCatalog.listedModelIDs, id: \.self) { modelID in
-                            if let rule = ModelPricingCatalog.rule(for: modelID) {
-                                pricingRow(modelID, rule: rule)
-                            }
-                            if modelID != ModelPricingCatalog.listedModelIDs.last {
+                        ForEach(["OpenAI", "Gemini"], id: \.self) { provider in
+                            Text(provider)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                            ForEach(ModelPricingCatalog.listedModelIDs.filter {
+                                $0.hasPrefix("gemini-") == (provider == "Gemini")
+                            }, id: \.self) { modelID in
+                                if let rule = ModelPricingCatalog.rule(for: modelID) {
+                                    pricingRow(modelID, rule: rule)
+                                }
                                 Divider()
                             }
                         }
@@ -1331,10 +1413,11 @@ private struct ModelPricingExplanationView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("费用按未缓存输入、缓存输入、可见输出和推理输出分别估算，推理 Token 按输出价格计算。")
                 Text("已收录模型按当前公开单价估算，包含历史用量。")
-                Text("Spark 暂无公开 API 定价，表中 ≈ 为 GPT-5.5 参考价；codex-auto-review 等未收录独立价格的模型也按此估算。")
+                Text("未收录独立价格的 Gemini 模型按 Gemini 4 Hydrogen 参考价估算，其他模型按 GPT-5.5 参考价估算，并标记 ≈。")
+                Text("Gemini 2.5 按 Vertex AI 价格参考；Gemini 3.8 Flash 于 2027 年 1 月 1 日 UTC 切换至公开标准价。")
                 Text("别名 gpt-5.6 使用 GPT-5.6 Sol 的标准价。")
                 Text("未计入长上下文、缓存写入、快速 / Ultrafast 模式和工具调用等无法从聚合数据可靠还原的附加费用。")
-                Text("该结果仅用于理解 API 等值规模，不代表 Codex 订阅的实际账单。")
+                Text("该结果仅用于理解 API 等值规模，不代表订阅实际账单或服务商额度。")
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -1348,6 +1431,11 @@ private struct ModelPricingExplanationView: View {
             Link(
                 "查看 GPT-6 官方模型价格",
                 destination: URL(string: "https://developers.openai.com/api/docs/models/compare")!
+            )
+            .font(.caption.weight(.medium))
+            Link(
+                "查看 Gemini 官方价格",
+                destination: URL(string: "https://ai.google.dev/gemini-api/docs/pricing")!
             )
             .font(.caption.weight(.medium))
         }

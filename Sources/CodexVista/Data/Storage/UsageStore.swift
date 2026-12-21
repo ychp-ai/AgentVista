@@ -85,6 +85,23 @@ struct StoredActivityCount: Equatable, Sendable {
     let count: Int64
 }
 
+struct StoredDashboardActivityCount: Sendable {
+    let threadID: String
+    let turnID: String?
+    let kind: ActivityKind
+    let name: String
+    let today: Int
+    let sevenDays: Int
+    let thirtyDays: Int
+    let allTime: Int
+}
+
+struct StoredSpawnActivity: Sendable {
+    let threadID: String
+    let turnID: String
+    let observedAtMilliseconds: Int64
+}
+
 struct StoredSession: Sendable {
     let threadID: String
     let sourceKind: CodexSourceKind
@@ -124,6 +141,9 @@ struct FileCheckpoint: Sendable {
     let activityCommittedOffset: Int64
     let project: ProjectIdentity?
     let workspace: WorkspaceIdentity?
+    let sourceModifiedAtMilliseconds: Int64?
+    let validationLineOffset: Int64?
+    let validationFingerprint: String?
 
     init(
         fileID: String,
@@ -146,7 +166,10 @@ struct FileCheckpoint: Sendable {
         lastTokenAtMilliseconds: Int64? = nil,
         activityCommittedOffset: Int64 = 0,
         project: ProjectIdentity? = nil,
-        workspace: WorkspaceIdentity? = nil
+        workspace: WorkspaceIdentity? = nil,
+        sourceModifiedAtMilliseconds: Int64? = nil,
+        validationLineOffset: Int64? = nil,
+        validationFingerprint: String? = nil
     ) {
         self.fileID = fileID
         self.deviceID = deviceID
@@ -169,6 +192,9 @@ struct FileCheckpoint: Sendable {
         self.activityCommittedOffset = activityCommittedOffset
         self.project = project
         self.workspace = workspace
+        self.sourceModifiedAtMilliseconds = sourceModifiedAtMilliseconds
+        self.validationLineOffset = validationLineOffset
+        self.validationFingerprint = validationFingerprint
     }
 }
 
@@ -204,6 +230,7 @@ struct ThreadCheckpoint: Sendable {
 }
 
 struct ImportBatch: Sendable {
+    let provider: UsageProvider
     let file: FileCheckpoint
     let usageEvents: [StoredUsageEvent]
     let quotaEvents: [StoredQuotaEvent]
@@ -213,6 +240,7 @@ struct ImportBatch: Sendable {
     let threadCheckpoints: [ThreadCheckpoint]
 
     init(
+        provider: UsageProvider = .codex,
         file: FileCheckpoint,
         usageEvents: [StoredUsageEvent],
         quotaEvents: [StoredQuotaEvent],
@@ -221,6 +249,7 @@ struct ImportBatch: Sendable {
         sessions: [StoredSession],
         threadCheckpoints: [ThreadCheckpoint]
     ) {
+        self.provider = provider
         self.file = file
         self.usageEvents = usageEvents
         self.quotaEvents = quotaEvents
@@ -233,6 +262,7 @@ struct ImportBatch: Sendable {
 
 struct StoredHourlyUsage: Equatable, Sendable {
     let hourStartMilliseconds: Int64
+    let provider: UsageProvider
     let model: String
     let plan: PlanKind
     let uncachedInputTokens: Int64
@@ -244,6 +274,7 @@ struct StoredHourlyUsage: Equatable, Sendable {
 
 struct StoredUsageQueryRow: Sendable {
     let fingerprint: String
+    let provider: UsageProvider
     let observedAtMilliseconds: Int64
     let threadID: String
     let turnID: String?
@@ -256,6 +287,7 @@ struct StoredUsageQueryRow: Sendable {
     let totalTokens: Int64
     let project: ProjectIdentity
     let workspace: WorkspaceIdentity
+    var sourceKind: CodexSourceKind = .unknown
 }
 
 struct StoredTurnLifecycleQueryRow: Sendable {
@@ -263,6 +295,7 @@ struct StoredTurnLifecycleQueryRow: Sendable {
     let turnID: String
     let observedAtMilliseconds: Int64
     let kind: SessionLifecycleKind
+    let provider: UsageProvider
 }
 
 struct StoredSessionQueryRow: Sendable {
@@ -290,31 +323,87 @@ final class UsageStore: @unchecked Sendable {
 
     func commit(_ batch: ImportBatch) throws {
         try database.inTransaction {
-            for event in batch.usageEvents {
-                let total = try validatedTotal(for: event.usage)
-                let inserted = try insertUsageEvent(event, total: total)
-                if inserted == 1 {
-                    try addToHourlyUsage(event, total: total)
-                }
-            }
+            try commitInCurrentTransaction(batch)
+        }
+    }
 
-            for event in batch.quotaEvents {
-                try insertQuotaEvent(event)
-            }
-            for event in batch.stateEvents {
-                try insertSessionStateEvent(event)
-            }
-            for event in batch.activityEvents {
-                try insertActivityEvent(event)
-            }
-            for session in batch.sessions {
-                try upsertSession(session)
-            }
-            for checkpoint in batch.threadCheckpoints {
-                try upsertThreadCheckpoint(checkpoint)
-            }
+    /// Replacement, including invalidation and new checkpoints, is all-or-nothing.
+    func replaceSourceFile(with batch: ImportBatch) throws {
+        try database.inTransaction {
+            try invalidateSourceFileInCurrentTransaction(provider: batch.provider, fileID: batch.file.fileID)
+            try commitInCurrentTransaction(batch)
+        }
+    }
 
-            try upsertFileCheckpoint(batch.file)
+    private func commitInCurrentTransaction(_ batch: ImportBatch) throws {
+        try validateProviderOwnership(batch)
+        for event in batch.usageEvents {
+            let total = try validatedTotal(for: event.usage)
+            let inserted = try insertUsageEvent(event, provider: batch.provider, total: total)
+            if inserted == 1 {
+                try addToHourlyUsage(event, provider: batch.provider, total: total)
+            }
+        }
+
+        for event in batch.quotaEvents {
+            try insertQuotaEvent(event, provider: batch.provider, sourceFileID: batch.file.fileID)
+        }
+        for event in batch.stateEvents {
+            try insertSessionStateEvent(event, provider: batch.provider)
+        }
+        for event in batch.activityEvents {
+            try insertActivityEvent(event, provider: batch.provider)
+        }
+        for session in batch.sessions {
+            try upsertSession(session, provider: batch.provider)
+        }
+        for checkpoint in batch.threadCheckpoints {
+            try upsertThreadCheckpoint(checkpoint, provider: batch.provider)
+        }
+
+        try upsertFileCheckpoint(batch.file, provider: batch.provider)
+    }
+
+    private func validateProviderOwnership(_ batch: ImportBatch) throws {
+        let sourceKinds = batch.usageEvents.map(\.sourceKind) + batch.quotaEvents.map(\.sourceKind)
+            + batch.activityEvents.map(\.sourceKind) + batch.sessions.map(\.sourceKind)
+        guard sourceKinds.allSatisfy({ $0.provider == batch.provider }) else {
+            throw UsageStoreError.providerSourceMismatch
+        }
+        if batch.provider == .antigravity {
+            let fileID = batch.file.fileID
+            guard batch.usageEvents.allSatisfy({ $0.sourceFileID == fileID }),
+                  batch.stateEvents.allSatisfy({ $0.sourceFileID == fileID }),
+                  batch.activityEvents.allSatisfy({ $0.sourceFileID == fileID }),
+                  batch.sessions.allSatisfy({ $0.sourceFileID == fileID }) else {
+                throw UsageStoreError.inconsistentSourceFile
+            }
+        }
+        var threadIDs = batch.usageEvents.map(\.threadID) + batch.quotaEvents.map(\.threadID)
+        threadIDs += batch.stateEvents.map(\.threadID) + batch.activityEvents.map(\.threadID)
+        threadIDs += batch.sessions.map(\.threadID) + batch.threadCheckpoints.map(\.threadID)
+        if let threadID = batch.file.threadID { threadIDs.append(threadID) }
+        let checks: [(String, String, [String])] = [
+            ("source_files", "file_id", [batch.file.fileID]),
+            ("source_files", "thread_id", threadIDs),
+            ("sessions", "thread_id", threadIDs),
+            ("thread_checkpoints", "thread_id", threadIDs),
+            ("usage_events", "fingerprint", batch.usageEvents.map(\.fingerprint)),
+            ("quota_snapshots", "fingerprint", batch.quotaEvents.map(\.fingerprint)),
+            ("session_state_events", "fingerprint", batch.stateEvents.map(\.fingerprint)),
+            ("activity_events", "fingerprint", batch.activityEvents.map(\.fingerprint))
+        ]
+        for (table, column, identifiers) in checks {
+            let unique = Array(Set(identifiers))
+            for start in stride(from: 0, to: unique.count, by: 400) {
+                let chunk = Array(unique[start..<min(start + 400, unique.count)])
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                let rows = try database.query(
+                    sql: "SELECT 1 FROM \(table) WHERE provider <> ? AND \(column) IN (\(placeholders)) LIMIT 1",
+                    bindings: [.text(batch.provider.rawValue)] + chunk.map(SQLiteValue.text)
+                )
+                if !rows.isEmpty { throw UsageStoreError.providerIdentityCollision(table: table) }
+            }
         }
     }
 
@@ -343,22 +432,23 @@ final class UsageStore: @unchecked Sendable {
                 // The original must survive this reconciliation, including nested forks.
                 guard copies[original] == nil else { continue }
                 let rows = try database.query(sql: """
-                    SELECT 1 FROM usage_events WHERE fingerprint = ?
-                      AND EXISTS (SELECT 1 FROM usage_events WHERE fingerprint = ?)
+                    SELECT 1 FROM usage_events WHERE provider = 'codex' AND fingerprint = ?
+                      AND EXISTS (SELECT 1 FROM usage_events WHERE provider = 'codex' AND fingerprint = ?)
                     """, bindings: [.text(copy), .text(original)])
                 guard !rows.isEmpty else { continue }
-                try database.execute(sql: "DELETE FROM usage_events WHERE fingerprint = ?", bindings: [.text(copy)])
+                try database.execute(sql: "DELETE FROM usage_events WHERE provider = 'codex' AND fingerprint = ?", bindings: [.text(copy)])
                 removed = true
             }
             guard removed else { return }
-            try database.execute(sql: "DELETE FROM hourly_usage")
+            try database.execute(sql: "DELETE FROM hourly_usage WHERE provider = 'codex'")
             try database.execute(sql: """
-                INSERT INTO hourly_usage(hour_start_ms, model, plan, uncached_input_tokens,
+                INSERT INTO hourly_usage(hour_start_ms, provider, model, plan, uncached_input_tokens,
                     cached_input_tokens, visible_output_tokens, reasoning_tokens, total_tokens)
-                SELECT observed_at_ms - observed_at_ms % 3600000, model, plan,
+                SELECT observed_at_ms - observed_at_ms % 3600000, provider, model, plan,
                     SUM(uncached_input_tokens), SUM(cached_input_tokens), SUM(visible_output_tokens),
                     SUM(reasoning_tokens), SUM(total_tokens)
-                FROM usage_events GROUP BY observed_at_ms - observed_at_ms % 3600000, model, plan
+                FROM usage_events WHERE provider = 'codex'
+                GROUP BY observed_at_ms - observed_at_ms % 3600000, provider, model, plan
                 """)
         }
     }
@@ -421,7 +511,10 @@ final class UsageStore: @unchecked Sendable {
             lastTokenAtMilliseconds: try row.optionalInt64("last_token_at_ms"),
             activityCommittedOffset: try row.requiredInt64("activity_committed_offset"),
             project: try projectIdentity(from: row),
-            workspace: try workspaceIdentity(from: row)
+            workspace: try workspaceIdentity(from: row),
+            sourceModifiedAtMilliseconds: try row.optionalInt64("source_modified_at_ms"),
+            validationLineOffset: try row.optionalInt64("validation_line_offset"),
+            validationFingerprint: try row.optionalString("validation_fingerprint")
         )
     }
 
@@ -429,11 +522,13 @@ final class UsageStore: @unchecked Sendable {
         kind: ActivityKind,
         fromMilliseconds: Int64? = nil,
         toMilliseconds: Int64? = nil,
-        limit: Int? = 20
+        limit: Int? = 20,
+        channel: UsageChannel = .all
     ) throws -> [StoredActivityCount] {
         if let limit, limit <= 0 { return [] }
         var predicates = ["kind = ?"]
         var bindings: [SQLiteValue] = [.text(kind.rawValue)]
+        appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
         if let fromMilliseconds {
             predicates.append("observed_at_ms >= ?")
             bindings.append(.integer(fromMilliseconds))
@@ -469,51 +564,143 @@ final class UsageStore: @unchecked Sendable {
         }
     }
 
-    func activityEvents(
-        fromMilliseconds: Int64? = nil,
-        toMilliseconds: Int64? = nil
-    ) throws -> [StoredActivityEvent] {
-        var predicates: [String] = []
-        var bindings: [SQLiteValue] = []
-        if let fromMilliseconds {
-            predicates.append("observed_at_ms >= ?")
-            bindings.append(.integer(fromMilliseconds))
-        }
-        if let toMilliseconds {
-            predicates.append("observed_at_ms < ?")
-            bindings.append(.integer(toMilliseconds))
-        }
-        let whereClause = predicates.isEmpty
-            ? ""
-            : " WHERE \(predicates.joined(separator: " AND "))"
-        let rows = try database.query(
+    func dashboardActivityCounts(
+        todayStart: Int64,
+        sevenDayStart: Int64,
+        thirtyDayStart: Int64,
+        toMilliseconds: Int64,
+        channel: UsageChannel = .all
+    ) throws -> [StoredDashboardActivityCount] {
+        var predicates = ["observed_at_ms < ?"]
+        var bindings: [SQLiteValue] = [
+            .integer(todayStart), .integer(sevenDayStart), .integer(thirtyDayStart), .integer(toMilliseconds)
+        ]
+        appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
+        return try database.mapQuery(
             sql: """
-            SELECT fingerprint, observed_at_ms, thread_id, turn_id, kind, name,
-                   source_kind, source_file_id, source_offset
-            FROM activity_events\(whereClause)
-            ORDER BY observed_at_ms, fingerprint
+            SELECT thread_id, turn_id, kind, name, source_kind,
+                   SUM(CASE WHEN observed_at_ms >= ? THEN 1 ELSE 0 END) AS today_count,
+                   SUM(CASE WHEN observed_at_ms >= ? THEN 1 ELSE 0 END) AS seven_day_count,
+                   SUM(CASE WHEN observed_at_ms >= ? THEN 1 ELSE 0 END) AS thirty_day_count,
+                   COUNT(*) AS all_time_count
+            FROM activity_events
+            WHERE \(predicates.joined(separator: " AND "))
+            GROUP BY thread_id, turn_id, kind, name, source_kind
             """,
             bindings: bindings
-        )
-        return try rows.map { values in
+        ) { values in
             let row = SQLiteRow(table: "activity_events", values: values)
-            return StoredActivityEvent(
-                fingerprint: try row.requiredString("fingerprint"),
-                observedAtMilliseconds: try row.requiredInt64("observed_at_ms"),
+            _ = try row.requiredEnum("source_kind", as: CodexSourceKind.self)
+            return StoredDashboardActivityCount(
                 threadID: try row.requiredString("thread_id"),
                 turnID: try row.optionalString("turn_id"),
                 kind: try row.requiredEnum("kind", as: ActivityKind.self),
                 name: try row.requiredString("name"),
-                sourceKind: try row.requiredEnum("source_kind", as: CodexSourceKind.self),
-                sourceFileID: try row.requiredString("source_file_id"),
-                sourceOffset: try row.requiredInt64("source_offset")
+                today: Int(clamping: try row.requiredInt64("today_count")),
+                sevenDays: Int(clamping: try row.requiredInt64("seven_day_count")),
+                thirtyDays: Int(clamping: try row.requiredInt64("thirty_day_count")),
+                allTime: Int(clamping: try row.requiredInt64("all_time_count"))
             )
         }
     }
 
-    func resetImportedData() throws {
+    func spawnActivities(toMilliseconds: Int64, channel: UsageChannel = .all) throws -> [StoredSpawnActivity] {
+        var predicates = [
+            "kind = 'tool'", "name = 'spawn_agent'", "turn_id IS NOT NULL", "turn_id <> ''", "observed_at_ms < ?"
+        ]
+        var bindings: [SQLiteValue] = [.integer(toMilliseconds)]
+        appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
+        return try database.mapQuery(sql: """
+            SELECT thread_id, turn_id, observed_at_ms FROM activity_events
+            WHERE \(predicates.joined(separator: " AND "))
+            ORDER BY observed_at_ms, fingerprint
+            """, bindings: bindings) { values in
+                let row = SQLiteRow(table: "activity_events", values: values)
+                return StoredSpawnActivity(
+                    threadID: try row.requiredString("thread_id"),
+                    turnID: try row.requiredString("turn_id"),
+                    observedAtMilliseconds: try row.requiredInt64("observed_at_ms")
+                )
+            }
+    }
+
+    func resetImportedData(provider: UsageProvider = .codex) throws {
         try database.inTransaction {
-            try resetImportedDataInCurrentTransaction()
+            for table in ["source_status", "sessions", "session_state_events", "quota_snapshots",
+                          "activity_events", "hourly_usage", "usage_events", "thread_checkpoints", "source_files"] {
+                try database.execute(sql: "DELETE FROM \(table) WHERE provider = ?", bindings: [.text(provider.rawValue)])
+            }
+        }
+    }
+
+    /// Removes one file atomically. Shared threads require a provider rebuild because
+    /// their checkpoints and derived session state cannot safely be separated by file.
+    func invalidateSourceFile(provider: UsageProvider, fileID: String) throws {
+        try database.inTransaction {
+            try invalidateSourceFileInCurrentTransaction(provider: provider, fileID: fileID)
+        }
+    }
+
+    private func invalidateSourceFileInCurrentTransaction(provider: UsageProvider, fileID: String) throws {
+        let bindings: [SQLiteValue] = [.text(provider.rawValue), .text(fileID)]
+        var threads: Set<String> = []
+        for (table, fileColumn) in [("source_files", "file_id"), ("usage_events", "source_file_id"),
+                                    ("activity_events", "source_file_id"), ("session_state_events", "source_file_id"),
+                                    ("quota_snapshots", "source_file_id"), ("sessions", "source_file_id")] {
+            let rows = try database.query(
+                sql: "SELECT DISTINCT thread_id FROM \(table) WHERE provider = ? AND \(fileColumn) = ? AND thread_id IS NOT NULL",
+                bindings: bindings
+            )
+            for values in rows {
+                threads.insert(try SQLiteRow(table: table, values: values).requiredString("thread_id"))
+            }
+        }
+        for threadID in threads {
+            for (table, fileColumn) in [("source_files", "file_id"), ("usage_events", "source_file_id"),
+                                        ("activity_events", "source_file_id"), ("session_state_events", "source_file_id"),
+                                        ("quota_snapshots", "source_file_id"), ("sessions", "source_file_id")] {
+                let other = try database.query(
+                    sql: "SELECT 1 FROM \(table) WHERE provider = ? AND thread_id = ? AND (\(fileColumn) IS NULL OR \(fileColumn) <> ?) LIMIT 1",
+                    bindings: [.text(provider.rawValue), .text(threadID), .text(fileID)]
+                )
+                if !other.isEmpty { throw UsageStoreError.sharedThreadRequiresRebuild(threadID: threadID) }
+            }
+        }
+        let affectedHours = try database.query(sql: """
+            SELECT DISTINCT observed_at_ms - observed_at_ms % 3600000 AS hour_start_ms, model, plan
+            FROM usage_events WHERE provider = ? AND source_file_id = ?
+            """, bindings: bindings)
+        for table in ["usage_events", "activity_events", "session_state_events", "quota_snapshots"] {
+            try database.execute(sql: "DELETE FROM \(table) WHERE provider = ? AND source_file_id = ?", bindings: bindings)
+        }
+        try database.execute(sql: "DELETE FROM sessions WHERE provider = ? AND source_file_id = ?", bindings: bindings)
+        for threadID in threads {
+            try database.execute(sql: "DELETE FROM thread_checkpoints WHERE provider = ? AND thread_id = ?",
+                                 bindings: [.text(provider.rawValue), .text(threadID)])
+        }
+        try database.execute(sql: "DELETE FROM source_files WHERE provider = ? AND file_id = ?", bindings: bindings)
+        try database.execute(sql: "DELETE FROM source_status WHERE provider = ? AND source_kind = ?",
+                             bindings: [.text(provider.rawValue), .text("file:\(fileID)")])
+        for values in affectedHours {
+            let row = SQLiteRow(table: "usage_events", values: values)
+            let hour = try row.requiredInt64("hour_start_ms")
+            let model = try row.requiredString("model")
+            let plan = try row.requiredString("plan")
+            let key: [SQLiteValue] = [.integer(hour), .text(provider.rawValue), .text(model), .text(plan)]
+            try database.execute(sql: "DELETE FROM hourly_usage WHERE hour_start_ms = ? AND provider = ? AND model = ? AND plan = ?", bindings: key)
+            try database.execute(sql: """
+                INSERT INTO hourly_usage(hour_start_ms, provider, model, plan, uncached_input_tokens,
+                    cached_input_tokens, visible_output_tokens, reasoning_tokens, total_tokens)
+                SELECT ?, ?, ?, ?, SUM(uncached_input_tokens), SUM(cached_input_tokens),
+                    SUM(visible_output_tokens), SUM(reasoning_tokens), SUM(total_tokens)
+                FROM usage_events
+                WHERE provider = ? AND observed_at_ms BETWEEN ? - 3599999 AND ? + 3599999
+                  AND observed_at_ms - observed_at_ms % 3600000 = ? AND model = ? AND plan = ?
+                HAVING COUNT(*) > 0
+                """, bindings: key + [
+                    .text(provider.rawValue), .integer(hour), .integer(hour), .integer(hour),
+                    .text(model), .text(plan)
+                ])
         }
     }
 
@@ -729,14 +916,15 @@ final class UsageStore: @unchecked Sendable {
         return try quotaHistory().filter { seenKinds.insert($0.observation.kind).inserted }
     }
 
-    func quotaHistory() throws -> [StoredQuotaEvent] {
+    func quotaHistory(provider: UsageProvider = .codex) throws -> [StoredQuotaEvent] {
         let rows = try database.query(
             sql: """
             SELECT fingerprint, observed_at_ms, thread_id, kind, window_minutes, remaining,
                    resets_at_ms, plan, plan_raw, plan_is_inferred, source_kind
-            FROM quota_snapshots
+            FROM quota_snapshots WHERE provider = ?
             ORDER BY kind, observed_at_ms DESC, fingerprint DESC
-            """
+            """,
+            bindings: [.text(provider.rawValue)]
         )
         var result: [StoredQuotaEvent] = []
         for values in rows {
@@ -768,6 +956,7 @@ final class UsageStore: @unchecked Sendable {
             let row = SQLiteRow(table: "hourly_usage", values: values)
             return StoredHourlyUsage(
                 hourStartMilliseconds: try row.requiredInt64("hour_start_ms"),
+                provider: try row.requiredEnum("provider", as: UsageProvider.self),
                 model: try row.requiredString("model"),
                 plan: try row.requiredEnum("plan", as: PlanKind.self),
                 uncachedInputTokens: try row.requiredInt64("uncached_input_tokens"),
@@ -781,10 +970,12 @@ final class UsageStore: @unchecked Sendable {
 
     func usageEvents(
         fromMilliseconds: Int64? = nil,
-        toMilliseconds: Int64? = nil
+        toMilliseconds: Int64? = nil,
+        channel: UsageChannel = .all
     ) throws -> [StoredUsageQueryRow] {
         var predicates: [String] = []
         var bindings: [SQLiteValue] = []
+        appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
         if let fromMilliseconds {
             predicates.append("observed_at_ms >= ?")
             bindings.append(.integer(fromMilliseconds))
@@ -794,9 +985,9 @@ final class UsageStore: @unchecked Sendable {
             bindings.append(.integer(toMilliseconds))
         }
         let whereClause = predicates.isEmpty ? "" : " WHERE \(predicates.joined(separator: " AND "))"
-        let rows = try database.query(
+        return try database.mapQuery(
             sql: """
-            SELECT fingerprint, observed_at_ms, thread_id, turn_id, model, plan, plan_raw, plan_is_inferred,
+            SELECT fingerprint, provider, source_kind, observed_at_ms, thread_id, turn_id, model, plan, plan_raw, plan_is_inferred,
                    uncached_input_tokens, cached_input_tokens, visible_output_tokens,
                    reasoning_tokens, total_tokens, project_id, project_name, repository_id,
                    workspace_id, workspace_name, workspace_root_count, workspace_is_inferred
@@ -804,11 +995,11 @@ final class UsageStore: @unchecked Sendable {
             ORDER BY observed_at_ms, fingerprint
             """,
             bindings: bindings
-        )
-        return try rows.map { values in
+        ) { values in
             let row = SQLiteRow(table: "usage_events", values: values)
             return StoredUsageQueryRow(
                 fingerprint: try row.requiredString("fingerprint"),
+                provider: try row.requiredEnum("provider", as: UsageProvider.self),
                 observedAtMilliseconds: try row.requiredInt64("observed_at_ms"),
                 threadID: try row.requiredString("thread_id"),
                 turnID: try row.optionalString("turn_id"),
@@ -820,31 +1011,73 @@ final class UsageStore: @unchecked Sendable {
                 reasoningTokens: try row.requiredInt64("reasoning_tokens"),
                 totalTokens: try row.requiredInt64("total_tokens"),
                 project: try projectIdentity(from: row) ?? .unknown,
-                workspace: try workspaceIdentity(from: row) ?? .unknown
+                workspace: try workspaceIdentity(from: row) ?? .unknown,
+                sourceKind: try row.requiredEnum("source_kind", as: CodexSourceKind.self)
             )
         }
     }
 
-    func turnLifecycleEvents() throws -> [StoredTurnLifecycleQueryRow] {
+    private func appendChannelPredicates(
+        _ channel: UsageChannel,
+        predicates: inout [String],
+        bindings: inout [SQLiteValue]
+    ) {
+        if channel == .noneSelected {
+            predicates.append("0 = 1")
+            return
+        }
+        if let provider = channel.provider {
+            predicates.append("provider = ?")
+            bindings.append(.text(provider.rawValue))
+        }
+    }
+
+    func latestExplicitCodexPlan() throws -> PlanKind? {
+        try database.firstMappedQuery(sql: """
+            SELECT plan, plan_raw, plan_is_inferred FROM usage_events
+            WHERE provider = 'codex'
+            ORDER BY observed_at_ms DESC, fingerprint DESC
+            """) { values in
+                let plan = try SQLitePlanResolution.from(row: SQLiteRow(table: "usage_events", values: values))
+                return plan.isInferred ? nil : plan.kind
+            }
+    }
+
+    func turnLifecycleEvents(
+        toMilliseconds: Int64? = nil,
+        channel: UsageChannel = .all
+    ) throws -> [StoredTurnLifecycleQueryRow] {
+        var predicates = ["turn_id IS NOT NULL", "turn_id <> ''"]
+        var bindings: [SQLiteValue] = []
+        appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
+        if let toMilliseconds {
+            predicates.append("observed_at_ms < ?")
+            bindings.append(.integer(toMilliseconds))
+        }
         let rows = try database.query(sql: """
-            SELECT thread_id, turn_id, observed_at_ms, kind
+            SELECT thread_id, turn_id, observed_at_ms, kind, provider
             FROM session_state_events
-            WHERE turn_id IS NOT NULL AND turn_id <> ''
+            WHERE \(predicates.joined(separator: " AND "))
             ORDER BY observed_at_ms, fingerprint
-            """)
+            """, bindings: bindings)
         return try rows.map { values in
             let row = SQLiteRow(table: "session_state_events", values: values)
             return StoredTurnLifecycleQueryRow(
                 threadID: try row.requiredString("thread_id"),
                 turnID: try row.requiredString("turn_id"),
                 observedAtMilliseconds: try row.requiredInt64("observed_at_ms"),
-                kind: try row.requiredEnum("kind", as: SessionLifecycleKind.self)
+                kind: try row.requiredEnum("kind", as: SessionLifecycleKind.self),
+                provider: try row.requiredEnum("provider", as: UsageProvider.self)
             )
         }
     }
 
-    func sessions() throws -> [StoredSession] {
-        let rows = try database.query(sql: "SELECT * FROM sessions ORDER BY thread_id")
+    func sessions(channel: UsageChannel = .all) throws -> [StoredSession] {
+        var predicates: [String] = []
+        var bindings: [SQLiteValue] = []
+        appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
+        let whereClause = predicates.isEmpty ? "" : " WHERE \(predicates.joined(separator: " AND "))"
+        let rows = try database.query(sql: "SELECT * FROM sessions\(whereClause) ORDER BY thread_id", bindings: bindings)
         return try rows.map { try storedSession(from: SQLiteRow(table: "sessions", values: $0)) }
     }
 
@@ -888,11 +1121,24 @@ final class UsageStore: @unchecked Sendable {
         )
     }
 
+    func degradedCodexFileIDs() throws -> Set<String> {
+        let rows = try database.query(sql: """
+            SELECT source_kind FROM source_status
+            WHERE provider = 'codex' AND source_kind LIKE 'file:%' AND state = 'degraded'
+            """)
+        return try Set(rows.map { values in
+            let sourceKind = try SQLiteRow(table: "source_status", values: values)
+                .requiredString("source_kind")
+            return String(sourceKind.dropFirst("file:".count))
+        })
+    }
+
     func persistSourceStatus(
         indexHealth: CodexIndexHealth,
         discoveredFileIDs: [String]?,
         issues: [ImportIssue],
         processedFileCount: Int,
+        successfullyProcessedFileIDs: [String] = [],
         refreshAtMilliseconds: Int64? = nil
     ) throws {
         try database.inTransaction {
@@ -919,8 +1165,9 @@ final class UsageStore: @unchecked Sendable {
 
             guard let discoveredFileIDs else { return }
             let currentIDs = Set(discoveredFileIDs)
+            let successfulIDs = Set(successfullyProcessedFileIDs)
             let previousAggregateRows = try database.query(
-                sql: "SELECT last_success_at_ms FROM source_status WHERE source_kind = 'files'"
+                sql: "SELECT last_success_at_ms FROM source_status WHERE provider = 'codex' AND source_kind = 'files'"
             )
             let previousLastSuccess = try previousAggregateRows.first.map {
                 try SQLiteRow(table: "source_status", values: $0)
@@ -928,7 +1175,7 @@ final class UsageStore: @unchecked Sendable {
             } ?? nil
             let checkpointRows = try database.query(sql: """
                 SELECT file_id, last_success_at_ms, format_status, last_error
-                FROM source_files
+                FROM source_files WHERE provider = 'codex'
                 """)
             var checkpoints: [String: (formatStatus: String, lastError: String?)] = [:]
             var historicalLastSuccess: Int64?
@@ -946,7 +1193,7 @@ final class UsageStore: @unchecked Sendable {
 
             let existingFileStatusRows = try database.query(sql: """
                 SELECT source_kind, state FROM source_status
-                WHERE source_kind LIKE 'file:%'
+                WHERE provider = 'codex' AND source_kind LIKE 'file:%'
                 """)
             for values in existingFileStatusRows {
                 let row = SQLiteRow(table: "source_status", values: values)
@@ -957,15 +1204,26 @@ final class UsageStore: @unchecked Sendable {
                 }
             }
 
-            var issueStates: [String: String] = [:]
+            var issueStates: [String: (state: String, detail: String)] = [:]
             for issue in issues {
                 guard let fileID = issue.fileID, currentIDs.contains(fileID) else { continue }
                 switch issue.kind {
                 case .unsupportedFormat:
-                    issueStates[fileID] = "unsupported"
+                    issueStates[fileID] = ("unsupported", "file-unsupported")
                 case .read, .decode, .store:
-                    if issueStates[fileID] != "unsupported" {
-                        issueStates[fileID] = "degraded"
+                    if issueStates[fileID]?.state != "unsupported" {
+                        let detail: String
+                        switch issue.kind {
+                        case .read: detail = "file-read-failed"
+                        case .decode: detail = "file-decode-failed"
+                        case .store:
+                            switch issue.detail {
+                            case "checkpoint-read-failed", "transaction-failed": detail = issue.detail
+                            default: detail = "file-store-failed"
+                            }
+                        default: detail = "file-degraded"
+                        }
+                        issueStates[fileID] = ("degraded", detail)
                     }
                 case .discovery, .index:
                     break
@@ -977,8 +1235,8 @@ final class UsageStore: @unchecked Sendable {
                 if let issueState = issueStates[fileID] {
                     try upsertSourceStatus(
                         sourceKind: sourceKind,
-                        state: issueState,
-                        detail: issueState == "unsupported" ? "file-unsupported" : "file-degraded",
+                        state: issueState.state,
+                        detail: issueState.detail,
                         lastSuccessAtMilliseconds: nil,
                         processedFileCount: 0
                     )
@@ -1003,14 +1261,14 @@ final class UsageStore: @unchecked Sendable {
                         lastSuccessAtMilliseconds: nil,
                         processedFileCount: 0
                     )
-                } else {
+                } else if successfulIDs.contains(fileID) {
                     try deleteSourceStatus(sourceKind: sourceKind)
                 }
             }
 
             let currentStatusRows = try database.query(sql: """
                 SELECT source_kind, state FROM source_status
-                WHERE source_kind LIKE 'file:%'
+                WHERE provider = 'codex' AND source_kind LIKE 'file:%'
                 """)
             var hasDegraded = false
             var hasUnsupported = false
@@ -1053,15 +1311,15 @@ final class UsageStore: @unchecked Sendable {
 
     func sourceFacts() throws -> StoredSourceFacts {
         let sourceRows = try database.query(sql: """
-            SELECT source_kind FROM usage_events
+            SELECT source_kind FROM usage_events WHERE provider = 'codex'
             UNION
-            SELECT source_kind FROM sessions
+            SELECT source_kind FROM sessions WHERE provider = 'codex'
             """)
         let sources = try Set(sourceRows.map {
             try SQLiteRow(table: "stored_sources", values: $0).requiredString("source_kind")
         })
         let statusRows = try database.query(
-            sql: "SELECT source_kind, state, detail, last_success_at_ms FROM source_status"
+            sql: "SELECT source_kind, state, detail, last_success_at_ms FROM source_status WHERE provider = 'codex'"
         )
         let statuses = try Dictionary(uniqueKeysWithValues: statusRows.map { values in
             let row = SQLiteRow(table: "source_status", values: values)
@@ -1094,7 +1352,7 @@ final class UsageStore: @unchecked Sendable {
                          AS degraded_count,
                        COALESCE(SUM(CASE WHEN last_error = 'missing-thread-context' THEN 1 ELSE 0 END), 0)
                          AS unsupported_count
-                FROM source_files
+                FROM source_files WHERE provider = 'codex'
                 """)
             let fileRow = SQLiteRow(table: "source_files", values: fileRows[0])
             lastSuccessfulRefreshMilliseconds = try fileRow.optionalInt64("last_success_at_ms")
@@ -1134,10 +1392,10 @@ final class UsageStore: @unchecked Sendable {
             let versions = try database.query(sql: "SELECT version FROM schema_migrations ORDER BY version")
                 .map { try SQLiteRow(table: "schema_migrations", values: $0).requiredInt64("version") }
 
-            guard versions.last ?? 0 <= 17 else {
+            guard versions.last ?? 0 <= 19 else {
                 throw UsageStoreError.unsupportedSchemaVersion(versions.last ?? 0)
             }
-            if versions.contains(17) {
+            if versions.contains(19) {
                 try validateVersionTwoSchema()
                 try validateVersionThreeSchema()
                 try validateVersionFiveSchema()
@@ -1148,6 +1406,8 @@ final class UsageStore: @unchecked Sendable {
                 try validateVersionThirteenSchema()
                 try validateVersionFifteenSchema()
                 try validateVersionSeventeenSchema()
+                try validateVersionEighteenSchema()
+                try validateVersionNineteenSchema()
                 return
             }
 
@@ -1272,6 +1532,18 @@ final class UsageStore: @unchecked Sendable {
                 }
                 try database.execute(sql: "INSERT INTO schema_migrations(version) VALUES (17)")
             }
+            if !versions.contains(18) {
+                for statement in Self.versionEighteenStatements {
+                    try database.execute(sql: statement)
+                }
+                try database.execute(sql: "INSERT INTO schema_migrations(version) VALUES (18)")
+            }
+            if !versions.contains(19) {
+                for statement in Self.versionNineteenStatements {
+                    try database.execute(sql: statement)
+                }
+                try database.execute(sql: "INSERT INTO schema_migrations(version) VALUES (19)")
+            }
             try validateVersionTwoSchema()
             try validateVersionThreeSchema()
             try validateVersionFiveSchema()
@@ -1282,6 +1554,8 @@ final class UsageStore: @unchecked Sendable {
             try validateVersionThirteenSchema()
             try validateVersionFifteenSchema()
             try validateVersionSeventeenSchema()
+            try validateVersionEighteenSchema()
+            try validateVersionNineteenSchema()
         }
     }
 
@@ -1304,7 +1578,7 @@ final class UsageStore: @unchecked Sendable {
     }
 
     @discardableResult
-    private func insertUsageEvent(_ event: StoredUsageEvent, total: Int64) throws -> Int32 {
+    private func insertUsageEvent(_ event: StoredUsageEvent, provider: UsageProvider, total: Int64) throws -> Int32 {
         let alreadyExists = !(try database.query(
             sql: "SELECT 1 AS present FROM usage_events WHERE fingerprint = ? LIMIT 1",
             bindings: [.text(event.fingerprint)]
@@ -1316,8 +1590,8 @@ final class UsageStore: @unchecked Sendable {
               plan_is_inferred, uncached_input_tokens, cached_input_tokens,
               visible_output_tokens, reasoning_tokens, total_tokens, source_file_id, source_offset,
               project_id, project_name, repository_id,
-              workspace_id, workspace_name, workspace_root_count, workspace_is_inferred
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              workspace_id, workspace_name, workspace_root_count, workspace_is_inferred, provider
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(fingerprint) DO UPDATE SET
               workspace_id = excluded.workspace_id,
               workspace_name = excluded.workspace_name,
@@ -1343,23 +1617,23 @@ final class UsageStore: @unchecked Sendable {
                 event.project.repositoryID.sqliteValue,
                 .text(event.workspace.id), .text(event.workspace.name),
                 .integer(Int64(event.workspace.rootCount)),
-                .integer(event.workspace.isInferred ? 1 : 0)
+                .integer(event.workspace.isInferred ? 1 : 0), .text(provider.rawValue)
             ]
         )
         return alreadyExists ? 0 : 1
     }
 
-    private func addToHourlyUsage(_ event: StoredUsageEvent, total: Int64) throws {
+    private func addToHourlyUsage(_ event: StoredUsageEvent, provider: UsageProvider, total: Int64) throws {
         let hourStart = event.observedAtMilliseconds - event.observedAtMilliseconds % 3_600_000
         let keyBindings: [SQLiteValue] = [
-            .integer(hourStart), .text(event.model), .text(event.plan.kind.rawValue)
+            .integer(hourStart), .text(provider.rawValue), .text(event.model), .text(event.plan.kind.rawValue)
         ]
         let rows = try database.query(
             sql: """
             SELECT uncached_input_tokens, cached_input_tokens, visible_output_tokens,
                    reasoning_tokens, total_tokens
             FROM hourly_usage
-            WHERE hour_start_ms = ? AND model = ? AND plan = ?
+            WHERE hour_start_ms = ? AND provider = ? AND model = ? AND plan = ?
             """,
             bindings: keyBindings
         )
@@ -1368,9 +1642,9 @@ final class UsageStore: @unchecked Sendable {
             try database.execute(
                 sql: """
                 INSERT INTO hourly_usage(
-                  hour_start_ms, model, plan, uncached_input_tokens, cached_input_tokens,
+                  hour_start_ms, provider, model, plan, uncached_input_tokens, cached_input_tokens,
                   visible_output_tokens, reasoning_tokens, total_tokens
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 bindings: keyBindings + [
                     .integer(event.usage.uncachedInput), .integer(event.usage.cachedInput),
@@ -1412,7 +1686,7 @@ final class UsageStore: @unchecked Sendable {
             UPDATE hourly_usage SET
               uncached_input_tokens = ?, cached_input_tokens = ?, visible_output_tokens = ?,
               reasoning_tokens = ?, total_tokens = ?
-            WHERE hour_start_ms = ? AND model = ? AND plan = ?
+            WHERE hour_start_ms = ? AND provider = ? AND model = ? AND plan = ?
             """,
             bindings: [
                 .integer(uncachedInput), .integer(cachedInput), .integer(visibleOutput),
@@ -1421,7 +1695,7 @@ final class UsageStore: @unchecked Sendable {
         )
     }
 
-    private func insertQuotaEvent(_ event: StoredQuotaEvent) throws {
+    private func insertQuotaEvent(_ event: StoredQuotaEvent, provider: UsageProvider, sourceFileID: String) throws {
         let observation = event.observation
         guard observation.remaining.isFinite, (0...1).contains(observation.remaining) else {
             throw UsageStoreError.invalidQuotaRemaining
@@ -1430,8 +1704,8 @@ final class UsageStore: @unchecked Sendable {
             sql: """
             INSERT INTO quota_snapshots(
               fingerprint, observed_at_ms, thread_id, kind, window_minutes, remaining,
-              resets_at_ms, plan, plan_raw, plan_is_inferred, source_kind
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              resets_at_ms, plan, plan_raw, plan_is_inferred, source_kind, provider, source_file_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(fingerprint) DO NOTHING
             """,
             bindings: [
@@ -1440,53 +1714,53 @@ final class UsageStore: @unchecked Sendable {
                 .integer(Int64(observation.windowMinutes)), .real(observation.remaining),
                 observation.resetsAtMilliseconds.sqliteValue, .text(observation.plan.kind.rawValue),
                 observation.plan.rawValue.sqliteValue, .integer(observation.plan.isInferred ? 1 : 0),
-                .text(event.sourceKind.rawValue)
+                .text(event.sourceKind.rawValue), .text(provider.rawValue), .text(sourceFileID)
             ]
         )
     }
 
-    private func insertSessionStateEvent(_ event: StoredSessionStateEvent) throws {
+    private func insertSessionStateEvent(_ event: StoredSessionStateEvent, provider: UsageProvider) throws {
         try database.execute(
             sql: """
             INSERT INTO session_state_events(
-              fingerprint, thread_id, turn_id, observed_at_ms, kind, source_file_id, source_offset
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+              fingerprint, thread_id, turn_id, observed_at_ms, kind, source_file_id, source_offset, provider
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(fingerprint) DO NOTHING
             """,
             bindings: [
                 .text(event.fingerprint), .text(event.threadID), event.turnID.sqliteValue,
                 .integer(event.observedAtMilliseconds), .text(event.kind.rawValue),
-                .text(event.sourceFileID), .integer(event.sourceOffset)
+                .text(event.sourceFileID), .integer(event.sourceOffset), .text(provider.rawValue)
             ]
         )
     }
 
-    private func insertActivityEvent(_ event: StoredActivityEvent) throws {
+    private func insertActivityEvent(_ event: StoredActivityEvent, provider: UsageProvider) throws {
         try database.execute(
             sql: """
             INSERT INTO activity_events(
               fingerprint, observed_at_ms, thread_id, turn_id, kind, name,
-              source_kind, source_file_id, source_offset
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+              source_kind, source_file_id, source_offset, provider
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(fingerprint) DO NOTHING
             """,
             bindings: [
                 .text(event.fingerprint), .integer(event.observedAtMilliseconds),
                 .text(event.threadID), event.turnID.sqliteValue, .text(event.kind.rawValue),
                 .text(event.name), .text(event.sourceKind.rawValue),
-                .text(event.sourceFileID), .integer(event.sourceOffset)
+                .text(event.sourceFileID), .integer(event.sourceOffset), .text(provider.rawValue)
             ]
         )
     }
 
-    private func upsertSession(_ session: StoredSession) throws {
+    private func upsertSession(_ session: StoredSession, provider: UsageProvider) throws {
         try database.execute(
             sql: """
             INSERT INTO sessions(
               thread_id, source_kind, created_at_ms, updated_at_ms, activity_state, archive_state,
               child_edge_status, active_turn_id, last_activity_at_ms, last_event_key,
-              archive_observed_at_ms, last_model, last_plan, source_file_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              archive_observed_at_ms, last_model, last_plan, source_file_id, provider
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(thread_id) DO UPDATE SET
               source_kind = excluded.source_kind, created_at_ms = excluded.created_at_ms,
               updated_at_ms = excluded.updated_at_ms, activity_state = excluded.activity_state,
@@ -1506,20 +1780,20 @@ final class UsageStore: @unchecked Sendable {
                 session.state.lastActivityEventKey.sqliteValue,
                 session.state.archiveObservedAtMilliseconds.sqliteValue,
                 session.lastModel.sqliteValue,
-                (session.lastPlan?.rawValue).sqliteValue, session.sourceFileID.sqliteValue
+                (session.lastPlan?.rawValue).sqliteValue, session.sourceFileID.sqliteValue, .text(provider.rawValue)
             ]
         )
     }
 
-    private func upsertThreadCheckpoint(_ checkpoint: ThreadCheckpoint) throws {
+    private func upsertThreadCheckpoint(_ checkpoint: ThreadCheckpoint, provider: UsageProvider) throws {
         try database.execute(
             sql: """
             INSERT INTO thread_checkpoints(
               thread_id, current_model, current_turn_id, plan, plan_raw, plan_is_inferred,
               input_tokens, cached_input_tokens, output_tokens,
               reasoning_tokens, counter_segment, last_token_at_ms,
-              workspace_id, workspace_name, workspace_root_count, workspace_is_inferred
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              workspace_id, workspace_name, workspace_root_count, workspace_is_inferred, provider
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(thread_id) DO UPDATE SET
               current_model = excluded.current_model, current_turn_id = excluded.current_turn_id,
               plan = excluded.plan,
@@ -1544,12 +1818,13 @@ final class UsageStore: @unchecked Sendable {
                 checkpoint.currentWorkspace.map(\.id).sqliteValue,
                 checkpoint.currentWorkspace.map(\.name).sqliteValue,
                 checkpoint.currentWorkspace.map { Int64($0.rootCount) }.sqliteValue,
-                checkpoint.currentWorkspace.map { $0.isInferred ? Int64(1) : Int64(0) }.sqliteValue
+                checkpoint.currentWorkspace.map { $0.isInferred ? Int64(1) : Int64(0) }.sqliteValue,
+                .text(provider.rawValue)
             ]
         )
     }
 
-    private func upsertFileCheckpoint(_ checkpoint: FileCheckpoint) throws {
+    private func upsertFileCheckpoint(_ checkpoint: FileCheckpoint, provider: UsageProvider) throws {
         // Compressed files keep their physical size but checkpoints count decoded bytes.
         let compressed = checkpoint.path.hasSuffix(".jsonl.zst")
         guard checkpoint.fileSize >= 0,
@@ -1571,8 +1846,9 @@ final class UsageStore: @unchecked Sendable {
               input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
               counter_segment, last_token_at_ms, activity_committed_offset,
               project_id, project_name, repository_id,
-              workspace_id, workspace_name, workspace_root_count, workspace_is_inferred
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              workspace_id, workspace_name, workspace_root_count, workspace_is_inferred, provider,
+              source_modified_at_ms, validation_line_offset, validation_fingerprint
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(file_id) DO UPDATE SET
               device_id = excluded.device_id, inode = excluded.inode, path = excluded.path,
               file_size = excluded.file_size, committed_offset = excluded.committed_offset,
@@ -1596,7 +1872,10 @@ final class UsageStore: @unchecked Sendable {
               workspace_id = excluded.workspace_id,
               workspace_name = excluded.workspace_name,
               workspace_root_count = excluded.workspace_root_count,
-              workspace_is_inferred = excluded.workspace_is_inferred
+              workspace_is_inferred = excluded.workspace_is_inferred,
+              source_modified_at_ms = excluded.source_modified_at_ms,
+              validation_line_offset = excluded.validation_line_offset,
+              validation_fingerprint = excluded.validation_fingerprint
             """,
             bindings: [
                 .text(checkpoint.fileID), .integer(checkpoint.deviceID), .integer(checkpoint.inode),
@@ -1622,7 +1901,9 @@ final class UsageStore: @unchecked Sendable {
                 checkpoint.workspace.map(\.id).sqliteValue,
                 checkpoint.workspace.map(\.name).sqliteValue,
                 checkpoint.workspace.map { Int64($0.rootCount) }.sqliteValue,
-                checkpoint.workspace.map { $0.isInferred ? Int64(1) : Int64(0) }.sqliteValue
+                checkpoint.workspace.map { $0.isInferred ? Int64(1) : Int64(0) }.sqliteValue,
+                .text(provider.rawValue), checkpoint.sourceModifiedAtMilliseconds.sqliteValue,
+                checkpoint.validationLineOffset.sqliteValue, checkpoint.validationFingerprint.sqliteValue
             ]
         )
     }
@@ -1637,9 +1918,9 @@ final class UsageStore: @unchecked Sendable {
         try database.execute(
             sql: """
             INSERT INTO source_status(
-              source_kind, state, detail, last_success_at_ms, processed_file_count
-            ) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(source_kind) DO UPDATE SET
+              source_kind, state, detail, last_success_at_ms, processed_file_count, provider
+            ) VALUES (?, ?, ?, ?, ?, 'codex')
+            ON CONFLICT(provider, source_kind) DO UPDATE SET
               state = excluded.state,
               detail = excluded.detail,
               last_success_at_ms = excluded.last_success_at_ms,
@@ -1655,7 +1936,7 @@ final class UsageStore: @unchecked Sendable {
 
     private func deleteSourceStatus(sourceKind: String) throws {
         try database.execute(
-            sql: "DELETE FROM source_status WHERE source_kind = ?",
+            sql: "DELETE FROM source_status WHERE provider = 'codex' AND source_kind = ?",
             bindings: [.text(sourceKind)]
         )
     }
@@ -1851,6 +2132,58 @@ final class UsageStore: @unchecked Sendable {
           PRIMARY KEY(workspace_id, configuration_id)
         )
         """
+    ]
+
+    private static let versionEighteenStatements: [String] = [
+        "source_files", "thread_checkpoints", "usage_events", "activity_events",
+        "session_state_events", "sessions", "quota_snapshots"
+    ].map { "ALTER TABLE \($0) ADD COLUMN provider TEXT NOT NULL DEFAULT 'codex'" } + [
+        "ALTER TABLE quota_snapshots ADD COLUMN source_file_id TEXT",
+        "CREATE INDEX source_files_thread_provider_idx ON source_files(thread_id, provider)",
+        "CREATE INDEX sessions_provider_file_idx ON sessions(provider, source_file_id)",
+        "CREATE INDEX usage_events_provider_time_idx ON usage_events(provider, observed_at_ms)",
+        "CREATE INDEX usage_events_provider_file_idx ON usage_events(provider, source_file_id)",
+        "CREATE INDEX activity_events_provider_file_idx ON activity_events(provider, source_file_id)",
+        "CREATE INDEX session_state_events_provider_file_idx ON session_state_events(provider, source_file_id)",
+        "CREATE INDEX quota_snapshots_provider_file_idx ON quota_snapshots(provider, source_file_id)",
+        "CREATE INDEX quota_snapshots_provider_time_idx ON quota_snapshots(provider, kind, observed_at_ms DESC)",
+        "ALTER TABLE hourly_usage RENAME TO hourly_usage_v17",
+        """
+        CREATE TABLE hourly_usage(
+          hour_start_ms INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, plan TEXT NOT NULL,
+          uncached_input_tokens INTEGER NOT NULL, cached_input_tokens INTEGER NOT NULL,
+          visible_output_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL,
+          total_tokens INTEGER NOT NULL, PRIMARY KEY(hour_start_ms, provider, model, plan)
+        )
+        """,
+        """
+        INSERT INTO hourly_usage(hour_start_ms, provider, model, plan, uncached_input_tokens,
+            cached_input_tokens, visible_output_tokens, reasoning_tokens, total_tokens)
+        SELECT observed_at_ms - observed_at_ms % 3600000, provider, model, plan,
+            SUM(uncached_input_tokens), SUM(cached_input_tokens), SUM(visible_output_tokens),
+            SUM(reasoning_tokens), SUM(total_tokens)
+        FROM usage_events GROUP BY observed_at_ms - observed_at_ms % 3600000, provider, model, plan
+        """,
+        "DROP TABLE hourly_usage_v17",
+        "ALTER TABLE source_status RENAME TO source_status_v17",
+        """
+        CREATE TABLE source_status(
+          provider TEXT NOT NULL, source_kind TEXT NOT NULL, state TEXT NOT NULL, detail TEXT,
+          last_success_at_ms INTEGER, processed_file_count INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(provider, source_kind)
+        )
+        """,
+        """
+        INSERT INTO source_status(provider, source_kind, state, detail, last_success_at_ms, processed_file_count)
+        SELECT 'codex', source_kind, state, detail, last_success_at_ms, processed_file_count FROM source_status_v17
+        """,
+        "DROP TABLE source_status_v17"
+    ]
+
+    private static let versionNineteenStatements = [
+        "ALTER TABLE source_files ADD COLUMN source_modified_at_ms INTEGER",
+        "ALTER TABLE source_files ADD COLUMN validation_line_offset INTEGER",
+        "ALTER TABLE source_files ADD COLUMN validation_fingerprint TEXT"
     ]
 
     private static let versionFifteenStatements = [
@@ -2101,6 +2434,37 @@ final class UsageStore: @unchecked Sendable {
         }
     }
 
+    private func validateVersionEighteenSchema() throws {
+        for table in ["source_files", "thread_checkpoints", "usage_events", "activity_events",
+                      "session_state_events", "sessions", "quota_snapshots", "hourly_usage", "source_status"] {
+            let required = table == "quota_snapshots" ? ["provider", "source_file_id"] : ["provider"]
+            let missing = Set(required).subtracting(try schemaColumns(table: table)).sorted()
+            if !missing.isEmpty {
+                throw UsageStoreError.rebuildRequired(table: table, missingColumns: missing)
+            }
+        }
+        for (table, expected) in [
+            ("hourly_usage", ["hour_start_ms", "provider", "model", "plan"]),
+            ("source_status", ["provider", "source_kind"])
+        ] {
+            let columns = try database.query(sql: "PRAGMA table_info(\(table))")
+            let primaryKey = try columns.compactMap { values -> (Int64, String)? in
+                let row = SQLiteRow(table: "pragma_table_info", values: values)
+                let position = try row.requiredInt64("pk")
+                return position > 0 ? (position, try row.requiredString("name")) : nil
+            }.sorted { $0.0 < $1.0 }.map(\.1)
+            if primaryKey != expected {
+                throw UsageStoreError.rebuildRequired(table: table, missingColumns: ["primary key: \(expected.joined(separator: ", "))"])
+            }
+        }
+    }
+
+    private func validateVersionNineteenSchema() throws {
+        let required = Set(["source_modified_at_ms", "validation_line_offset", "validation_fingerprint"])
+        let missing = required.subtracting(try schemaColumns(table: "source_files")).sorted()
+        if !missing.isEmpty { throw UsageStoreError.rebuildRequired(table: "source_files", missingColumns: missing) }
+    }
+
     private func validateVersionFifteenSchema() throws {
         let rows = try database.query(sql: "PRAGMA table_info(workspace_aliases)")
         let existing = try Set(rows.map {
@@ -2124,6 +2488,10 @@ enum UsageStoreError: Error, Equatable {
     case invalidUsageComponent(name: String, value: Int64)
     case invalidQuotaRemaining
     case invalidWorkspaceAlias
+    case providerIdentityCollision(table: String)
+    case providerSourceMismatch
+    case inconsistentSourceFile
+    case sharedThreadRequiresRebuild(threadID: String)
     case tokenOverflow(context: String)
     case corruptColumn(table: String, column: String, expected: String, actual: SQLiteValue?)
     case corruptEnum(table: String, column: String, value: String)

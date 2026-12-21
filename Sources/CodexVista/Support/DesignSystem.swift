@@ -498,7 +498,7 @@ struct CodexVistaXianxiaQuota: View {
             VStack(alignment: .leading, spacing: 16) {
                 ForEach(quotas) { quota in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("\(quota.compactTitle) · 剩余额度")
+                        Text("\(quota.compactTitle) · \(quota.remainingDescription)")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -631,7 +631,7 @@ struct CodexVistaCyberQuota: View {
             }
             .frame(height: compact ? 10 : 16)
             HStack {
-                Text("剩余额度")
+                Text(quota.remainingDescription)
                 Spacer()
                 Text("100%")
             }
@@ -651,7 +651,7 @@ struct CodexVistaInkQuota: View {
 
     var body: some View {
         VStack(spacing: compact ? 3 : 6) {
-            Text("\(quota.title) · 剩余额度")
+            Text("\(quota.displayTitle) · 剩余")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(CodexVistaTheme.dashboardMutedText)
             HStack(alignment: .firstTextBaseline, spacing: 3) {

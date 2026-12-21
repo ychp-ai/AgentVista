@@ -153,6 +153,84 @@ final class CodexImporterTests: XCTestCase {
         XCTAssertEqual(try store.usageEventCount(), 1)
     }
 
+    func testForkReconciliationHandlesLargeResponseItems() throws {
+        let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 200, cached: 80, output: 40, reasoning: 10, plan: "plus")])
+        defer { try? FileManager.default.removeItem(at: fixture.codexRoot) }
+        _ = try writeFork(fixture: fixture)
+        let handle = try FileHandle(forWritingTo: fixture.rolloutURL)
+        try handle.seekToEnd()
+        let padding = String(repeating: "x", count: 256 * 1_024)
+        let response = Data("{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"content\":\"\(padding)\"}}\n".utf8)
+        for _ in 0..<128 { try handle.write(contentsOf: response) }
+        try handle.close()
+
+        let files = try CodexSourceDiscovery().discover(rootURL: fixture.codexRoot).rollouts
+        var deduplicator = ForkUsageDeduplicator()
+        let copies = try deduplicator.copiedFingerprints(in: files)
+        XCTAssertEqual(copies.count, 1)
+    }
+
+    func testForkReconciliationDefersRecordsAppendedAfterDiscovery() throws {
+        let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 200, cached: 80, output: 40, reasoning: 10, plan: "plus")])
+        defer { try? FileManager.default.removeItem(at: fixture.codexRoot) }
+        let child = try writeFork(fixture: fixture)
+        let lines = try String(contentsOf: child, encoding: .utf8).split(separator: "\n")
+        let copiedToken = try XCTUnwrap(lines.last)
+        try Data((lines.dropLast().joined(separator: "\n") + "\n").utf8).write(to: child)
+        let discovery = CodexSourceDiscovery()
+        let beforeAppend = try discovery.discover(rootURL: fixture.codexRoot).rollouts
+
+        let handle = try FileHandle(forWritingTo: child)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((copiedToken + "\n").utf8))
+        try handle.close()
+
+        var deduplicator = ForkUsageDeduplicator()
+        XCTAssertTrue(try deduplicator.copiedFingerprints(in: beforeAppend).isEmpty)
+        let afterAppend = try discovery.discover(rootURL: fixture.codexRoot).rollouts
+        XCTAssertEqual(try deduplicator.copiedFingerprints(in: afterAppend).count, 1)
+    }
+
+    func testForkHeaderAcrossChunksInPlainAndCompressedFiles() throws {
+        let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 200, cached: 80, output: 40, reasoning: 10, plan: "plus")])
+        defer { try? FileManager.default.removeItem(at: fixture.codexRoot) }
+        let child = try writeFork(fixture: fixture)
+        let original = try String(contentsOf: child, encoding: .utf8)
+        let padding = String(repeating: "x", count: 10 * 1_024)
+        let expanded = original
+            .replacingOccurrences(of: "2026-07-15T00:00:00.000Z", with: "2026-07-15T00:00:00Z")
+            .replacingOccurrences(of: "\"cli_version\":", with: "\"padding\":\"\(padding)\",\"cli_version\":")
+        try Data(expanded.utf8).write(to: child)
+        let discovery = CodexSourceDiscovery()
+        var deduplicator = ForkUsageDeduplicator()
+        XCTAssertEqual(try deduplicator.copiedFingerprints(in: discovery.discover(rootURL: fixture.codexRoot).rollouts).count, 1)
+
+        try syntheticZstd(Data(expanded.utf8)).write(to: child.appendingPathExtension("zst"))
+        try FileManager.default.removeItem(at: child)
+        XCTAssertEqual(try deduplicator.copiedFingerprints(in: discovery.discover(rootURL: fixture.codexRoot).rollouts).count, 1)
+    }
+
+    func testForkReconciliationHandlesManyUsageEvents() throws {
+        let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 200, cached: 80, output: 40, reasoning: 10, plan: "plus")])
+        defer { try? FileManager.default.removeItem(at: fixture.codexRoot) }
+        _ = try writeFork(fixture: fixture)
+        let handle = try FileHandle(forWritingTo: fixture.rolloutURL)
+        try handle.seekToEnd()
+        let event = CodexFixture.Event.token(input: 200, cached: 80, output: 40, reasoning: 10, plan: "plus")
+        let batch = Data(String(repeating: event.line + "\n", count: 5_000).utf8)
+        try handle.write(contentsOf: batch)
+        try handle.close()
+
+        let files = try CodexSourceDiscovery().discover(rootURL: fixture.codexRoot).rollouts
+        var deduplicator = ForkUsageDeduplicator()
+        let copies = try deduplicator.copiedFingerprints(in: files)
+        XCTAssertEqual(copies.count, 1)
+    }
+
     private func writeFork(fixture: CodexFixture, variant: String = "copied") throws -> URL {
         let child = fixture.rolloutURL.deletingLastPathComponent().appending(path: "child.jsonl")
         let relationship = variant == "unrelated" ? "parent_thread_id" : "forked_from_id"
@@ -808,6 +886,7 @@ final class CodexImporterTests: XCTestCase {
         let file = try XCTUnwrap(try store.fileCheckpoint(fileID: checkpoint))
 
         XCTAssertEqual(result.issues.map(\.kind), [.decode])
+        XCTAssertTrue(result.successfullyProcessedFileIDs.isEmpty)
         XCTAssertFalse(result.issues[0].detail.contains(secret))
         XCTAssertFalse(result.issues[0].detail.contains(fixture.codexRoot.path))
         XCTAssertEqual(file.committedOffset, goodOffset)
@@ -819,6 +898,125 @@ final class CodexImporterTests: XCTestCase {
         XCTAssertEqual(retry.issues.map(\.kind), [.decode])
         XCTAssertEqual(try store.fileCheckpoint(fileID: checkpoint)?.committedOffset, goodOffset)
         XCTAssertEqual(try store.usageEventCount(), 1)
+    }
+
+    func testForegroundRetriesPreviouslyFailedOldFileEvenWhenCheckpointIsUnchanged() async throws {
+        let fixture = try CodexFixture.make(events: [
+            .sessionCLI,
+            .turn(model: "gpt-synthetic"),
+            .token(input: 100, cached: 40, output: 20, reasoning: 5, plan: "plus")
+        ])
+        try fixture.setRolloutModificationDate(Date(timeIntervalSince1970: 1_000))
+        let newer = fixture.rolloutURL.deletingLastPathComponent().appending(path: "newer.jsonl")
+        let newerData = try String(contentsOf: fixture.rolloutURL, encoding: .utf8)
+            .replacingOccurrences(of: CodexFixture.threadID, with: "00000000-0000-0000-0000-000000000002")
+        try Data(newerData.utf8).write(to: newer)
+
+        let store = try UsageStore(databaseURL: fixture.databaseURL)
+        let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+        let initial = await importer.refresh(scope: .history)
+        XCTAssertTrue(initial.isSuccessful)
+        let inventory = try CodexSourceDiscovery().discover(rootURL: fixture.codexRoot)
+        let oldFileID = try XCTUnwrap(inventory.rollouts.first { $0.url.lastPathComponent == "rollout.jsonl" }?.fileID)
+        try store.persistSourceStatus(
+            indexHealth: inventory.indexHealth,
+            discoveredFileIDs: inventory.rollouts.map(\.fileID),
+            issues: [.init(kind: .read, fileID: oldFileID, detail: "read-failed")],
+            processedFileCount: 0
+        )
+
+        let retry = await importer.refresh(scope: .foreground)
+
+        XCTAssertTrue(retry.isSuccessful)
+        XCTAssertEqual(retry.processedFileCount, 1,
+                       "The old failed file must be read again rather than skipped")
+        XCTAssertEqual(retry.successfullyProcessedFileIDs, [oldFileID])
+        try store.persistSourceStatus(
+            indexHealth: retry.indexHealth,
+            discoveredFileIDs: retry.discoveredFileIDs,
+            issues: retry.issues,
+            processedFileCount: retry.processedFileCount,
+            successfullyProcessedFileIDs: retry.successfullyProcessedFileIDs
+        )
+        XCTAssertFalse(try store.sourceFacts().hasDegradedFiles)
+        XCTAssertEqual(try store.totalUsage(), 240)
+    }
+
+    func testAppendBetweenDiscoveryAndReadIsImportedOnNextRefresh() async throws {
+        let fixture = try CodexFixture.make(events: [
+            .sessionCLI,
+            .turn(model: "gpt-synthetic"),
+            .token(input: 100, cached: 40, output: 20, reasoning: 5, plan: "plus")
+        ])
+        let store = try UsageStore(databaseURL: fixture.databaseURL)
+        let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+
+        let initial = await importer.refresh(scope: .history) { progress in
+            guard progress.stage == .importing, progress.completedFileCount == 0 else { return }
+            try? fixture.append(.token(input: 200, cached: 80, output: 40, reasoning: 10, plan: "plus", second: 7))
+        }
+
+        XCTAssertTrue(initial.isSuccessful, "A concurrent append must not invalidate the checkpoint")
+        XCTAssertEqual(try store.totalUsage(), 120)
+        let second = await importer.refresh(scope: .history)
+        XCTAssertTrue(second.isSuccessful)
+        XCTAssertEqual(try store.totalUsage(), 240)
+        XCTAssertEqual(try store.usageEventCount(), 2)
+    }
+
+    func testForegroundRetriesHistoricalFailuresInBoundedRotatingBatches() async throws {
+        let fixture = try CodexFixture.make(events: [
+            .sessionCLI,
+            .turn(model: "gpt-synthetic"),
+            .token(input: 100, cached: 40, output: 20, reasoning: 5, plan: "plus")
+        ])
+        let initialText = try String(contentsOf: fixture.rolloutURL, encoding: .utf8)
+        let directory = fixture.rolloutURL.deletingLastPathComponent()
+        let oldDate = Date(timeIntervalSince1970: 1_000)
+        try fixture.setRolloutModificationDate(oldDate)
+        for index in 2...11 {
+            let url = directory.appending(path: "old-\(index).jsonl")
+            let threadID = String(format: "00000000-0000-0000-0000-%012d", index)
+            try Data(initialText.replacingOccurrences(of: CodexFixture.threadID, with: threadID).utf8)
+                .write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: url.path)
+        }
+        let newest = directory.appending(path: "newest.jsonl")
+        try Data(initialText.replacingOccurrences(
+            of: CodexFixture.threadID, with: "00000000-0000-0000-0000-000000000099"
+        ).utf8).write(to: newest)
+
+        let store = try UsageStore(databaseURL: fixture.databaseURL)
+        let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+        let initial = await importer.refresh(scope: .history)
+        XCTAssertTrue(initial.isSuccessful)
+        let inventory = try CodexSourceDiscovery().discover(rootURL: fixture.codexRoot)
+        let oldIDs = Set(inventory.rollouts.filter { $0.url.lastPathComponent != "newest.jsonl" }.map(\.fileID))
+        XCTAssertEqual(oldIDs.count, 11)
+        try store.persistSourceStatus(
+            indexHealth: inventory.indexHealth,
+            discoveredFileIDs: inventory.rollouts.map(\.fileID),
+            issues: oldIDs.map { .init(kind: .read, fileID: $0, detail: "read-failed") },
+            processedFileCount: 0
+        )
+
+        var retried: Set<String> = []
+        for _ in 0..<2 {
+            let result = await importer.refresh(scope: .foreground)
+            let oldSuccesses = Set(result.successfullyProcessedFileIDs).intersection(oldIDs)
+            XCTAssertLessThanOrEqual(oldSuccesses.count, 8)
+            retried.formUnion(oldSuccesses)
+            try store.persistSourceStatus(
+                indexHealth: result.indexHealth,
+                discoveredFileIDs: result.discoveredFileIDs,
+                issues: result.issues,
+                processedFileCount: result.processedFileCount,
+                successfullyProcessedFileIDs: result.successfullyProcessedFileIDs
+            )
+        }
+        XCTAssertEqual(retried, oldIDs)
+        XCTAssertFalse(try store.sourceFacts().hasDegradedFiles)
+        XCTAssertEqual(try store.totalUsage(), 1_440)
     }
 
     func testTruncationRebuildsDerivedUsageFromReplacement() async throws {
@@ -848,6 +1046,48 @@ final class CodexImporterTests: XCTestCase {
         _ = await importer.refresh(scope: .history)
         XCTAssertEqual(try store.totalUsage(), 12)
         XCTAssertEqual(try store.fileCheckpoint(fileID: fileID)?.generation, 0)
+    }
+
+    func testCodexTruncationAndManualRebuildPreserveOtherProviderData() async throws {
+        let fixture = try CodexFixture.make(events: [
+            .sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 1_000, cached: 500, output: 100, reasoning: 20, plan: "plus")
+        ])
+        let store = try UsageStore(databaseURL: fixture.databaseURL)
+        let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+        _ = await importer.refresh(scope: .history)
+        try store.commit(ImportBatch(
+            provider: .antigravity,
+            file: FileCheckpoint(
+                fileID: "agy-file", deviceID: 1, inode: 2, path: "/synthetic/agy.jsonl",
+                fileSize: 1, committedOffset: 1, generation: 0, threadID: "agy:thread",
+                lastRecordAtMilliseconds: 1_000, lastSuccessAtMilliseconds: 1_000,
+                formatStatus: "supported", lastError: nil
+            ),
+            usageEvents: [StoredUsageEvent(
+                fingerprint: "agy-usage", observedAtMilliseconds: 1_000, threadID: "agy:thread",
+                sourceKind: .antigravityOrca, model: "synthetic-model",
+                plan: PlanResolution(kind: .antigravityLocalBudget, rawValue: nil, isInferred: false),
+                usage: TokenUsageDelta(uncachedInput: 200, cachedInput: 0, visibleOutput: 0, reasoning: 0),
+                sourceFileID: "agy-file", sourceOffset: 1
+            )],
+            quotaEvents: [], stateEvents: [], sessions: [], threadCheckpoints: []
+        ))
+        try fixture.replace(events: [
+            .sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 10, cached: 4, output: 2, reasoning: 1, plan: nil, second: 8)
+        ])
+
+        let refreshed = await importer.refresh(scope: .history)
+        XCTAssertTrue(refreshed.isSuccessful, "\(refreshed.issues)")
+        XCTAssertEqual(try store.totalUsage(), 212)
+        XCTAssertNotNil(try store.fileCheckpoint(fileID: "agy-file"))
+
+        let rebuilt = await importer.rebuildFromLocalData()
+        XCTAssertTrue(rebuilt.isSuccessful, "\(rebuilt.issues)")
+        XCTAssertEqual(try store.totalUsage(), 212)
+        XCTAssertEqual(Set(try store.usageEvents().map(\.provider)), [.codex, .antigravity])
+        XCTAssertNotNil(try store.fileCheckpoint(fileID: "agy-file"))
     }
 
     func testExplicitPlanSurvivesImporterRestartWhenLaterSnapshotOmitsPlan() async throws {

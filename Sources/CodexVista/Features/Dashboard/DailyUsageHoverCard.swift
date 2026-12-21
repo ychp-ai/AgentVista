@@ -5,6 +5,7 @@ struct DailyUsageHoverCard: View {
     let dateText: String
     @Binding var showsModelDetails: Bool
     var isExpanded = false
+    var showsCodexQuota = true
     @State private var showsQuotaChanges = false
 
     var body: some View {
@@ -26,8 +27,12 @@ struct DailyUsageHoverCard: View {
         .shadow(color: CodexVistaTheme.dashboardShadow, radius: 7, y: 3)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
-            "\(dateText)，总 Token \(usage.total)，额度消耗 \(usage.quotaConsumption.formatted)，输入 \(usage.uncachedInput)（\(tokenShare(usage.uncachedInput))），缓存 \(usage.cachedInput)（\(tokenShare(usage.cachedInput))），输出 \(usage.output)（\(tokenShare(usage.output))），推理 \(usage.reasoning)（\(tokenShare(usage.reasoning))）\(costAccessibilityDescription)"
+            "\(dateText)，总 Token \(usage.total)\(quotaAccessibilityDescription)，输入 \(usage.uncachedInput)（\(tokenShare(usage.uncachedInput))），缓存 \(usage.cachedInput)（\(tokenShare(usage.cachedInput))），输出 \(usage.output)（\(tokenShare(usage.output))），推理 \(usage.reasoning)（\(tokenShare(usage.reasoning))）\(costAccessibilityDescription)"
         )
+    }
+
+    private var quotaAccessibilityDescription: String {
+        showsCodexQuota ? "，Codex 额度消耗 \(usage.quotaConsumption.formatted)" : ""
     }
 
     private var cardContent: some View {
@@ -40,7 +45,8 @@ struct DailyUsageHoverCard: View {
                     Button("完整明细", systemImage: "arrow.up.right.square") {
                         DetailReadingWindowController.shared.show(title: "\(dateText) · 用量明细") {
                             DailyUsageHoverCard(usage: usage, dateText: dateText,
-                                               showsModelDetails: .constant(true), isExpanded: true)
+                                               showsModelDetails: .constant(true), isExpanded: true,
+                                               showsCodexQuota: showsCodexQuota)
                         }
                     }
                     .buttonStyle(.plain)
@@ -60,14 +66,16 @@ struct DailyUsageHoverCard: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                 Spacer(minLength: 8)
-                Text("额度消耗")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(CodexVistaTheme.dashboardMutedText)
-                Text(usage.quotaConsumption.formatted)
-                    .font(CodexVistaTheme.metricFont(size: 15))
-                    .foregroundStyle(CodexVistaTheme.dashboardAccent)
-                    .monospacedDigit()
-                    .help(QuotaConsumption.help)
+                if showsCodexQuota {
+                    Text("Codex 额度消耗")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                    Text(usage.quotaConsumption.formatted)
+                        .font(CodexVistaTheme.metricFont(size: 15))
+                        .foregroundStyle(CodexVistaTheme.dashboardAccent)
+                        .monospacedDigit()
+                        .help(QuotaConsumption.help)
+                }
             }
             .padding(.bottom, 5)
 
@@ -82,7 +90,7 @@ struct DailyUsageHoverCard: View {
             )
             .padding(.vertical, 5)
 
-            if let statistics = usage.quotaStatistics {
+            if showsCodexQuota, let statistics = usage.quotaStatistics {
                 Divider()
                 HStack {
                     Text("7 天额度 · 平均每 1%")
@@ -165,7 +173,7 @@ struct DailyUsageHoverCard: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                 } else if usage.referencePricedModelCount > 0 {
-                    Text("参考估算 · \(usage.referencePricedModelCount) 个模型按 GPT-5.5 参考价")
+                    Text("参考估算 · \(usage.referencePricedModelCount) 个模型使用参考单价")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(CodexVistaTheme.dashboardMutedText)
                 }
@@ -203,7 +211,7 @@ struct DailyUsageHoverCard: View {
                     }
                     .padding(.vertical, 5)
                 }
-                Text("API 等值估算，不代表 Codex 实际账单。")
+                Text("API 等值估算，不代表订阅实际账单。")
                     .font(.system(size: 11))
                     .foregroundStyle(CodexVistaTheme.dashboardMutedText)
             }
@@ -253,7 +261,7 @@ struct DailyUsageHoverCard: View {
             ? "，\(usage.unpricedModelCount) 个模型未定价"
             : ""
         let referenceDescription = usage.referencePricedModelCount > 0
-            ? "，\(usage.referencePricedModelCount) 个模型采用 GPT-5.5 参考价"
+            ? "，\(usage.referencePricedModelCount) 个模型采用参考单价"
             : ""
         let cost = ModelCostFormatter.usd(
             estimatedCostUSD,

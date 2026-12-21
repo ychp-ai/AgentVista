@@ -69,24 +69,64 @@ final class SQLiteDatabase {
     }
 
     func query(sql: String, bindings: [SQLiteValue] = []) throws -> [[String: SQLiteValue]] {
+        try mapQuery(sql: sql, bindings: bindings) { $0 }
+    }
+
+    func mapQuery<T>(
+        sql: String,
+        bindings: [SQLiteValue] = [],
+        transform: ([String: SQLiteValue]) throws -> T
+    ) throws -> [T] {
+        var rows: [T] = []
+        try forEachRow(sql: sql, bindings: bindings) { row in
+            rows.append(try transform(row))
+            return true
+        }
+        return rows
+    }
+
+    func firstMappedQuery<T>(
+        sql: String,
+        bindings: [SQLiteValue] = [],
+        transform: ([String: SQLiteValue]) throws -> T?
+    ) throws -> T? {
+        var result: T?
+        try forEachRow(sql: sql, bindings: bindings) { row in
+            result = try transform(row)
+            return result == nil
+        }
+        return result
+    }
+
+    private func forEachRow(
+        sql: String,
+        bindings: [SQLiteValue],
+        body: ([String: SQLiteValue]) throws -> Bool
+    ) throws {
         let statement = try prepare(sql: sql)
         defer { sqlite3_finalize(statement) }
 
         try bind(bindings, to: statement, sql: sql)
-        var rows: [[String: SQLiteValue]] = []
+        var columns: [(index: Int32, name: String)] = []
 
         while true {
             let result = sqlite3_step(statement)
             switch result {
             case SQLITE_ROW:
-                var row: [String: SQLiteValue] = [:]
-                for column in 0..<sqlite3_column_count(statement) {
-                    guard let namePointer = sqlite3_column_name(statement, column) else { continue }
-                    row[String(cString: namePointer)] = value(statement: statement, column: column)
+                if columns.isEmpty {
+                    for column in 0..<sqlite3_column_count(statement) {
+                        guard let namePointer = sqlite3_column_name(statement, column) else { continue }
+                        columns.append((column, String(cString: namePointer)))
+                    }
                 }
-                rows.append(row)
+                var row: [String: SQLiteValue] = [:]
+                row.reserveCapacity(columns.count)
+                for column in columns {
+                    row[column.name] = value(statement: statement, column: column.index)
+                }
+                if try !body(row) { return }
             case SQLITE_DONE:
-                return rows
+                return
             default:
                 throw error(code: result, sql: sql)
             }

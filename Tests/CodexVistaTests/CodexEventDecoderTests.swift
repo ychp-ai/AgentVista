@@ -202,6 +202,39 @@ final class CodexEventDecoderTests: XCTestCase {
         XCTAssertNil(try decoder.decode(line: Data(message.utf8)))
     }
 
+    func testStatisticsDecoderSkipsActivityPayloadWithoutHidingMalformedRecords() throws {
+        let responseWithUnexpectedPayload = Data(#"{"type":"response_item","payload":false}"#.utf8)
+        XCTAssertNil(try decoder.decodeForStatistics(line: responseWithUnexpectedPayload))
+        XCTAssertThrowsError(try decoder.decode(line: responseWithUnexpectedPayload))
+        XCTAssertThrowsError(try decoder.decodeForStatistics(line: Data(#"{"type":"response_item","payload":"#.utf8)))
+
+        let token = Data(#"{"timestamp":"2026-07-14T06:55:23.433Z","type":"event_msg","payload":{"type":"token_count"}}"#.utf8)
+        XCTAssertEqual(try decoder.decodeForStatistics(line: token), try decoder.decode(line: token))
+        let invalidTimestamp = Data(#"{"timestamp":"invalid","type":"event_msg","payload":{"type":"token_count"}}"#.utf8)
+        XCTAssertThrowsError(try decoder.decodeForStatistics(line: invalidTimestamp))
+    }
+
+    func testSharedTimestampParserHandlesConcurrentFormats() async throws {
+        let parser = CodexTimestampParser()
+        let expected = try XCTUnwrap(parser.date(from: "2026-07-14T06:55:00.000Z"))
+        let succeeded = await withTaskGroup(of: Bool.self, returning: Bool.self) { group in
+            for _ in 0..<16 {
+                group.addTask {
+                    for _ in 0..<50 {
+                        guard parser.date(from: "2026-07-14T06:55:00.000Z") == expected,
+                              parser.date(from: "2026-07-14T06:55:00Z", allowWholeSeconds: true) == expected,
+                              parser.date(from: "2026-07-14T06:55:00Z") == nil else { return false }
+                    }
+                    return true
+                }
+            }
+            var allSucceeded = true
+            for await result in group { allSucceeded = allSucceeded && result }
+            return allSucceeded
+        }
+        XCTAssertTrue(succeeded)
+    }
+
     func testDecodesDirectToolCallAndCanonicalizesLoadedLocalSkill() throws {
         let data = try responseItem(
             type: "function_call",

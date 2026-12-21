@@ -43,12 +43,16 @@ struct UsageReminderConfiguration: Equatable, Sendable {
             thresholds.insert(.five)
         }
 
+        var quotas: Set<UsageReminderQuota> = []
+        if defaults.boolValue(forKey: AppPreferenceKeys.weeklyReminderEnabled, default: true) {
+            quotas.insert(.weekly)
+        }
         return UsageReminderConfiguration(
             isEnabled: defaults.boolValue(
                 forKey: AppPreferenceKeys.usageRemindersEnabled,
                 default: false
             ),
-            quotas: [.weekly],
+            quotas: quotas,
             thresholds: thresholds.isEmpty ? UsageReminderThreshold.defaultValues : thresholds
         )
     }
@@ -62,6 +66,8 @@ struct UsageReminderCheckpoint: Codable, Equatable, Sendable {
         var deliveredThresholds: Set<Int>
         var lastObservedAtMilliseconds: Int64
         var lastRemaining: Double
+        // Optional for compatibility with existing v1 checkpoints.
+        var lastDeliveredAtByThreshold: [String: Int64]? = nil
     }
 
     var version: Int
@@ -131,13 +137,10 @@ enum UsageReminderEvaluator {
             guard let snapshot = snapshots[quota],
                   snapshot.remaining.isFinite,
                   (0...1).contains(snapshot.remaining),
-                  let resetsAt = snapshot.resetsAt,
-                  resetsAt > now,
                   let observedAt = snapshot.observedAt else {
                 continue
             }
 
-            let resetMilliseconds = milliseconds(resetsAt)
             let observedMilliseconds = milliseconds(observedAt)
             let previous = baseline.quotas[quota.rawValue]
             if let previous,
@@ -145,9 +148,25 @@ enum UsageReminderEvaluator {
                 continue
             }
 
+            // An empty sliding window is fully recovered and has no next expiry.
+            // Record that recovery so a later rapid drop can rearm the thresholds.
+            if quota == .fiveHour, snapshot.remaining == 1, snapshot.resetsAt == nil {
+                if var recovered = previous {
+                    recovered.deliveredThresholds.removeAll()
+                    recovered.lastObservedAtMilliseconds = observedMilliseconds
+                    recovered.lastRemaining = snapshot.remaining
+                    baseline.quotas[quota.rawValue] = recovered
+                    delivered.quotas[quota.rawValue] = recovered
+                }
+                continue
+            }
+            guard let resetsAt = snapshot.resetsAt, resetsAt > now else { continue }
+            let resetMilliseconds = milliseconds(resetsAt)
+
             var baselineState: UsageReminderCheckpoint.QuotaState
-            if let previous, previous.resetsAtMilliseconds == resetMilliseconds {
+            if let previous, quota == .fiveHour || previous.resetsAtMilliseconds == resetMilliseconds {
                 baselineState = previous
+                baselineState.resetsAtMilliseconds = resetMilliseconds
                 baselineState.lastObservedAtMilliseconds = max(
                     previous.lastObservedAtMilliseconds,
                     observedMilliseconds
@@ -161,12 +180,23 @@ enum UsageReminderEvaluator {
                     lastRemaining: snapshot.remaining
                 )
             }
+            if quota == .fiveHour {
+                // Rearm only after recovering one percentage point above each threshold.
+                // Reset timestamps move continuously for a sliding window and are not cycle IDs.
+                baselineState.deliveredThresholds = Set(baselineState.deliveredThresholds.filter {
+                    snapshot.remaining <= Double($0) / 100 + 0.01
+                })
+            }
             baseline.quotas[quota.rawValue] = baselineState
             delivered.quotas[quota.rawValue] = baselineState
 
             let reached = configuration.thresholds.filter { threshold in
-                snapshot.remaining <= Double(threshold.rawValue) / 100
-                    && !baselineState.deliveredThresholds.contains(threshold.rawValue)
+                guard snapshot.remaining <= Double(threshold.rawValue) / 100,
+                      !baselineState.deliveredThresholds.contains(threshold.rawValue) else { return false }
+                guard quota == .fiveHour,
+                      let previousDelivery = baselineState.lastDeliveredAtByThreshold?[String(threshold.rawValue)] else { return true }
+                // One hour per threshold avoids notification bursts after rapid oscillations.
+                return Double(observedMilliseconds) - Double(previousDelivery) >= 3_600_000
             }
             guard let mostUrgent = reached.min(by: { $0.rawValue < $1.rawValue }) else {
                 continue
@@ -178,6 +208,13 @@ enum UsageReminderEvaluator {
                     .filter { $0.rawValue >= mostUrgent.rawValue }
                     .map(\.rawValue)
             )
+            if quota == .fiveHour {
+                var times = deliveredState.lastDeliveredAtByThreshold ?? [:]
+                for threshold in UsageReminderThreshold.allCases where threshold.rawValue >= mostUrgent.rawValue {
+                    times[String(threshold.rawValue)] = observedMilliseconds
+                }
+                deliveredState.lastDeliveredAtByThreshold = times
+            }
             delivered.quotas[quota.rawValue] = deliveredState
             events.append(UsageReminderEvent(
                 quota: quota,
@@ -237,9 +274,18 @@ struct UsageReminderNotification: Equatable, Sendable {
         identifier = Self.identifierPrefix + "." + ordered.map {
             "\($0.quota.rawValue)-\($0.resetsAtMilliseconds)-\($0.threshold.rawValue)"
         }.joined(separator: ".")
-        title = "Codex 额度提醒"
+        if ordered.allSatisfy({ $0.quota == .weekly }) {
+            title = "Codex 额度提醒"
+        } else if ordered.allSatisfy({ $0.quota == .fiveHour }) {
+            title = "Antigravity 额度提醒"
+        } else {
+            title = "额度提醒"
+        }
         body = ordered.map {
-            "\($0.quota.title) 剩余 \($0.remainingPercent)%，\($0.resetDateText) 重置。"
+            if $0.quota == .fiveHour {
+                return "Antigravity 5H 剩余 \($0.remainingPercent)%，\($0.resetDateText) 重置。"
+            }
+            return "7d 剩余 \($0.remainingPercent)%，\($0.resetDateText) 重置。"
         }.joined(separator: "\n")
     }
 }

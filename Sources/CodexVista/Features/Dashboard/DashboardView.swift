@@ -52,35 +52,44 @@ struct DashboardView: View {
 
     var body: some View {
         Group {
-            switch store.state {
-            case .loading:
-                DashboardLoadingView()
-            case .loaded(let snapshot, _):
-                DashboardContentView(
-                    snapshot: snapshot
+            if store.selectedChannel == .noneSelected {
+                ContentUnavailableView(
+                    "未选择渠道",
+                    systemImage: "line.3.horizontal.decrease.circle",
+                    description: Text("选择 Codex 或 Antigravity 查看用量。")
                 )
-            case .empty:
-                unavailableView(
-                    "未检测到 Codex 数据",
-                    systemImage: "tray",
-                    description: "使用 Codex 后刷新即可在这里查看 Token 用量。"
+                .frame(
+                    minWidth: DashboardWindowLayout.baseExpandedContentSize.width,
+                    minHeight: DashboardWindowLayout.baseExpandedContentSize.height
                 )
-            case .stale(let snapshot, _, _):
-                DashboardContentView(
-                    snapshot: snapshot
-                )
-            case .failed(let message):
-                unavailableView(
-                    "暂时无法载入数据",
-                    systemImage: "exclamationmark.triangle",
-                    description: message
-                )
-            case .unsupported(let message):
-                unavailableView(
-                    "Codex 数据格式暂不兼容",
-                    systemImage: "doc.badge.ellipsis",
-                    description: message
-                )
+                .background(CodexVistaTheme.dashboardBackground)
+            } else {
+                switch store.state {
+                case .loading:
+                    DashboardLoadingView()
+                case .loaded(let snapshot, _):
+                    DashboardContentView(snapshot: snapshot)
+                case .empty:
+                    unavailableView(
+                        "未检测到本地数据",
+                        systemImage: "tray",
+                        description: "使用 Codex 或 Antigravity 后刷新即可查看 Token 用量。"
+                    )
+                case .stale(let snapshot, _, _):
+                    DashboardContentView(snapshot: snapshot)
+                case .failed(let message):
+                    unavailableView(
+                        "暂时无法载入数据",
+                        systemImage: "exclamationmark.triangle",
+                        description: message
+                    )
+                case .unsupported(let message):
+                    unavailableView(
+                        "Codex 数据格式暂不兼容",
+                        systemImage: "doc.badge.ellipsis",
+                        description: message
+                    )
+                }
             }
         }
         .task { await store.start() }
@@ -112,16 +121,19 @@ struct DashboardView: View {
     @ToolbarContentBuilder
     private var dashboardToolbarItems: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            UsageChannelButton(store: store, provider: .codex, compact: false)
+            UsageChannelButton(store: store, provider: .antigravity, compact: false)
+
             Button {
                 Task { await store.refresh() }
             } label: {
                 DashboardRefreshButtonLabel(
-                    isRefreshing: store.isRefreshing,
+                    isRefreshing: store.isRefreshing || store.isChannelLoading,
                     badge: refreshButtonBadge
                 )
                 .accessibilityHidden(true)
             }
-            .disabled(store.isRefreshing)
+            .disabled(store.isRefreshing || store.isChannelLoading)
             .keyboardShortcut("r", modifiers: .command)
             .accessibilityLabel(refreshButtonAccessibilityLabel)
             .accessibilityHint(refreshButtonHelp)
@@ -153,7 +165,7 @@ struct DashboardView: View {
     }
 
     private var refreshButtonBadge: DashboardRefreshBadge? {
-        guard !store.isRefreshing else { return nil }
+        guard !store.isRefreshing && !store.isChannelLoading else { return nil }
         if let refreshButtonStatus {
             return refreshButtonStatus.badge
         }
@@ -166,7 +178,10 @@ struct DashboardView: View {
 
     private var refreshButtonHelp: String {
         if store.isRefreshing {
-            return "正在重新读取本机 Codex 数据"
+            return "正在重新读取本机数据"
+        }
+        if store.isChannelLoading {
+            return "正在更新所选渠道的数据"
         }
         if let refreshButtonStatus {
             return refreshButtonStatus.buttonHelp
@@ -175,13 +190,16 @@ struct DashboardView: View {
         case .failed(let message), .unsupported(let message):
             "\(message) 点击重试刷新"
         case .loading, .loaded, .empty, .stale:
-            "刷新本机 Codex 数据"
+            "刷新本机数据"
         }
     }
 
     private var refreshButtonTooltipTitle: String {
         if store.isRefreshing {
             return "正在刷新"
+        }
+        if store.isChannelLoading {
+            return "正在更新渠道"
         }
         return switch store.state {
         case .loaded: "数据已刷新"
@@ -198,14 +216,17 @@ struct DashboardView: View {
 
     private var refreshButtonAccessibilityLabel: String {
         if store.isRefreshing {
-            return "正在刷新本机 Codex 数据"
+            return "正在刷新本机数据"
+        }
+        if store.isChannelLoading {
+            return "正在更新渠道数据"
         }
         return switch store.state {
         case .loaded(let snapshot, _): "\(snapshot.updatedText)，再次刷新"
         case .stale: "部分数据未刷新，重试"
         case .failed: "刷新失败，重试"
         case .unsupported: "数据格式不兼容，重试刷新"
-        case .loading, .empty: "刷新本机 Codex 数据"
+        case .loading, .empty: "刷新本机数据"
         }
     }
 
@@ -220,7 +241,7 @@ struct DashboardView: View {
             Text(description)
         } actions: {
             Button("刷新数据") { Task { await store.refresh() } }
-                .disabled(store.isRefreshing)
+                .disabled(store.isRefreshing || store.isChannelLoading)
             SettingsLink { Text("打开设置") }
         }
         .frame(
@@ -228,6 +249,72 @@ struct DashboardView: View {
             minHeight: DashboardWindowLayout.baseExpandedContentSize.height
         )
         .background(CodexVistaTheme.dashboardBackground)
+    }
+}
+
+struct UsageChannelPicker: View {
+    let store: DashboardStore
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            UsageChannelButton(store: store, provider: .codex, compact: compact)
+            UsageChannelButton(store: store, provider: .antigravity, compact: compact)
+        }
+        .fixedSize()
+    }
+}
+
+private struct UsageChannelButton: View {
+    let store: DashboardStore
+    let provider: UsageProvider
+    let compact: Bool
+
+    private var title: String {
+        provider == .codex ? "Codex" : "Antigravity"
+    }
+
+    private var selected: Bool {
+        store.selectedChannel.includes(provider)
+    }
+
+    var body: some View {
+        Button {
+            store.toggleChannel(provider)
+        } label: {
+            HStack(spacing: 4) {
+                if provider == .codex {
+                    Image("CodexIcon")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 13, height: 13)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+            }
+            .font(.system(size: compact ? 10 : 11, weight: .medium))
+            .foregroundStyle(selected ? CodexVistaTheme.dashboardAccent : CodexVistaTheme.dashboardMutedText)
+            .padding(.horizontal, compact ? 6 : 8)
+            .frame(height: 26)
+            .background(selected ? CodexVistaTheme.dashboardAccent.opacity(0.13) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(selected ? CodexVistaTheme.dashboardAccent.opacity(0.55)
+                            : CodexVistaTheme.dashboardBorder, lineWidth: 0.8)
+            }
+            .opacity(selected ? 1 : 0.7)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: title + "渠道"))
+        .accessibilityValue(selected ? "已选中" : "未选中")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("usage-channel-\(provider.rawValue)")
+        .help(selected ? "取消选择 \(title)" : "选择 \(title)")
     }
 }
 
@@ -297,7 +384,7 @@ private struct DashboardLoadingView: View {
         )
         .foregroundStyle(CodexVistaTheme.dashboardPrimaryText)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在载入 Codex 本地统计")
+        .accessibilityLabel("正在载入本地统计")
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
@@ -615,8 +702,57 @@ final class DashboardWindowSizingView: NSView {
     }
 }
 
+struct DashboardQuotaGroup: Identifiable {
+    let provider: UsageProvider
+    let quotas: [QuotaSnapshot]
+    let unavailableText: String?
+
+    var id: String { provider.rawValue }
+    var itemCount: Int { quotas.count + (unavailableText == nil ? 0 : 1) }
+
+    func limited(to maximum: Int) -> DashboardQuotaGroup {
+        DashboardQuotaGroup(
+            provider: provider,
+            quotas: Array(quotas.prefix(maximum)),
+            unavailableText: quotas.count < maximum ? unavailableText : nil
+        )
+    }
+
+    static func groups(
+        channel: UsageChannel,
+        quotas: [QuotaSnapshot],
+        showsWeekly: Bool
+    ) -> [DashboardQuotaGroup] {
+        [UsageProvider.codex, .antigravity].compactMap { provider in
+            guard channel.includes(provider) else { return nil }
+            let providerQuotas = quotas.filter { $0.provider == provider }
+            let unavailableText: String?
+            if provider == .antigravity && showsWeekly && !providerQuotas.contains(where: { $0.window == .weekly }) {
+                unavailableText = "7d 暂无额度数据"
+            } else if provider == .codex && providerQuotas.isEmpty {
+                unavailableText = "暂无额度数据"
+            } else {
+                unavailableText = nil
+            }
+            guard !providerQuotas.isEmpty || unavailableText != nil else { return nil }
+            return DashboardQuotaGroup(provider: provider, quotas: providerQuotas, unavailableText: unavailableText)
+        }
+    }
+}
+
+private struct DashboardQuotaContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 private struct DashboardContentView: View {
     let snapshot: DashboardSnapshot
+    @AppStorage(AppPreferenceKeys.showsFiveHourQuota) private var showsFiveHourQuota = true
+    @AppStorage(AppPreferenceKeys.showsWeeklyQuota) private var showsWeeklyQuota = true
+    @AppStorage(AppPreferenceKeys.antigravityPlan) private var antigravityPlanRaw = AntigravityPlanPreference.unspecified.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedRange = TrendRange.defaultRange
     @State private var selectedAnalyticsTab = DashboardAnalyticsTab.defaultTab
@@ -624,6 +760,28 @@ private struct DashboardContentView: View {
     @State private var selectedProjectRange = ActivityRange.defaultRange
     @State private var selectedPeriodID = "today"
     @State private var showsExpandedOverview = true
+    @State private var showsAllQuotas = false
+    @State private var allQuotaContentHeight: CGFloat = 0
+
+    private var visibleQuotas: [QuotaSnapshot] {
+        snapshot.visibleQuotas(showsFiveHour: showsFiveHourQuota, showsWeekly: showsWeeklyQuota)
+    }
+
+    private var quotaGroups: [DashboardQuotaGroup] {
+        DashboardQuotaGroup.groups(channel: snapshot.channel, quotas: visibleQuotas, showsWeekly: showsWeeklyQuota)
+    }
+
+    private var quotaUnavailableText: String {
+        if !showsFiveHourQuota && !showsWeeklyQuota { return "额度显示已关闭" }
+        return snapshot.channel.includes(.antigravity) ? "暂无 Antigravity 官方额度数据" : "暂无额度数据"
+    }
+
+    private var missingAntigravityWeeklyText: String? {
+        guard snapshot.channel.includes(.antigravity), showsWeeklyQuota,
+              !visibleQuotas.contains(where: { $0.provider == .antigravity && $0.window == .weekly })
+        else { return nil }
+        return "AGY 7d 暂无额度数据"
+    }
 
     private var hasSubscriptionCycle: Bool {
         snapshot.subscriptionCycle != nil
@@ -700,21 +858,29 @@ private struct DashboardContentView: View {
             HStack(spacing: 14) {
                 Label("剩余额度", systemImage: "gauge.with.dots.needle.50percent")
                     .font(CodexVistaTheme.headingFont(size: 12))
-                if snapshot.visibleQuotas.isEmpty {
-                    Text("暂无额度数据").foregroundStyle(CodexVistaTheme.dashboardMutedText)
-                }
-                ForEach(snapshot.visibleQuotas) { quota in
-                    HStack(spacing: 6) {
-                        Text("\(quota.compactTitle) · \(quota.remainingPercent)%")
-                            .font(CodexVistaTheme.metricFont(size: 16))
-                            .foregroundStyle(quotaColor(for: quota))
-                        Text("\(quota.resetText)重置")
-                            .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        if visibleQuotas.isEmpty {
+                            Text(quotaUnavailableText).foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                        }
+                        ForEach(visibleQuotas) { quota in
+                            HStack(spacing: 6) {
+                                Text("\(quota.compactTitle) · \(quota.remainingPercent)%")
+                                    .font(CodexVistaTheme.metricFont(size: 16))
+                                    .foregroundStyle(quotaColor(for: quota))
+                                Text("\(quota.resetText)\(quota.resetAction)")
+                                    .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                            }
+                            .monospacedDigit()
+                            .help(quota.sourceObservationDescription() ?? "本地观测额度")
+                            .accessibilityElement(children: .combine)
+                        }
+                        if !visibleQuotas.isEmpty, let missingAntigravityWeeklyText {
+                            Text(missingAntigravityWeeklyText)
+                                .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                        }
                     }
-                    .monospacedDigit()
-                    .accessibilityElement(children: .combine)
                 }
-                Spacer(minLength: 8)
                 if let period = selectedPeriod {
                     PeriodModelUsageControl(
                         periodTitle: period.title,
@@ -744,28 +910,32 @@ private struct DashboardContentView: View {
 
                 Spacer(minLength: 8)
 
-                quotaIdentityBadge
+                if visibleQuotas.isEmpty || (quotaGroups.count == 1 && quotaGroups[0].itemCount == 1) {
+                    quotaIdentityBadge
+                }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("额度使用，Codex，\(snapshot.planName) 套餐")
+            .accessibilityLabel("额度使用")
 
-            if snapshot.visibleQuotas.isEmpty {
+            if visibleQuotas.isEmpty {
                 ContentUnavailableView(
-                    "暂无额度数据",
+                    quotaUnavailableText,
                     systemImage: "chart.donut"
                 )
                 .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+            } else if quotaGroups.count > 1 || quotaGroups.first?.itemCount != 1 {
+                quotaGroupsOverview
             } else if CodexVistaTheme.isInk {
                 VStack(spacing: 8) {
-                    ForEach(snapshot.visibleQuotas) { quota in
-                        CodexVistaInkQuota(quota: quota, compact: snapshot.visibleQuotas.count > 1)
+                    ForEach(visibleQuotas) { quota in
+                        CodexVistaInkQuota(quota: quota, compact: visibleQuotas.count > 1)
                     }
                     Spacer(minLength: 4)
                     quotaResetList
                         .padding(.horizontal, 20)
                         .padding(.top, 6)
                     CodexVistaInkPainting()
-                        .frame(height: snapshot.visibleQuotas.count > 1 ? 44 : 68)
+                        .frame(height: visibleQuotas.count > 1 ? 44 : 68)
                         .overlay(alignment: .bottomTrailing) {
                             CodexVistaInkSeal().padding(.trailing, 4).padding(.bottom, 2)
                         }
@@ -774,7 +944,7 @@ private struct DashboardContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if CodexVistaTheme.skin == .xianxia {
                 VStack(spacing: 16) {
-                    CodexVistaXianxiaQuota(quotas: snapshot.visibleQuotas)
+                    CodexVistaXianxiaQuota(quotas: visibleQuotas)
                     quotaResetList
                         .padding(.top, 10)
                         .overlay(alignment: .top) {
@@ -800,43 +970,236 @@ private struct DashboardContentView: View {
         }
     }
 
-    private var quotaIdentityBadge: some View {
-        HStack(spacing: 6) {
-            Image("CodexIcon")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 18, height: 18)
-                .accessibilityHidden(true)
+    private var quotaGroupsOverview: some View {
+        let maxItems = quotaGroups.map(\.itemCount).max() ?? 0
+        return ViewThatFits(in: .vertical) {
+            quotaGroupList(quotaGroups)
 
-            Circle()
-                .fill(Color.green)
-                .frame(width: 5, height: 5)
-                .accessibilityHidden(true)
+            if maxItems > 2 {
+                quotaGroupList(quotaGroups.map { $0.limited(to: 2) }, showsMore: true)
+            }
+            if maxItems > 1 {
+                quotaGroupList(quotaGroups.map { $0.limited(to: 1) }, showsMore: true)
+            }
 
-            Text("Codex · \(snapshot.planName)")
-                .lineLimit(1)
+            // Keep the entry point available even at unusually large text sizes.
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(quotaGroups) { group in
+                    quotaGroupHeader(group.provider)
+                }
+                moreQuotasButton
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .font(.system(size: 10, weight: .medium))
-        .foregroundStyle(CodexVistaTheme.dashboardMutedText)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(CodexVistaTheme.dashboardControlBackground, in: Capsule())
-        .overlay {
-            Capsule()
-                .stroke(CodexVistaTheme.dashboardBorder.opacity(0.7), lineWidth: 0.7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func quotaGroupList(_ groups: [DashboardQuotaGroup], showsMore: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            quotaGroupCards(groups)
+            if showsMore {
+                moreQuotasButton
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func quotaGroupCards(_ groups: [DashboardQuotaGroup]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(groups) { group in
+                VStack(alignment: .leading, spacing: 7) {
+                    quotaGroupHeader(group.provider)
+                    ForEach(group.quotas) { quota in
+                        quotaProgressRow(quota)
+                    }
+                    if let unavailableText = group.unavailableText {
+                        Text(unavailableText)
+                            .font(.system(size: 10))
+                            .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(CodexVistaTheme.dashboardControlBackground.opacity(0.45),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(CodexVistaTheme.dashboardBorder.opacity(0.7), lineWidth: 0.7)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func quotaGroupHeader(_ provider: UsageProvider) -> some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let title = provider == .codex
+                ? "Codex · \(snapshot.planName)"
+                : AntigravityPlanPreference.resolved(from: antigravityPlanRaw).providerLabel(
+                    "Antigravity", inference: snapshot.antigravityPlanInference, at: context.date
+                )
+            HStack(spacing: 6) {
+                if provider == .codex {
+                    Image("CodexIcon")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "sparkles")
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(title)
+            }
+            .foregroundStyle(CodexVistaTheme.dashboardPrimaryText)
+            .accessibilityElement(children: .combine)
         }
     }
 
+    private var moreQuotasButton: some View {
+        Button {
+            showsAllQuotas.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Text("更多")
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(CodexVistaTheme.dashboardAccent)
+        .accessibilityLabel("查看全部渠道额度")
+        .popover(isPresented: $showsAllQuotas, arrowEdge: .trailing) {
+            allQuotasPopover
+        }
+    }
+
+    private var allQuotasPopover: some View {
+        let screenHeight = NSScreen.main?.visibleFrame.height ?? 700
+        let maxContentHeight = min(420, max(180, screenHeight - 180))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("全部渠道额度")
+                    .font(CodexVistaTheme.headingFont(size: 14))
+                Spacer()
+                Button {
+                    showsAllQuotas = false
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                .accessibilityLabel("关闭额度详情")
+            }
+            Divider()
+            ScrollView(.vertical) {
+                quotaGroupCards(quotaGroups)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: DashboardQuotaContentHeightKey.self, value: geometry.size.height)
+                        }
+                    }
+            }
+            .frame(height: min(allQuotaContentHeight > 0 ? allQuotaContentHeight : 180, maxContentHeight))
+            .onPreferenceChange(DashboardQuotaContentHeightKey.self) { height in
+                if abs(allQuotaContentHeight - height) > 0.5 {
+                    allQuotaContentHeight = height
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 340)
+        .foregroundStyle(CodexVistaTheme.dashboardPrimaryText)
+        .background(CodexVistaTheme.dashboardSurfaceStrong)
+    }
+
+    private var quotaIdentityBadge: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let identity = quotaIdentity(at: context.date)
+            HStack(spacing: 6) {
+                if visibleQuotas.contains(where: { $0.provider == .codex }) {
+                    Image("CodexIcon")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 18, height: 18)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "sparkles")
+                        .accessibilityHidden(true)
+                }
+
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 5, height: 5)
+                    .accessibilityHidden(true)
+
+                Text(identity)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .help(identity)
+            }
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(CodexVistaTheme.dashboardControlBackground, in: Capsule())
+            .overlay {
+                Capsule()
+                    .stroke(CodexVistaTheme.dashboardBorder.opacity(0.7), lineWidth: 0.7)
+            }
+        }
+    }
+
+    private func quotaIdentity(at date: Date) -> String {
+        let hasCodex = visibleQuotas.contains { $0.provider == .codex }
+        let hasAGY = visibleQuotas.contains { $0.provider == .antigravity }
+        let agyPlan = AntigravityPlanPreference.resolved(from: antigravityPlanRaw)
+        let shortLabel = agyPlan.providerLabel("AGY", inference: snapshot.antigravityPlanInference, at: date)
+        let longLabel = agyPlan.providerLabel("Antigravity", inference: snapshot.antigravityPlanInference, at: date)
+        if hasCodex && hasAGY { return "Codex · \(snapshot.planName) / \(shortLabel)" }
+        if hasAGY { return longLabel }
+        if !hasCodex && snapshot.channel.includes(.antigravity) { return longLabel }
+        return "Codex · \(snapshot.planName)"
+    }
+
     private func quotaColor(for quota: QuotaSnapshot) -> Color {
-        quota.id == "7d" ? CodexVistaTheme.dashboardAccent : CodexVistaTheme.dashboardAccentSecondary
+        quota.provider == .codex ? CodexVistaTheme.dashboardAccent : CodexVistaTheme.dashboardAccentSecondary
+    }
+
+    private func quotaProgressRow(_ quota: QuotaSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(quota.compactTitle).font(.system(size: 11, weight: .semibold))
+                Spacer()
+                Text("\(quota.remainingPercent)%")
+                    .font(CodexVistaTheme.metricFont(size: 15))
+                    .foregroundStyle(quotaColor(for: quota))
+            }
+            ProgressView(value: quota.remaining).tint(quotaColor(for: quota)).controlSize(.mini)
+            Text(["\(quota.resetText)\(quota.resetAction)", quota.sourceObservationDescription()]
+                .compactMap { $0 }.joined(separator: " · "))
+                .font(.system(size: 9))
+                .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
     private var quotaRingGroup: some View {
         if CodexVistaTheme.skin == .cyber {
             VStack(spacing: 10) {
-                ForEach(snapshot.visibleQuotas) { quota in
-                    CodexVistaCyberQuota(quota: quota, compact: snapshot.visibleQuotas.count > 1)
+                ForEach(visibleQuotas) { quota in
+                    CodexVistaCyberQuota(quota: quota, compact: visibleQuotas.count > 1)
                 }
             }
         } else {
@@ -846,7 +1209,7 @@ private struct DashboardContentView: View {
 
     private var instrumentQuotaRingGroup: some View {
         ZStack {
-            ForEach(snapshot.visibleQuotas) { quota in
+            ForEach(visibleQuotas) { quota in
                 quotaRing(
                     quota,
                     diameter: quotaDiameter(for: quota),
@@ -855,14 +1218,14 @@ private struct DashboardContentView: View {
                 )
             }
 
-            if snapshot.visibleQuotas.count == 1,
-               let quota = snapshot.visibleQuotas.first {
+            if visibleQuotas.count == 1,
+               let quota = visibleQuotas.first {
                 quotaCenterLabel(quota)
             } else {
-                if let weeklyQuota = snapshot.weeklyQuota {
+                if let weeklyQuota = visibleQuotas.first(where: { $0.id == "7d" }) {
                     quotaCenterLabel(weeklyQuota)
                 }
-                if let fiveHourQuota = snapshot.fiveHourQuota {
+                if let fiveHourQuota = visibleQuotas.first(where: { $0.id == "5h" }) {
                     quotaOuterLabel(fiveHourQuota)
                         .offset(y: -56)
                 }
@@ -874,12 +1237,12 @@ private struct DashboardContentView: View {
     }
 
     private func quotaDiameter(for quota: QuotaSnapshot) -> CGFloat {
-        guard snapshot.visibleQuotas.count > 1 else { return 112 }
+        guard visibleQuotas.count > 1 else { return 112 }
         return quota.id == "5h" ? 112 : 86
     }
 
     private func quotaLineWidth(for quota: QuotaSnapshot) -> CGFloat {
-        guard snapshot.visibleQuotas.count > 1 else { return 6 }
+        guard visibleQuotas.count > 1 else { return 6 }
         return quota.id == "5h" ? 4.5 : 6.5
     }
 
@@ -949,14 +1312,27 @@ private struct DashboardContentView: View {
 
     private var quotaResetList: some View {
         VStack(spacing: 0) {
-            ForEach(snapshot.visibleQuotas) { quota in
+            ForEach(visibleQuotas) { quota in
                 quotaResetRow(quota, color: quotaColor(for: quota))
+                if let observation = quota.observationSource == nil ? nil : quota.sourceObservationDescription() {
+                    Text(observation)
+                        .font(.system(size: 9))
+                        .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
 
-                if quota.id != snapshot.visibleQuotas.last?.id {
+                if quota.id != visibleQuotas.last?.id {
                     Rectangle()
                         .fill(CodexVistaTheme.dashboardBorder)
                         .frame(height: 1)
                 }
+            }
+            if let missingAntigravityWeeklyText {
+                Text(missingAntigravityWeeklyText)
+                    .font(.caption2)
+                    .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+                    .padding(.top, 5)
             }
         }
         .frame(maxWidth: 200)
@@ -968,7 +1344,7 @@ private struct DashboardContentView: View {
                 .fill(color)
                 .frame(width: 6, height: 6)
 
-            Text("\(quota.compactTitle) 重置")
+            Text("\(quota.compactTitle) \(quota.resetAction)")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(CodexVistaTheme.dashboardPrimaryText.opacity(0.8))
 
@@ -981,7 +1357,8 @@ private struct DashboardContentView: View {
         }
         .frame(height: 22)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(quota.compactTitle) 重置 \(quota.resetText)")
+        .accessibilityLabel("\(quota.compactTitle) \(quota.resetAction) \(quota.resetText)")
+        .help(quota.sourceObservationDescription() ?? "本地观测额度")
     }
 
     private var selectedPeriod: PeriodUsage? {
@@ -1011,8 +1388,10 @@ private struct DashboardContentView: View {
                             }
                         }
                         Spacer(minLength: 0)
-                        summaryMetric("额度消耗", value: period.quotaConsumption.formatted)
-                            .help(QuotaConsumption.help)
+                        if snapshot.channel.includes(.codex) {
+                            summaryMetric("Codex 额度消耗", value: period.quotaConsumption.formatted)
+                                .help(QuotaConsumption.help)
+                        }
                         PeriodModelUsageControl(
                             periodTitle: period.title,
                             periodSubtitle: period.id == "subscriptionCycle"
@@ -1127,7 +1506,11 @@ private struct DashboardContentView: View {
             Group {
                 switch selectedAnalyticsTab {
                 case .todayTasks:
-                    TodayTaskPanel(ranking: snapshot.workspaceUsage.today, quotaConsumption: snapshot.todayQuotaConsumption)
+                    TodayTaskPanel(
+                        ranking: snapshot.workspaceUsage.today,
+                        quotaConsumption: snapshot.todayQuotaConsumption,
+                        showsCodexQuota: snapshot.channel.includes(.codex)
+                    )
                 case .trend:
                     trendRow
                 case .activity:
@@ -1259,7 +1642,8 @@ private struct DashboardContentView: View {
 
     private var trendRow: some View {
         HStack(spacing: 14) {
-            UsageCalendarPanel(usage: snapshot.dailyUsage, isEmbedded: true)
+            UsageCalendarPanel(usage: snapshot.dailyUsage, isEmbedded: true,
+                               showsCodexQuota: snapshot.channel.includes(.codex))
                 .frame(width: 300)
                 .padding(.horizontal, 4)
             trendPanel
@@ -1284,7 +1668,8 @@ private struct DashboardContentView: View {
                 usage: selectedUsage,
                 showsXAxis: selectedRange.showsXAxis,
                 modelNames: Array(Set((snapshot.dailyUsage + snapshot.subscriptionCycleUsage)
-                    .flatMap { $0.modelEntries.map(\.model) })).sorted()
+                    .flatMap { $0.modelEntries.map(\.model) })).sorted(),
+                showsCodexQuota: snapshot.channel.includes(.codex)
             )
             .id(selectedRange)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1306,8 +1691,10 @@ private struct DashboardContentView: View {
             summaryMetric("总计", value: TokenFormatter.compact(selectedTotal))
             summaryMetric(selectedRange == .subscriptionCycles ? "周期均值" : "日均",
                          value: TokenFormatter.compact(selectedAverage))
-            summaryMetric("额度消耗", value: QuotaConsumption.total(in: selectedUsage).formatted)
-                .help(QuotaConsumption.help)
+            if snapshot.channel.includes(.codex) {
+                summaryMetric("Codex 额度消耗", value: QuotaConsumption.total(in: selectedUsage).formatted)
+                    .help(QuotaConsumption.help)
+            }
         }
         .fixedSize()
     }

@@ -72,11 +72,12 @@ final class UsageReminderEvaluatorTests: XCTestCase {
     }
 
     func testNewResetCycleRearmsButOlderObservationIsIgnored() {
-        let first = evaluate(remaining: 0.19)
+        let first = evaluate(remaining: 0.19, kind: .weekly)
         let sameCycleRecovery = evaluate(
             remaining: 0.80,
             observedOffset: 60,
-            checkpoint: first.deliveredCheckpoint
+            checkpoint: first.deliveredCheckpoint,
+            kind: .weekly
         )
         XCTAssertTrue(sameCycleRecovery.events.isEmpty)
 
@@ -84,7 +85,8 @@ final class UsageReminderEvaluatorTests: XCTestCase {
             remaining: 0.19,
             observedOffset: 120,
             resetOffset: 14_400,
-            checkpoint: sameCycleRecovery.deliveredCheckpoint
+            checkpoint: sameCycleRecovery.deliveredCheckpoint,
+            kind: .weekly
         )
         XCTAssertEqual(newCycle.events.map(\.threshold), [.twenty])
 
@@ -92,7 +94,8 @@ final class UsageReminderEvaluatorTests: XCTestCase {
             remaining: 0.04,
             observedOffset: 30,
             resetOffset: 18_000,
-            checkpoint: newCycle.deliveredCheckpoint
+            checkpoint: newCycle.deliveredCheckpoint,
+            kind: .weekly
         )
         XCTAssertTrue(older.events.isEmpty)
         XCTAssertEqual(older.baselineCheckpoint, newCycle.deliveredCheckpoint)
@@ -117,10 +120,10 @@ final class UsageReminderEvaluatorTests: XCTestCase {
         let notification = try XCTUnwrap(UsageReminderNotification(events: evaluation.events))
 
         XCTAssertEqual(evaluation.events.map(\.quota), [.fiveHour, .weekly])
-        XCTAssertEqual(notification.title, "Codex 额度提醒")
+        XCTAssertEqual(notification.title, "额度提醒")
         XCTAssertEqual(
             notification.body,
-            "5H 剩余 19%，1月12日 14:46 重置。\n7d 剩余 9%，1月12日 14:46 重置。"
+            "Antigravity 5H 剩余 19%，1月12日 14:46 重置。\n7d 剩余 9%，1月12日 14:46 重置。"
         )
         XCTAssertFalse(notification.body.contains("后重置"))
         XCTAssertTrue(notification.identifier.hasPrefix(UsageReminderNotification.identifierPrefix))
@@ -140,22 +143,77 @@ final class UsageReminderEvaluatorTests: XCTestCase {
         )
     }
 
+    func testSlidingResetMovementDoesNotRepeatButLowerThresholdStillFires() {
+        let first = evaluate(remaining: 0.19)
+        let shifted = evaluate(remaining: 0.19, observedOffset: 60, resetOffset: 3_900,
+                               checkpoint: first.deliveredCheckpoint)
+        XCTAssertTrue(shifted.events.isEmpty)
+        let lower = evaluate(remaining: 0.09, observedOffset: 120, resetOffset: 4_100,
+                             checkpoint: shifted.deliveredCheckpoint)
+        XCTAssertEqual(lower.events.map(\.threshold), [.ten])
+    }
+
+    func testSlidingReminderRearmsAfterRecoveryButRespectsThresholdCooldown() {
+        let first = evaluate(remaining: 0.19)
+        let recovered = evaluate(remaining: 0.22, observedOffset: 300, checkpoint: first.deliveredCheckpoint)
+        let tooSoon = evaluate(remaining: 0.19, observedOffset: 600, checkpoint: recovered.deliveredCheckpoint)
+        XCTAssertTrue(tooSoon.events.isEmpty)
+        let later = evaluate(remaining: 0.19, observedOffset: 3_601, checkpoint: tooSoon.deliveredCheckpoint)
+        XCTAssertEqual(later.events.map(\.threshold), [.twenty])
+    }
+
+    func testEmptySlidingWindowRearmsAfterFullRecovery() {
+        let first = evaluate(remaining: 0.19)
+        let emptyWindow = QuotaSnapshot(
+            id: "5h", title: "Antigravity", remaining: 1, resetText: "—",
+            resetsAt: nil, observedAt: now.addingTimeInterval(3_600),
+            provider: .antigravity
+        )
+        let recovered = UsageReminderEvaluator.evaluate(
+            quotas: [emptyWindow],
+            configuration: UsageReminderConfiguration(isEnabled: true, quotas: [.fiveHour],
+                                                       thresholds: [.twenty, .ten, .five]),
+            checkpoint: first.deliveredCheckpoint, now: now.addingTimeInterval(3_600), calendar: calendar
+        )
+        XCTAssertTrue(recovered.events.isEmpty)
+        XCTAssertTrue(recovered.deliveredCheckpoint.quotas["5h"]?.deliveredThresholds.isEmpty == true)
+        let later = evaluate(remaining: 0.19, observedOffset: 3_601, resetOffset: 7_200,
+                             checkpoint: recovered.deliveredCheckpoint)
+        XCTAssertEqual(later.events.map(\.threshold), [.twenty])
+    }
+
+    func testOnlyAvailableOfficialQuotaReminderCanBeConfigured() {
+        let defaults = makeDefaults()
+        defaults.set(false, forKey: AppPreferenceKeys.weeklyReminderEnabled)
+        XCTAssertTrue(UsageReminderConfiguration.load(from: defaults).quotas.isEmpty)
+        defaults.set(true, forKey: AppPreferenceKeys.weeklyReminderEnabled)
+        XCTAssertEqual(UsageReminderConfiguration.load(from: defaults).quotas, [.weekly])
+    }
+
+    func testOldCheckpointWithoutSlidingCooldownStillDecodes() {
+        let json = #"{"version":1,"quotas":{"7d":{"resetsAtMilliseconds":100,"deliveredThresholds":[20],"lastObservedAtMilliseconds":50,"lastRemaining":0.19}}}"#
+        let checkpoint = UsageReminderCheckpointCodec.decode(Data(json.utf8))
+        XCTAssertEqual(checkpoint.quotas["7d"]?.deliveredThresholds, [20])
+        XCTAssertNil(checkpoint.quotas["7d"]?.lastDeliveredAtByThreshold)
+    }
+
     private func evaluate(
         remaining: Double,
         observedOffset: TimeInterval = 0,
         resetOffset: TimeInterval = 3_600,
-        checkpoint: UsageReminderCheckpoint = .empty
+        checkpoint: UsageReminderCheckpoint = .empty,
+        kind: UsageReminderQuota = .fiveHour
     ) -> UsageReminderEvaluation {
         UsageReminderEvaluator.evaluate(
             quotas: [quota(
-                .fiveHour,
+                kind,
                 remaining: remaining,
                 observedOffset: observedOffset,
                 resetOffset: resetOffset
             )],
             configuration: UsageReminderConfiguration(
                 isEnabled: true,
-                quotas: [.fiveHour],
+                quotas: [kind],
                 thresholds: [.twenty, .ten, .five]
             ),
             checkpoint: checkpoint,

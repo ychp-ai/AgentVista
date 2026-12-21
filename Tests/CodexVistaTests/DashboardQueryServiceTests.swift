@@ -3,6 +3,85 @@ import XCTest
 @testable import CodexVista
 
 final class DashboardQueryServiceTests: XCTestCase {
+    func testCyclicSubagentRelationshipsKeepEachOriginalReply() throws {
+        let store = try makeStore()
+        let now = Date(timeIntervalSince1970: 200)
+        try store.commit(batch(
+            events: [
+                usage("a-usage", at: now.addingTimeInterval(-10), total: 10, threadID: "a", turnID: "a-turn"),
+                usage("b-usage", at: now.addingTimeInterval(-9), total: 20, threadID: "b", turnID: "b-turn"),
+                usage("c-usage", at: now.addingTimeInterval(-8), total: 30, threadID: "c", turnID: "c-turn")
+            ],
+            quotas: [],
+            activityEvents: [
+                activity("a-spawns-b", kind: .tool, name: "spawn_agent", at: Date(timeIntervalSince1970: 102),
+                         threadID: "a", turnID: "a-turn"),
+                activity("b-spawns-a", kind: .tool, name: "spawn_agent", at: Date(timeIntervalSince1970: 100),
+                         threadID: "b", turnID: "b-turn"),
+                activity("a-spawns-c", kind: .tool, name: "spawn_agent", at: Date(timeIntervalSince1970: 104),
+                         threadID: "a", turnID: "a-turn")
+            ],
+            sessions: [
+                session(threadID: "a", createdAtMilliseconds: 100_000, updatedAtMilliseconds: 190_000),
+                session(threadID: "b", createdAtMilliseconds: 102_000, updatedAtMilliseconds: 191_000),
+                session(threadID: "c", createdAtMilliseconds: 104_000, updatedAtMilliseconds: 192_000)
+            ]
+        ))
+        let snapshot = try DashboardQueryService(store: store).snapshot(
+            now: now, calendar: CodexUsageCalendar.utc,
+            parentThreadIDsByChildThreadID: ["a": "b", "b": "a", "c": "a"]
+        )
+        let conversations = try XCTUnwrap(snapshot.workspaceUsage.allTime.entries.first?.visibleConversations)
+        XCTAssertEqual(conversations.count, 3)
+        XCTAssertEqual(conversations.map(\.tokens).sorted(), [10, 20, 30])
+        XCTAssertEqual(conversations.flatMap(\.replies).map(\.id).sorted(), ["a-turn", "b-turn", "c-turn"])
+        XCTAssertTrue(conversations.allSatisfy { $0.subagents.isEmpty })
+    }
+
+    func testReplyRollupsRespectPeriodBoundariesAndActivityCounts() throws {
+        let calendar = CodexUsageCalendar.utc
+        let day = calendar.startOfDay(for: Date(timeIntervalSince1970: 2_000_000_000))
+        let now = day.addingTimeInterval(3_600)
+        let cycleStart = day.addingTimeInterval(30)
+        let store = try makeStore()
+        let timestamps: [(TimeInterval, Int64)] = [
+            (10, 2), (60, 1), (-1, 10), (-7 * 86_400, 100), (-30 * 86_400, 1_000)
+        ]
+        let events = timestamps.enumerated().map { index, item in
+            usage("usage-\(index)", at: day.addingTimeInterval(item.0), total: item.1, turnID: "turn-1")
+        }
+        let activityOffsets: [TimeInterval] = [60, -1, -7 * 86_400, -30 * 86_400, 3_601]
+        var activities = activityOffsets.enumerated().map { index, offset in
+            activity("activity-\(index)", kind: .tool, name: "read_file", at: day.addingTimeInterval(offset))
+        }
+        activities.append(activity("no-turn", kind: .tool, name: "read_file", at: day, turnID: nil))
+        try store.commit(batch(
+            events: events, quotas: [],
+            stateEvents: [
+                lifecycle("start", threadID: "thread-1", turnID: "turn-1", kind: .started, at: day),
+                lifecycle("end", threadID: "thread-1", turnID: "turn-1", kind: .completed,
+                          at: day.addingTimeInterval(120))
+            ],
+            activityEvents: activities
+        ))
+        let snapshot = try DashboardQueryService(store: store).snapshot(
+            now: now, calendar: calendar, firstSubscriptionDate: cycleStart
+        )
+        let rankings = [snapshot.workspaceUsage.today, snapshot.workspaceUsage.sevenDays,
+                        snapshot.workspaceUsage.thirtyDays, snapshot.workspaceUsage.allTime]
+        for (index, ranking) in rankings.enumerated() {
+            let reply = try XCTUnwrap(ranking.entries.first?.conversations.first?.replies.first)
+            XCTAssertEqual(reply.totalTokens, [3, 13, 113, 1_113][index])
+            XCTAssertEqual(reply.toolCalls.first?.count, index + 1)
+            XCTAssertEqual(reply.lastUsageAtMilliseconds, Int64(day.addingTimeInterval(60).timeIntervalSince1970 * 1_000))
+        }
+        XCTAssertEqual(snapshot.activityRankings.allTime.tools.first?.count, 5)
+        XCTAssertEqual(snapshot.periods.first { $0.id == "subscriptionCycle" }?.total, 1)
+        XCTAssertEqual(snapshot.periods.first { $0.id == "subscriptionCycle" }?.aiWorktimeMilliseconds, 90_000)
+        let trend = try XCTUnwrap(snapshot.workspaceUsage.today.entries.first?.dailyUsage)
+        XCTAssertEqual(trend.suffix(2).map(\.tokens), [10, 3])
+    }
+
     func testLatestOutputRateExcludesInputPersistsAndIgnoresRunningAndFutureReplies() throws {
         let store = try makeStore()
         let now = Date(timeIntervalSince1970: 86_430)
@@ -2116,6 +2195,7 @@ final class DashboardQueryServiceTests: XCTestCase {
 
     func testModelPricingCatalogUsesPublishedRatesAndGPT55ReferenceFallback() throws {
         let sol = try XCTUnwrap(ModelPricingCatalog.rule(for: "gpt-5.6-sol"))
+        let flash38 = try XCTUnwrap(ModelPricingCatalog.rule(for: "gemini-3.8-flash"))
         let expectedRates: [(String, Double, Double, Double)] = [
             ("gpt-6.3-astra", 8, 0.4, 40),
             ("gpt-6.2-astra", 8, 0.4, 40),
@@ -2130,7 +2210,17 @@ final class DashboardQueryServiceTests: XCTestCase {
             ("gpt-5.6-luna", 0.2, 0.02, 1.2),
             ("gpt-5.5", 5, 0.5, 30),
             ("gpt-5.4", 2.5, 0.25, 15),
-            ("gpt-5.4-mini", 0.75, 0.075, 4.5)
+            ("gpt-5.4-mini", 0.75, 0.075, 4.5),
+            ("gemini-4-carbon", 4, 0.2, 20),
+            ("gemini-4-neon", 3, 0.15, 15),
+            ("gemini-4-hydrogen", 1.5, 0.075, 7.5),
+            ("gemini-3.8-flash", flash38.inputPerMillionUSD, flash38.cachedInputPerMillionUSD, flash38.outputPerMillionUSD),
+            ("gemini-3.1-pro-preview", 2, 0.2, 12),
+            ("gemini-3.1-flash-lite", 0.25, 0.025, 1.5),
+            ("gemini-3-flash-preview", 0.5, 0.05, 3),
+            ("gemini-2.5-pro", 1.25, 0.125, 10),
+            ("gemini-2.5-flash", 0.3, 0.03, 2.5),
+            ("gemini-2.5-flash-lite", 0.1, 0.01, 0.4)
         ]
         XCTAssertEqual(ModelPricingCatalog.publishedRules.map(\.modelID), expectedRates.map { $0.0 })
         XCTAssertEqual(
@@ -2145,6 +2235,18 @@ final class DashboardQueryServiceTests: XCTestCase {
             XCTAssertFalse(ModelPricingCatalog.usesReferencePricing(for: modelID), modelID)
         }
         XCTAssertEqual(ModelPricingCatalog.rule(for: "gpt-5.6"), sol)
+        for suffix in ["-low", "-medium", "-high"] {
+            XCTAssertEqual(ModelPricingCatalog.rule(for: "GEMINI-4-CARBON\(suffix)")?.modelID, "gemini-4-carbon")
+            XCTAssertFalse(ModelPricingCatalog.usesReferencePricing(for: "gemini-4-carbon\(suffix)"))
+        }
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-future-high")?.modelID, "gemini-4-hydrogen")
+        XCTAssertTrue(ModelPricingCatalog.usesReferencePricing(for: "gemini-future-high"))
+        let beforePriceChange = Date(timeIntervalSince1970: 1_798_761_599)
+        let afterPriceChange = Date(timeIntervalSince1970: 1_798_761_600)
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-3.8-flash", asOf: beforePriceChange)?.inputPerMillionUSD, 0.75)
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-3.8-flash", asOf: afterPriceChange)?.inputPerMillionUSD, 1.5)
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-3.8-flash", asOf: afterPriceChange)?.cachedInputPerMillionUSD, 0.15)
+        XCTAssertEqual(ModelPricingCatalog.rule(for: "gemini-3.8-flash", asOf: afterPriceChange)?.outputPerMillionUSD, 7.5)
         XCTAssertEqual(ModelPricingCatalog.rule(for: "  GPT-5.6-LUNA\n")?.modelID, "gpt-5.6-luna")
         XCTAssertEqual(ModelPricingCatalog.rule(for: "  GPT-6.3-ASTRA\n")?.modelID, "gpt-6.3-astra")
         XCTAssertEqual(ModelPricingCatalog.rule(for: "  GPT-6.2-ASTRA\n")?.modelID, "gpt-6.2-astra")

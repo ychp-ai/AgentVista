@@ -47,9 +47,13 @@ def main():
         sdk = run("xcrun", "--sdk", "macosx", "--show-sdk-path")
         harnesses = sorted((ROOT / "script/screenshots").glob("*.swift"))
         print("Compiling current SwiftUI components for documentation…", flush=True)
-        subprocess.run(["xcrun", "swiftc", "-swift-version", "6", "-sdk", sdk,
+        vendor = ROOT / "Sources/CodexVista/Vendor/Zstd"
+        zstd_object = stage / "zstddeclib.o"
+        subprocess.run(["xcrun", "clang", "-O2", "-c", str(vendor / "zstddeclib.c"),
+                        "-o", str(zstd_object)], check=True)
+        subprocess.run(["xcrun", "swiftc", "-I", str(vendor), "-swift-version", "6", "-sdk", sdk,
                         "-module-cache-path", str(stage / "ModuleCache"), "-parse-as-library",
-                        *copied, *map(str, harnesses), "-lsqlite3", "-o", str(executable)], check=True)
+                        *copied, *map(str, harnesses), str(zstd_object), "-lsqlite3", "-o", str(executable)], check=True)
         resources = app / "Contents/Resources"
         resources.mkdir()
         # Compile the same catalog as the product, including its vector menu icon.
@@ -79,12 +83,13 @@ def main():
             capture["sha256"] = hashlib.sha256(destination.read_bytes()).hexdigest()
         source_hash = hashlib.sha256()
         asset_paths = sorted(path for path in assets.rglob("*") if path.is_file())
-        for path in [*source_paths, *asset_paths, *harnesses, ROOT / "Config/Version.xcconfig", Path(__file__)]:
+        vendor_inputs = [vendor / name for name in ("module.modulemap", "zstd.h", "zstddeclib.c")]
+        for path in [*source_paths, *asset_paths, *vendor_inputs, *harnesses, ROOT / "Config/Version.xcconfig", Path(__file__)]:
             source_hash.update(str(path.relative_to(ROOT)).encode())
             source_hash.update(path.read_bytes())
         manifest = {"source_commit": run("git", "rev-parse", "HEAD"),
                     "source_sha256": source_hash.hexdigest(), "fixture_date": "2026-09-04T08:00:00Z",
-                    "method": "Current SwiftUI/AppKit components, isolated documentation app, synthetic data; no live Codex reads",
+                    "method": "Current SwiftUI/AppKit components, isolated documentation app, synthetic data; no live source reads",
                     "scale": 2, "captures": captures}
         (ROOT / "docs/images/manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
         print(f"Exported {len(captures)} captures to docs/images/", flush=True)
