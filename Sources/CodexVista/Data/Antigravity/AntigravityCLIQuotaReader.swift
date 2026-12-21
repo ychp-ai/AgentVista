@@ -24,18 +24,55 @@ import Foundation
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+struct AntigravityCLIQuotaObservation: Sendable {
+    let quotas: [QuotaSnapshot]
+    let planInference: AntigravityPlanInference?
+}
+
+struct AntigravityCLIModelObservation: Sendable {
+    let hasAdvancedGeminiModel: Bool
+    let observedAt: Date
+    let expiresAt: Date
+
+    func isCurrent(at date: Date) -> Bool {
+        date >= observedAt && date < expiresAt
+    }
+}
+
 enum AntigravityCLIQuotaReader {
     private static let maximumOutputBytes = 512 * 1_024
+    private static let inferenceLifetime: TimeInterval = 10 * 60
 
-    static func fetch(home: URL, observedAt: Date, calendar: Calendar) async -> [QuotaSnapshot]? {
+    static func fetch(home: URL, observedAt: Date, calendar: Calendar) async -> AntigravityCLIQuotaObservation? {
         guard let executable = executable(home: home) else { return nil }
         return await fetch(executable: executable, observedAt: observedAt, calendar: calendar)
     }
 
-    static func fetch(executable: URL, observedAt: Date, calendar: Calendar, timeout: TimeInterval = 15) async -> [QuotaSnapshot]? {
+    static func fetch(executable: URL, observedAt: Date, calendar: Calendar, timeout: TimeInterval = 15) async -> AntigravityCLIQuotaObservation? {
         let task = Task.detached(priority: .utility) {
-            guard let data = run(executable: executable, timeout: timeout) else { return nil as [QuotaSnapshot]? }
-            return parse(data, observedAt: observedAt, calendar: calendar)
+            guard let data = run(executable: executable, arguments: ["usage", "--json"], timeout: timeout) else {
+                return nil as AntigravityCLIQuotaObservation?
+            }
+            return parseObservation(data, observedAt: observedAt, calendar: calendar)
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    static func fetchModels(home: URL, observedAt: Date) async -> AntigravityCLIModelObservation? {
+        guard let executable = executable(home: home) else { return nil }
+        return await fetchModels(executable: executable, observedAt: observedAt)
+    }
+
+    static func fetchModels(executable: URL, observedAt: Date, timeout: TimeInterval = 5) async -> AntigravityCLIModelObservation? {
+        let task = Task.detached(priority: .utility) {
+            guard let data = run(executable: executable, arguments: ["--output-format", "json", "models"], timeout: timeout) else {
+                return nil as AntigravityCLIModelObservation?
+            }
+            return parseModels(data, observedAt: observedAt)
         }
         return await withTaskCancellationHandler {
             await task.value
@@ -58,6 +95,10 @@ enum AntigravityCLIQuotaReader {
 
     /// A nil result denotes command/format failure; an empty array is a successful response without quotas.
     static func parse(_ data: Data, observedAt: Date, calendar: Calendar) -> [QuotaSnapshot]? {
+        parseObservation(data, observedAt: observedAt, calendar: calendar)?.quotas
+    }
+
+    static func parseObservation(_ data: Data, observedAt: Date, calendar: Calendar) -> AntigravityCLIQuotaObservation? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (root["status"] as? String)?.uppercased() == "SUCCESS",
               let command = root["command"] as? [String: Any],
@@ -121,11 +162,71 @@ enum AntigravityCLIQuotaReader {
                 ))
             }
         }
-        return quotas
+        return AntigravityCLIQuotaObservation(
+            quotas: quotas,
+            planInference: inferPlan(groups: groups, quotas: quotas, observedAt: observedAt)
+        )
+    }
+
+    static func parseModels(_ data: Data, observedAt: Date) -> AntigravityCLIModelObservation? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["status"] as? String)?.uppercased() == "SUCCESS",
+              let command = root["command"] as? [String: Any],
+              (command["name"] as? String)?.lowercased() == "models",
+              let payload = command["data"] as? [String: Any],
+              let models = payload["models"] as? [[String: Any]], !models.isEmpty else { return nil }
+        let ids = models.compactMap { $0["id"] as? String }
+        guard ids.count == models.count, ids.allSatisfy({ !$0.isEmpty }) else { return nil }
+        let advancedModels = ["gemini-4-neon", "gemini-4-carbon"]
+        let suffixes = ["", "-low", "-medium", "-high", "-xhigh"]
+        let hasAdvanced = ids.contains { id in
+            let normalized = id.lowercased()
+            return advancedModels.contains { model in suffixes.contains { normalized == model + $0 } }
+        }
+        return AntigravityCLIModelObservation(
+            hasAdvancedGeminiModel: hasAdvanced,
+            observedAt: observedAt,
+            expiresAt: observedAt.addingTimeInterval(inferenceLifetime)
+        )
+    }
+
+    private static func inferPlan(
+        groups: [[String: Any]], quotas: [QuotaSnapshot], observedAt: Date
+    ) -> AntigravityPlanInference? {
+        let geminiGroups = groups.filter { group in
+            let name = (group["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let buckets = group["buckets"] as? [[String: Any]] ?? []
+            return name == "gemini models" || buckets.contains {
+                ($0["id"] as? String)?.lowercased().hasPrefix("gemini-") == true
+            }
+        }
+        guard geminiGroups.count == 1,
+              let buckets = geminiGroups[0]["buckets"] as? [[String: Any]], !buckets.isEmpty else { return nil }
+
+        var windows: Set<QuotaWindow> = []
+        for bucket in buckets {
+            guard let id = (bucket["id"] as? String)?.lowercased(),
+                  let rawWindow = (bucket["window"] as? String)?.lowercased() else { return nil }
+            let window: QuotaWindow
+            switch (id, rawWindow) {
+            case ("gemini-5h", "5h"): window = .fiveHour
+            case ("gemini-weekly", "weekly"): window = .weekly
+            default: return nil
+            }
+            guard windows.insert(window).inserted,
+                  quotas.contains(where: { $0.group == "Gemini" && $0.window == window }) else { return nil }
+        }
+
+        let kind: AntigravityPlanInference.Kind = windows.contains(.fiveHour) ? .fiveHour : .weeklyOnly
+        let relevantWindow: QuotaWindow = kind == .fiveHour ? .fiveHour : .weekly
+        guard let quota = quotas.first(where: { $0.group == "Gemini" && $0.window == relevantWindow }) else { return nil }
+        let expiresAt = min(observedAt.addingTimeInterval(inferenceLifetime), quota.resetsAt ?? .distantFuture)
+        guard expiresAt > observedAt else { return nil }
+        return AntigravityPlanInference(kind: kind, observedAt: observedAt, expiresAt: expiresAt)
     }
 
     // No shell, no inherited stdin/stderr, bounded output and time; the child has its own process group.
-    private static func run(executable: URL, timeout: TimeInterval) -> Data? {
+    private static func run(executable: URL, arguments commandArguments: [String], timeout: TimeInterval) -> Data? {
         var pipeFDs: [Int32] = [-1, -1]
         guard Darwin.pipe(&pipeFDs) == 0 else { return nil }
         let readFD = pipeFDs[0]
@@ -153,7 +254,7 @@ enum AntigravityCLIQuotaReader {
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP))
         posix_spawnattr_setpgroup(&attributes, 0)
 
-        let argumentStrings = [executable.path, "usage", "--json"]
+        let argumentStrings = [executable.path] + commandArguments
         var arguments: [UnsafeMutablePointer<CChar>?] = argumentStrings.map { strdup($0) } + [nil]
         defer { for argument in arguments where argument != nil { free(argument) } }
         var environment: [UnsafeMutablePointer<CChar>?] = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]

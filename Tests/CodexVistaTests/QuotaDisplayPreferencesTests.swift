@@ -38,6 +38,73 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
         XCTAssertEqual(AntigravityCLIQuotaReader.parse(Data(fixture.utf8), observedAt: now, calendar: .current)?.count, 0)
     }
 
+    func testPlanInferenceRequiresACompleteValidGeminiWindowObservation() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        func observation(_ buckets: String) -> AntigravityCLIQuotaObservation? {
+            let fixture = """
+            {"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[\(buckets)]}]}}}
+            """
+            return AntigravityCLIQuotaReader.parseObservation(Data(fixture.utf8), observedAt: now, calendar: .current)
+        }
+        let weekly = """
+        {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2023-11-20T00:00:00Z"}
+        """
+        let fiveHour = """
+        {"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":"2023-11-15T00:00:00Z"}
+        """
+        let both = try XCTUnwrap(observation("\(fiveHour),\(weekly)")?.planInference)
+        XCTAssertEqual(both.kind, .fiveHour)
+        XCTAssertTrue(both.isCurrent(at: now))
+        XCTAssertFalse(both.isCurrent(at: now.addingTimeInterval(600)))
+        XCTAssertFalse(both.isCurrent(at: now.addingTimeInterval(-1)))
+        XCTAssertEqual(observation(weekly)?.planInference?.kind, .weeklyOnly)
+        XCTAssertNil(observation("")?.planInference)
+        let soonReset = """
+        {"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":"2023-11-14T22:14:00Z"}
+        """
+        XCTAssertEqual(observation(soonReset)?.planInference?.expiresAt, now.addingTimeInterval(40))
+
+        let invalidFiveHour = """
+        {"id":"gemini-5h","window":"5h","remaining_fraction":-1,"reset_time":"2023-11-15T00:00:00Z"}
+        """
+        let expiredFiveHour = """
+        {"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":"2023-11-01T00:00:00Z"}
+        """
+        let unknownWindow = """
+        {"id":"gemini-other","window":"5h","remaining_fraction":0.8}
+        """
+        XCTAssertNil(observation("\(invalidFiveHour),\(weekly)")?.planInference)
+        XCTAssertNil(observation("\(expiredFiveHour),\(weekly)")?.planInference)
+        XCTAssertNil(observation("\(unknownWindow),\(weekly)")?.planInference)
+        XCTAssertNil(observation("\(weekly),\(weekly)")?.planInference)
+
+        let otherPool = Data("""
+        {"status":"SUCCESS","command":{"data":{"groups":[{"name":"Other","buckets":[
+          {"id":"3p-weekly","window":"weekly","remaining_fraction":0.5}
+        ]}]}}}
+        """.utf8)
+        XCTAssertNil(AntigravityCLIQuotaReader.parseObservation(otherPool, observedAt: now, calendar: .current)?.planInference)
+    }
+
+    func testModelListRecognizesAdvancedModelsWithoutTreatingMissingOrInvalidDataAsEvidence() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        func models(_ entries: String) -> AntigravityCLIModelObservation? {
+            let fixture = """
+            {"status":"SUCCESS","command":{"name":"models","data":{"models":[\(entries)]}}}
+            """
+            return AntigravityCLIQuotaReader.parseModels(Data(fixture.utf8), observedAt: now)
+        }
+        let advanced = models("{\"id\":\"gemini-4-neon-high\"},{\"id\":\"gemini-helium-low\"}")
+        XCTAssertEqual(advanced?.hasAdvancedGeminiModel, true)
+        XCTAssertEqual(models("{\"id\":\"gemini-4-carbon-xhigh\"}")?.hasAdvancedGeminiModel, true)
+        XCTAssertEqual(models("{\"id\":\"gemini-helium-high\"}")?.hasAdvancedGeminiModel, false)
+        XCTAssertEqual(models("{\"id\":\"gemini-4-neon-unknown\"}")?.hasAdvancedGeminiModel, false)
+        XCTAssertNil(models(""))
+        XCTAssertNil(models("{\"label\":\"missing ID\"}"))
+        XCTAssertTrue(advanced?.isCurrent(at: now.addingTimeInterval(599)) == true)
+        XCTAssertFalse(advanced?.isCurrent(at: now.addingTimeInterval(600)) == true)
+    }
+
     func testCLIQuotaRunnerPassesArgumentsAndStopsHungCommand() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agy-cli-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -45,6 +112,12 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
         let executable = directory.appendingPathComponent("agy")
         let script = """
         #!/bin/sh
+        if [ "$1" = "--output-format" ] && [ "$2" = "json" ] && [ "$3" = "models" ]; then
+          cat <<'JSON'
+        {"status":"SUCCESS","command":{"name":"models","data":{"models":[{"id":"gemini-4-neon-high"}]}}}
+        JSON
+          exit 0
+        fi
         [ "$1" = "usage" ] && [ "$2" = "--json" ] || exit 1
         cat <<'JSON'
         {"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.57,"reset_time":"2023-11-20T00:00:00Z"}]}]}}}
@@ -54,7 +127,9 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
         let observedAt = Date(timeIntervalSince1970: 1_700_000_000)
         let quotas = await AntigravityCLIQuotaReader.fetch(executable: executable, observedAt: observedAt, calendar: .current)
-        XCTAssertEqual(quotas?.map(\.remainingPercent), [57])
+        XCTAssertEqual(quotas?.quotas.map(\.remainingPercent), [57])
+        let models = await AntigravityCLIQuotaReader.fetchModels(executable: executable, observedAt: observedAt)
+        XCTAssertEqual(models?.hasAdvancedGeminiModel, true)
 
         try "#!/bin/sh\nsleep 3\n".write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
@@ -156,8 +231,25 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
         XCTAssertTrue(AntigravityPlanPreference.enterprise.detail.contains("按量计费"))
         XCTAssertTrue(AntigravityPlanPreference.proTrial.pickerTitle.contains("试用价因活动而异"))
         XCTAssertTrue(AntigravityPlanPreference.other.pickerTitle.contains("价格因方案而异"))
-        XCTAssertEqual(AntigravityPlanPreference.unspecified.pickerTitle, "未设置")
+        XCTAssertEqual(AntigravityPlanPreference.unspecified.pickerTitle, "自动推测")
         XCTAssertEqual(AntigravityPlanPreference.pro.providerLabel("AGY"), "AGY · Google AI Pro（手动）")
+    }
+
+    func testManualPlanOverridesCurrentInferenceAndStaleInferenceIsNotShown() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let inference = AntigravityPlanInference(kind: .advancedModel, observedAt: now, expiresAt: now.addingTimeInterval(600))
+        XCTAssertEqual(
+            AntigravityPlanPreference.unspecified.providerLabel("AGY", inference: inference, at: now),
+            "AGY · 可能为 Pro / Ultra（AGY CLI 模型推测）"
+        )
+        XCTAssertTrue(AntigravityPlanPreference.unspecified.detail(inference: inference, at: now).contains("模型列表"))
+        XCTAssertEqual(
+            AntigravityPlanPreference.plus.providerLabel("AGY", inference: inference, at: now),
+            "AGY · Google AI Plus（手动）"
+        )
+        XCTAssertFalse(AntigravityPlanPreference.plus.detail(inference: inference, at: now).contains("模型列表"))
+        XCTAssertEqual(AntigravityPlanPreference.unspecified.providerLabel("AGY", inference: inference, at: now.addingTimeInterval(600)), "AGY")
+        XCTAssertEqual(AntigravityPlanPreference.unspecified.detail(inference: inference, at: now.addingTimeInterval(600)), AntigravityPlanPreference.unspecified.detail)
     }
 
     func testQuotaPreferencesAreIndependentAndPreserveExistingDefaults() {

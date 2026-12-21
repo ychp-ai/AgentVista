@@ -1032,29 +1032,33 @@ private struct DashboardContentView: View {
     }
 
     private func quotaGroupHeader(_ provider: UsageProvider) -> some View {
-        let title = provider == .codex
-            ? "Codex · \(snapshot.planName)"
-            : AntigravityPlanPreference.resolved(from: antigravityPlanRaw).providerLabel("Antigravity")
-        return HStack(spacing: 6) {
-            if provider == .codex {
-                Image("CodexIcon")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 16, height: 16)
-                    .accessibilityHidden(true)
-            } else {
-                Image(systemName: "sparkles")
-                    .frame(width: 16, height: 16)
-                    .accessibilityHidden(true)
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let title = provider == .codex
+                ? "Codex · \(snapshot.planName)"
+                : AntigravityPlanPreference.resolved(from: antigravityPlanRaw).providerLabel(
+                    "Antigravity", inference: snapshot.antigravityPlanInference, at: context.date
+                )
+            HStack(spacing: 6) {
+                if provider == .codex {
+                    Image("CodexIcon")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "sparkles")
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(title)
             }
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(title)
+            .foregroundStyle(CodexVistaTheme.dashboardPrimaryText)
+            .accessibilityElement(children: .combine)
         }
-        .foregroundStyle(CodexVistaTheme.dashboardPrimaryText)
-        .accessibilityElement(children: .combine)
     }
 
     private var moreQuotasButton: some View {
@@ -1118,46 +1122,51 @@ private struct DashboardContentView: View {
     }
 
     private var quotaIdentityBadge: some View {
-        HStack(spacing: 6) {
-            if visibleQuotas.contains(where: { $0.provider == .codex }) {
-                Image("CodexIcon")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 18, height: 18)
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let identity = quotaIdentity(at: context.date)
+            HStack(spacing: 6) {
+                if visibleQuotas.contains(where: { $0.provider == .codex }) {
+                    Image("CodexIcon")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 18, height: 18)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "sparkles")
+                        .accessibilityHidden(true)
+                }
+
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 5, height: 5)
                     .accessibilityHidden(true)
-            } else {
-                Image(systemName: "sparkles")
-                    .accessibilityHidden(true)
+
+                Text(identity)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .help(identity)
             }
-
-            Circle()
-                .fill(Color.green)
-                .frame(width: 5, height: 5)
-                .accessibilityHidden(true)
-
-            Text(quotaIdentity)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .help(quotaIdentity)
-        }
-        .font(.system(size: 10, weight: .medium))
-        .foregroundStyle(CodexVistaTheme.dashboardMutedText)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(CodexVistaTheme.dashboardControlBackground, in: Capsule())
-        .overlay {
-            Capsule()
-                .stroke(CodexVistaTheme.dashboardBorder.opacity(0.7), lineWidth: 0.7)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(CodexVistaTheme.dashboardMutedText)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(CodexVistaTheme.dashboardControlBackground, in: Capsule())
+            .overlay {
+                Capsule()
+                    .stroke(CodexVistaTheme.dashboardBorder.opacity(0.7), lineWidth: 0.7)
+            }
         }
     }
 
-    private var quotaIdentity: String {
+    private func quotaIdentity(at date: Date) -> String {
         let hasCodex = visibleQuotas.contains { $0.provider == .codex }
         let hasAGY = visibleQuotas.contains { $0.provider == .antigravity }
         let agyPlan = AntigravityPlanPreference.resolved(from: antigravityPlanRaw)
-        if hasCodex && hasAGY { return "Codex · \(snapshot.planName) / \(agyPlan.providerLabel("AGY"))" }
-        if hasAGY { return agyPlan.providerLabel("Antigravity") }
-        if !hasCodex && snapshot.channel.includes(.antigravity) { return agyPlan.providerLabel("Antigravity") }
+        let shortLabel = agyPlan.providerLabel("AGY", inference: snapshot.antigravityPlanInference, at: date)
+        let longLabel = agyPlan.providerLabel("Antigravity", inference: snapshot.antigravityPlanInference, at: date)
+        if hasCodex && hasAGY { return "Codex · \(snapshot.planName) / \(shortLabel)" }
+        if hasAGY { return longLabel }
+        if !hasCodex && snapshot.channel.includes(.antigravity) { return longLabel }
         return "Codex · \(snapshot.planName)"
     }
 

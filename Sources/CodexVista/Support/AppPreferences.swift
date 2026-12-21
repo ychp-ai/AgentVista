@@ -35,6 +35,45 @@ struct AntigravityPreferences: Equatable, Sendable {
     }
 }
 
+/// A short-lived hint based on CLI quota windows, not an account subscription record.
+struct AntigravityPlanInference: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case fiveHour
+        case advancedModel
+        case weeklyOnly
+    }
+
+    let kind: Kind
+    let observedAt: Date
+    let expiresAt: Date
+
+    func isCurrent(at date: Date) -> Bool {
+        date >= observedAt && date < expiresAt
+    }
+
+    var title: String {
+        switch kind {
+        case .fiveHour, .advancedModel: "可能为 Pro / Ultra"
+        case .weeklyOnly: "周额度套餐"
+        }
+    }
+
+    var detail: String {
+        switch kind {
+        case .fiveHour:
+            "AGY CLI 检测到 Gemini 5H 窗口，可能为 Pro / Ultra；具体套餐与价格以账户为准。"
+        case .advancedModel:
+            "AGY CLI 模型列表包含 Neon / Carbon，可能为 Pro / Ultra 或企业套餐；具体套餐与价格以账户为准。"
+        case .weeklyOnly:
+            "AGY CLI 检测到 Gemini 7d 窗口且无 5H，可能为 Free、Plus 或试用等；具体套餐以账户为准。"
+        }
+    }
+
+    var sourceLabel: String {
+        kind == .advancedModel ? "AGY CLI 模型推测" : "AGY CLI 额度推测"
+    }
+}
+
 enum AntigravityPlanPreference: String, CaseIterable, Identifiable, Sendable {
     case unspecified
     case free
@@ -52,7 +91,7 @@ enum AntigravityPlanPreference: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .unspecified: "未设置"
+        case .unspecified: "自动推测"
         case .free: "Free"
         case .plus: "Google AI Plus"
         case .proTrial: "Google AI Pro（普通试用）"
@@ -89,7 +128,7 @@ enum AntigravityPlanPreference: String, CaseIterable, Identifiable, Sendable {
 
     var detail: String {
         switch self {
-        case .unspecified: "agy usage 未返回套餐字段，请按账户实际情况选择"
+        case .unspecified: "等待 AGY CLI 有效额度窗口，也可手动选择套餐"
         case .free: "美国参考价 \(priceSummary) · 基础额度通常按周刷新"
         case .plus: "美国参考价 \(priceSummary) · 额度通常按周刷新"
         case .proTrial: "试用价因活动而异 · 权益可能低于付费 Pro"
@@ -102,8 +141,19 @@ enum AntigravityPlanPreference: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func providerLabel(_ provider: String) -> String {
-        self == .unspecified ? provider : "\(provider) · \(title)（手动）"
+    func detail(inference: AntigravityPlanInference?, at date: Date = Date()) -> String {
+        guard self == .unspecified, let inference, inference.isCurrent(at: date) else { return detail }
+        return inference.detail
+    }
+
+    func providerLabel(
+        _ provider: String,
+        inference: AntigravityPlanInference? = nil,
+        at date: Date = Date()
+    ) -> String {
+        guard self == .unspecified else { return "\(provider) · \(title)（手动）" }
+        guard let inference, inference.isCurrent(at: date) else { return provider }
+        return "\(provider) · \(inference.title)（\(inference.sourceLabel)）"
     }
 
     static func resolved(from rawValue: String) -> Self {

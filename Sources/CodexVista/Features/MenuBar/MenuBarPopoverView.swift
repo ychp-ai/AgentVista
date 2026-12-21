@@ -462,9 +462,17 @@ struct MenuBarPopoverView: View {
                     } else {
                         Image(systemName: "sparkles")
                     }
-                    Text(group.provider == .codex
-                         ? "Codex · \(store.snapshot?.planName ?? "未检测到")"
-                         : AntigravityPlanPreference.resolved(from: antigravityPlanRaw).providerLabel("Antigravity"))
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        let title = group.provider == .codex
+                            ? "Codex · \(store.snapshot?.planName ?? "未检测到")"
+                            : AntigravityPlanPreference.resolved(from: antigravityPlanRaw).providerLabel(
+                                "Antigravity", inference: store.snapshot?.antigravityPlanInference, at: context.date
+                            )
+                        Text(title)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .help(title)
+                    }
                 }
                 .font(CodexVistaTheme.headingFont(size: 13))
                 Spacer()

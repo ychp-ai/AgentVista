@@ -711,22 +711,27 @@ struct SettingsView: View {
 
             settingsSection("Antigravity 套餐") {
                 VStack(spacing: 0) {
-                    preferenceRow(
-                        "当前套餐（手动）",
-                        detail: AntigravityPlanPreference.resolved(from: antigravityPlanRaw).detail
-                    ) {
-                        Picker("Antigravity 当前套餐", selection: $antigravityPlanRaw) {
-                            ForEach(AntigravityPlanPreference.allCases) { plan in
-                                Text(plan.pickerTitle).tag(plan.rawValue)
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        preferenceRow(
+                            "当前套餐",
+                            detail: AntigravityPlanPreference.resolved(from: antigravityPlanRaw).detail(
+                                inference: antigravityCollectionEnabled ? store.aggregateSnapshot?.antigravityPlanInference : nil,
+                                at: context.date
+                            )
+                        ) {
+                            Picker("Antigravity 当前套餐", selection: $antigravityPlanRaw) {
+                                ForEach(AntigravityPlanPreference.allCases) { plan in
+                                    Text(plan.pickerTitle).tag(plan.rawValue)
+                                }
                             }
+                            .labelsHidden()
                         }
-                        .labelsHidden()
+                        .padding(.horizontal, Layout.cardHorizontalPadding)
                     }
-                    .padding(.horizontal, Layout.cardHorizontalPadding)
                 }
                 .settingsCard()
                 HStack {
-                    Text("手动选择仅用于展示；价格为美国参考价。")
+                    Text("手动选择优先；推测仅供参考，价格为美国参考价。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()

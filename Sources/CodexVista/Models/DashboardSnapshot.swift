@@ -33,6 +33,7 @@ struct DashboardSnapshot: Sendable {
     let periods: [PeriodUsage]
     let subscriptionCycle: SubscriptionCycle?
     let quotas: [QuotaSnapshot]
+    let antigravityPlanInference: AntigravityPlanInference?
     let quotaHistory: QuotaHistorySnapshot
     let rollingSevenDayQuotaConsumption: QuotaConsumption
     let outputTokenRate: OutputTokenRate?
@@ -62,13 +63,15 @@ struct DashboardSnapshot: Sendable {
         modelUsage: ModelUsageSnapshot = .empty,
         issues: [DashboardIssue] = [],
         providerUsage: [ProviderUsageSummary] = [],
-        channel: UsageChannel = .all
+        channel: UsageChannel = .all,
+        antigravityPlanInference: AntigravityPlanInference? = nil
     ) {
         self.planName = planName
         self.updatedText = updatedText
         self.periods = periods
         self.subscriptionCycle = subscriptionCycle
         self.quotas = quotas
+        self.antigravityPlanInference = antigravityPlanInference
         self.quotaHistory = quotaHistory
         self.rollingSevenDayQuotaConsumption = rollingSevenDayQuotaConsumption
         self.outputTokenRate = outputTokenRate

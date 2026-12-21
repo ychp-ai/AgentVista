@@ -787,13 +787,27 @@ final class DashboardStoreTests: XCTestCase {
             codexRootURL: home.appendingPathComponent("empty-codex"),
             databaseURL: home.appendingPathComponent("store/usage.sqlite"), now: { now },
             antigravityRoots: roots, antigravityPreferences: { .init(isCollectionEnabled: true) },
-            antigravityQuotaFetcher: { _, _ in [cliQuota] }
+            antigravityQuotaFetcher: { _, _ in
+                .init(quotas: [cliQuota], planInference: .init(
+                    kind: .weeklyOnly, observedAt: now, expiresAt: now.addingTimeInterval(600)
+                ))
+            },
+            antigravityModelFetcher: { _ in
+                .init(hasAdvancedGeminiModel: true, observedAt: now, expiresAt: now.addingTimeInterval(600))
+            }
         )
         guard case let .loaded(cached, _) = try await client.loadCached() else { return XCTFail("Expected local fallback") }
         XCTAssertEqual(cached.visibleQuotas.first?.remainingPercent, 57)
+        XCTAssertNil(cached.antigravityPlanInference, "Orca's default-account fallback must not infer a plan")
         guard case let .loaded(fresh, _)? = try await client.refreshAntigravityQuota() else { return XCTFail("Expected CLI quota") }
         XCTAssertEqual(fresh.visibleQuotas.first?.remainingPercent, 65)
         XCTAssertEqual(fresh.visibleQuotas.first?.observationSource, "AGY CLI 最近观测")
+        XCTAssertEqual(fresh.antigravityPlanInference?.kind, .advancedModel)
+        let filtered = try await client.loadCached(channel: .antigravity)
+        guard case let .loaded(agyOnly, _) = filtered else { return XCTFail("Expected Antigravity channel") }
+        XCTAssertEqual(agyOnly.antigravityPlanInference?.kind, .advancedModel)
+        XCTAssertTrue(agyOnly.visibleQuotas(showsFiveHour: false, showsWeekly: false).isEmpty)
+        XCTAssertEqual(agyOnly.antigravityPlanInference?.kind, .advancedModel, "Quota display preferences must not affect inference")
         let throttled = try await client.refreshAntigravityQuota()
         XCTAssertNil(throttled)
 
@@ -801,11 +815,29 @@ final class DashboardStoreTests: XCTestCase {
             codexRootURL: home.appendingPathComponent("empty-codex"),
             databaseURL: home.appendingPathComponent("other-store/usage.sqlite"), now: { now },
             antigravityRoots: roots, antigravityPreferences: { .init(isCollectionEnabled: true) },
-            antigravityQuotaFetcher: { _, _ in [] }
+            antigravityQuotaFetcher: { _, _ in .init(quotas: [], planInference: nil) },
+            antigravityModelFetcher: { _ in
+                .init(hasAdvancedGeminiModel: true, observedAt: now, expiresAt: now.addingTimeInterval(600))
+            }
         )
         guard case .empty? = try await emptyCLI.refreshAntigravityQuota() else {
             return XCTFail("A successful empty CLI response must not be mixed with Orca's possibly different account")
         }
+
+        let failedCLI = try LiveDashboardDataClient(
+            codexRootURL: home.appendingPathComponent("empty-codex"),
+            databaseURL: home.appendingPathComponent("failed-store/usage.sqlite"), now: { now },
+            antigravityRoots: roots, antigravityPreferences: { .init(isCollectionEnabled: true) },
+            antigravityQuotaFetcher: { _, _ in nil },
+            antigravityModelFetcher: { _ in
+                .init(hasAdvancedGeminiModel: true, observedAt: now, expiresAt: now.addingTimeInterval(600))
+            }
+        )
+        guard case let .loaded(fallback, _)? = try await failedCLI.refreshAntigravityQuota() else {
+            return XCTFail("A failed CLI read should fall back to the local quota")
+        }
+        XCTAssertEqual(fallback.visibleQuotas.first?.remainingPercent, 57)
+        XCTAssertNil(fallback.antigravityPlanInference, "A model list must not be combined with Orca's unconfirmed account")
     }
 
     func testLiveClientLoadsAntigravityWithoutCodexData() async throws {

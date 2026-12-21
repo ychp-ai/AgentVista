@@ -67,7 +67,8 @@ actor LiveDashboardDataClient: DashboardDataClient {
     private let importer: CodexImporter
     private let antigravityImporter: AntigravityImporter?
     private let orcaQuotaURL: URL?
-    private let antigravityQuotaFetcher: (@Sendable (Date, Calendar) async -> [QuotaSnapshot]?)?
+    private let antigravityQuotaFetcher: (@Sendable (Date, Calendar) async -> AntigravityCLIQuotaObservation?)?
+    private let antigravityModelFetcher: (@Sendable (Date) async -> AntigravityCLIModelObservation?)?
     private let sourceDiscovery: CodexSourceDiscovery
     private let queryService: DashboardQueryService
     private let now: @Sendable () -> Date
@@ -82,8 +83,10 @@ actor LiveDashboardDataClient: DashboardDataClient {
     private var antigravityIssues: [ImportIssue] = []
     private var antigravityLastSuccessfulRefresh: Date?
     private var cachedThreadMetadata: CodexThreadDashboardMetadata?
-    private var cliQuotaSnapshots: [QuotaSnapshot]?
+    private var cliQuotaObservation: AntigravityCLIQuotaObservation?
+    private var cliModelObservation: AntigravityCLIModelObservation?
     private var lastQuotaAttemptUptime: TimeInterval?
+    private var lastModelAttemptUptime: TimeInterval?
 
     init(
         codexRootURL: URL,
@@ -97,7 +100,8 @@ actor LiveDashboardDataClient: DashboardDataClient {
         antigravityPreferences: @escaping @Sendable () -> AntigravityPreferences = {
             AntigravityPreferences(isCollectionEnabled: false)
         },
-        antigravityQuotaFetcher: (@Sendable (Date, Calendar) async -> [QuotaSnapshot]?)? = nil,
+        antigravityQuotaFetcher: (@Sendable (Date, Calendar) async -> AntigravityCLIQuotaObservation?)? = nil,
+        antigravityModelFetcher: (@Sendable (Date) async -> AntigravityCLIModelObservation?)? = nil,
         beforeImport: @escaping @Sendable (ImportScope) async -> Void = { _ in },
         beforeQuery: @escaping @Sendable () async -> Void = {}
     ) throws {
@@ -124,6 +128,7 @@ actor LiveDashboardDataClient: DashboardDataClient {
         self.firstSubscriptionDate = firstSubscriptionDate
         self.antigravityPreferences = antigravityPreferences
         self.antigravityQuotaFetcher = antigravityQuotaFetcher
+        self.antigravityModelFetcher = antigravityModelFetcher
         self.beforeImport = beforeImport
         self.beforeQuery = beforeQuery
     }
@@ -148,20 +153,37 @@ actor LiveDashboardDataClient: DashboardDataClient {
 
     func refreshAntigravityQuota() async throws -> DashboardDataResult? {
         guard antigravityPreferences().isCollectionEnabled, let antigravityQuotaFetcher else {
-            cliQuotaSnapshots = nil
+            cliQuotaObservation = nil
+            cliModelObservation = nil
             lastQuotaAttemptUptime = nil
+            lastModelAttemptUptime = nil
             return nil
         }
         let uptime = ProcessInfo.processInfo.systemUptime
         if let previous = lastQuotaAttemptUptime, uptime - previous < 60 { return nil }
         lastQuotaAttemptUptime = uptime
-        let result = await antigravityQuotaFetcher(now(), calendar)
+        let observedAt = now()
+        let modelTask: Task<AntigravityCLIModelObservation?, Never>?
+        if let antigravityModelFetcher,
+           lastModelAttemptUptime.map({ uptime - $0 >= 10 * 60 }) ?? true {
+            lastModelAttemptUptime = uptime
+            modelTask = Task { await antigravityModelFetcher(observedAt) }
+        } else {
+            modelTask = nil
+        }
+        defer { modelTask?.cancel() }
+        let result = await antigravityQuotaFetcher(observedAt, calendar)
+        let models = await modelTask?.value
         try Task.checkCancellation()
         guard antigravityPreferences().isCollectionEnabled else {
-            cliQuotaSnapshots = nil
+            cliQuotaObservation = nil
+            cliModelObservation = nil
+            lastQuotaAttemptUptime = nil
+            lastModelAttemptUptime = nil
             return nil
         }
-        cliQuotaSnapshots = result
+        cliQuotaObservation = result
+        if modelTask != nil { cliModelObservation = models }
         return try await loadCached()
     }
 
@@ -299,8 +321,8 @@ actor LiveDashboardDataClient: DashboardDataClient {
         let preferences = antigravityPreferences()
         let agyQuotas: [QuotaSnapshot]
         if preferences.isCollectionEnabled && channel.includes(.antigravity) {
-            agyQuotas = cliQuotaSnapshots.map { snapshots in
-                snapshots.filter { $0.resetsAt.map { $0 > currentDate } ?? true }
+            agyQuotas = cliQuotaObservation.map { observation in
+                observation.quotas.filter { $0.resetsAt.map { $0 > currentDate } ?? true }
             } ?? (orcaQuotaURL.map { OrcaQuotaReader.read(at: $0, now: currentDate, calendar: calendar) } ?? [])
         } else {
             agyQuotas = []
@@ -313,6 +335,23 @@ actor LiveDashboardDataClient: DashboardDataClient {
             if let title = metadata.title { titles[threadID] = title }
             if let parent = metadata.parentThreadID { parents[threadID] = parent }
         }
+        let inferredPlan: AntigravityPlanInference?
+        if preferences.isCollectionEnabled,
+           let inference = cliQuotaObservation?.planInference,
+           inference.isCurrent(at: currentDate) {
+            if inference.kind == .weeklyOnly, let models = cliModelObservation,
+               models.isCurrent(at: currentDate), models.hasAdvancedGeminiModel {
+                inferredPlan = AntigravityPlanInference(
+                    kind: .advancedModel,
+                    observedAt: max(inference.observedAt, models.observedAt),
+                    expiresAt: min(inference.expiresAt, models.expiresAt)
+                )
+            } else {
+                inferredPlan = inference
+            }
+        } else {
+            inferredPlan = nil
+        }
         let storedSnapshot = try queryService.snapshot(
             now: currentDate,
             calendar: calendar,
@@ -320,6 +359,7 @@ actor LiveDashboardDataClient: DashboardDataClient {
             firstSubscriptionDate: firstSubscriptionDate(),
             channel: channel,
             antigravityQuotas: agyQuotas,
+            antigravityPlanInference: inferredPlan,
             threadTitlesByThreadID: titles,
             parentThreadIDsByChildThreadID: parents,
             childThreadRelationsByChildThreadID: threadMetadata.childThreadRelationsByChildThreadID,
@@ -507,6 +547,9 @@ final class DashboardStore {
                 antigravityPreferences: { AntigravityPreferences.load() },
                 antigravityQuotaFetcher: { observedAt, calendar in
                     await AntigravityCLIQuotaReader.fetch(home: home, observedAt: observedAt, calendar: calendar)
+                },
+                antigravityModelFetcher: { observedAt in
+                    await AntigravityCLIQuotaReader.fetchModels(home: home, observedAt: observedAt)
                 }
             )
         } catch {

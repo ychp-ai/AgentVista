@@ -92,6 +92,7 @@ docs/                     截图和技术档案
 - Codex 7 天额度与 Token 用量必须通过同一条本地 rollout 增量导入路径读取；只接受 `limit_id = codex` 且 `window_minutes = 10080` 的额度观测，不启动 Codex app-server、不发起独立 Codex 账户请求，也不依赖系统代理或额度缓存。
 - API 等值费用优先使用显式收录的模型价格；未收录独立价格的 Gemini 模型按 Gemini 4 Hydrogen 参考价回退，其他模型按 GPT-5.5 参考价回退，均须标记为近似值，不能按相似名称猜价。长上下文、缓存写入等无法从聚合事件可靠还原的附加倍率不得计入总额。
 - 额度只展示官方百分比，不以 API 等值费用或美元预算换算。Codex 周额度和 Token 归因只使用 Codex 来源；Antigravity 额度可运行用户本机 `agy usage --json` 请求官方数据，失败时只读 Orca 本地默认额度观测并标明来源和时间，不合并不同来源或账户。不得自行读取认证文件或直接调用额度接口。
+- Antigravity 套餐可根据当前 CLI 的 Gemini 额度窗口和 `agy --output-format json models` 返回的可用模型进行粗略推测，必须标注 CLI 来源，手动选择优先；模型和窗口不能可靠区分 Pro 与 Ultra，也不能根据 Orca 未确认账户的额度推测套餐。结果只用于展示，不参与额度或用量计算。
 - 渠道筛选只区分 Codex 与 Antigravity，默认同时选中；Codex 额度按账户观测，额度提醒目前仅针对 Codex 周额度且不受渠道筛选影响。5H、7d 的显示开关适用于所有额度页面。
 
 ### 增量导入与存储

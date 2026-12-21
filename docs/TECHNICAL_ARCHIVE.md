@@ -280,7 +280,7 @@ remaining = clamp(1 - used_percent / 100, 0, 1)
 
 额度只使用官方百分比，不从 Token 或费用换算。Codex 读取本地 rollout；Antigravity 优先通过本机 `agy usage --json` 请求官方数据，失败时回退 Orca 已保存的默认记录并标明观测时间。无有效记录或已过期的窗口不推断为满额。
 
-`agy usage --json` 不返回账户套餐，Antigravity 套餐名称由用户在设置中自行选择并在额度卡片标注为手动；默认未设置，不从额度或模型推断。设置选项展示美国参考价：个人套餐参考 [Google AI 官方价格](https://gemini.google/us/subscriptions/)，团队与企业套餐参考 [Antigravity 官方价格](https://antigravity.google/pricing/)，注明团队年付或月付和企业按量计费；试用价格因活动而异。该偏好只用于展示，不影响任何额度或用量计算，也不会修改 Antigravity 配置。
+`agy usage --json` 不返回账户套餐。默认根据有效 Gemini 额度窗口粗略推测：有 5H 窗口时显示可能为 Pro / Ultra，仅有周窗口时显示周额度套餐；`agy --output-format json models` 返回 Neon 或 Carbon 时可辅助提示可能为 Pro / Ultra 或企业套餐。Free、Plus、试用、Pro、Ultra 和企业套餐的模型及权限可能重叠，以上均不是准确的账户订阅；UI 标记 AGY CLI 推测来源，用户手动选择始终优先。CLI 失败、窗口无效或过期时不根据 Orca 默认账户的缓存推测。窗口及模型证据最多保留 10 分钟，额度窗口重置时提前失效，模型列表最短 10 分钟获取一次，不持久化列表。设置选项展示美国参考价：个人套餐参考 [Google AI 官方价格](https://gemini.google/us/subscriptions/)，团队与企业套餐参考 [Antigravity 官方价格](https://antigravity.google/pricing/)，注明团队年付或月付和企业按量计费；试用价格因活动而异。套餐只用于展示，不影响额度或用量计算，也不会修改 Antigravity 配置。
 
 快照提供按来源的周期用量和累计 API 等值费用，普通汇总保留全部来源；Codex 额度曲线和每 1% 的 Token 归因仅使用 Codex 事件。5H 与 7d 显示偏好应用于所有额度页面。
 
@@ -363,7 +363,7 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 
 Antigravity 独立采集器只发现 IDE、CLI 和 Orca 的 `brain/<uuid>/.system_generated/logs/transcript.jsonl`，以 `agy:<uuid>` 标识线程，同一 UUID 多份记录选择修改时间最新的一份；不同副本内容若有分叉，当前不会合并。前台扫描以目标日志的修改时间判断，历史扫描覆盖全部会话；不可访问的根目录会报告问题，不阻止其他根目录。只读 `conversation_summaries.db` 的标题和父子关系留在内存，Orca 索引按 `app_data_dir` 过滤并排除 `chat-scratch` 根。索引不可用时用允许的路径字段推测已知布局，项目目录不进行 Git 或文件读取；Orca worktree 显示仓库名，但缺少仓库身份时不会自动合并不同 worktree。
 
-Antigravity 官方额度在后台运行 `agy usage --json` 获取，按额度池与 5H / 7d 分别展示返回的剩余比例，最短请求间隔 60 秒；子进程独立进程组、限制运行时间与输出大小，不通过 shell、不读取认证文件。请求成功但无额度时不以旧值补造。请求失败时可只读 `orca-usage-readings.json` 中本机默认 Antigravity 的已知额度池观测，标记来源与最后观测时间；该记录不保证与 CLI 当前账户一致，不与 CLI 结果合并。过期、无效或未记录的窗口不推断为满额。CLI 输出和 Orca 原始 JSON 不写入数据库或日志；CLI 额度不参与 Codex 周额度趋势与提醒。
+Antigravity 官方额度在后台运行 `agy usage --json` 获取，按额度池与 5H / 7d 分别展示返回的剩余比例，最短请求间隔 60 秒；辅助套餐推测的可用模型通过 `agy --output-format json models` 获取，最短间隔 10 分钟。子进程独立进程组、限制运行时间与输出大小，不通过 shell、不读取认证文件。请求成功但无额度时不以旧值补造。请求失败时可只读 `orca-usage-readings.json` 中本机默认 Antigravity 的已知额度池观测，标记来源与最后观测时间；该记录不保证与 CLI 当前账户一致，不与 CLI 结果合并或用于套餐推测。过期、无效或未记录的窗口不推断为满额。CLI 输出和 Orca 原始 JSON 不写入数据库或日志；CLI 额度不参与 Codex 周额度趋势与提醒。
 
 `PLANNER_RESPONSE` 的输入、缓存读取和输出按单步增量统计；可选的推理 Token 从输出中拆分。工具错误不立即结束回复；当新的用户输入到达或可确认索引已更新为 idle 时才对未完成的轮次标记中断。普通增量按最多约 4 MiB 分批提交、单行上限 8 MiB，尾部半行保留；单文件整体替换为保持事务完整性仍需读取该文件的全部完整行。文件修改时间和最后一条可识别记录的白名单字段摘要用于发现同大小改写以及部分改写后增长的情况；该摘要不能证明更早的记录都未改写，若更早内容改变而校验记录保持不变，需手动重建该来源。文件替换时，旧数据清理与新事件、汇总和检查点提交在同一事务内完成。
 

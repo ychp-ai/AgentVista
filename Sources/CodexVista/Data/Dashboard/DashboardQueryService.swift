@@ -24,6 +24,7 @@ final class DashboardQueryService: @unchecked Sendable {
         firstSubscriptionDate: Date? = nil,
         channel: UsageChannel = .all,
         antigravityQuotas: [QuotaSnapshot] = [],
+        antigravityPlanInference: AntigravityPlanInference? = nil,
         threadTitlesByThreadID: [String: String] = [:],
         parentThreadIDsByChildThreadID: [String: String] = [:],
         childThreadRelationsByChildThreadID: [String: CodexChildThreadRelation] = [:],
@@ -378,7 +379,8 @@ final class DashboardQueryService: @unchecked Sendable {
             providerUsage: try providerSummaries(today: todayRows, sevenDays: sevenDayRows,
                 thirtyDays: thirtyDayRows, subscription: subscriptionCycle == nil ? nil : subscriptionRows,
                 allTime: allRows),
-            channel: channel
+            channel: channel,
+            antigravityPlanInference: antigravityPlanInference
         )
     }
 
