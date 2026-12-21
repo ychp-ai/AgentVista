@@ -18,15 +18,15 @@ def run(*args):
 
 def main():
     os.environ.setdefault("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
-    with tempfile.TemporaryDirectory(prefix="CodexVista-docs-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="AgentVista-docs-") as temporary:
         stage = Path(temporary)
-        app = stage / "CodexVistaDocs.app"
-        executable = app / "Contents/MacOS/CodexVistaDocs"
+        app = stage / "AgentVistaDocs.app"
+        executable = app / "Contents/MacOS/AgentVistaDocs"
         executable.parent.mkdir(parents=True)
-        source_paths = sorted((ROOT / "Sources/CodexVista").rglob("*.swift"))
+        source_paths = sorted((ROOT / "Sources/AgentVista").rglob("*.swift"))
         copied = []
         for path in source_paths:
-            if path.name in ("CodexVistaApp.swift", "AppDelegate.swift"):
+            if path.name in ("AgentVistaApp.swift", "AppDelegate.swift"):
                 continue
             # Only disposable copies expose private components and state for capture.
             # Production sources and the shipping target are never modified.
@@ -39,15 +39,15 @@ def main():
             copied.append(str(destination))
         version = re.search(r"MARKETING_VERSION\s*=\s*(\S+)",
                             (ROOT / "Config/Version.xcconfig").read_text())[1]
-        info = {"CFBundleExecutable": "CodexVistaDocs", "CFBundleIdentifier": "com.ychp.CodexVista.Documentation",
-                "CFBundleName": "CodexVistaDocs", "CFBundlePackageType": "APPL",
+        info = {"CFBundleExecutable": "AgentVistaDocs", "CFBundleIdentifier": "com.ychp.AgentVista.Documentation",
+                "CFBundleName": "AgentVistaDocs", "CFBundlePackageType": "APPL",
                 "CFBundleShortVersionString": version, "LSUIElement": True,
                 "NSPrincipalClass": "NSApplication"}
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
         sdk = run("xcrun", "--sdk", "macosx", "--show-sdk-path")
         harnesses = sorted((ROOT / "script/screenshots").glob("*.swift"))
         print("Compiling current SwiftUI components for documentation…", flush=True)
-        vendor = ROOT / "Sources/CodexVista/Vendor/Zstd"
+        vendor = ROOT / "Sources/AgentVista/Vendor/Zstd"
         zstd_object = stage / "zstddeclib.o"
         subprocess.run(["xcrun", "clang", "-O2", "-c", str(vendor / "zstddeclib.c"),
                         "-o", str(zstd_object)], check=True)
@@ -57,7 +57,7 @@ def main():
         resources = app / "Contents/Resources"
         resources.mkdir()
         # Compile the same catalog as the product, including its vector menu icon.
-        assets = ROOT / "Sources/CodexVista/Resources/Assets.xcassets"
+        assets = ROOT / "Sources/AgentVista/Resources/Assets.xcassets"
         partial_info = stage / "asset-info.plist"
         subprocess.run(["xcrun", "actool", str(assets), "--compile", str(resources),
                         "--platform", "macosx", "--minimum-deployment-target", "14.0",

@@ -62,7 +62,7 @@
     },
     {
       "height": 1484,
-      "path": "codexvista-reply-details.png",
+      "path": "agentvista-reply-details.png",
       "title": "项目 · 回复明细",
       "width": 2240,
       "sha256": "2446fe775a87c0a342e0d7c46bfc443be8f0d1005dd105f4a45d9cc532538860",
@@ -86,7 +86,7 @@
     },
     {
       "height": 1530,
-      "path": "codexvista-settings-plans.png",
+      "path": "agentvista-settings-plans.png",
       "title": "订阅周期与套餐",
       "width": 1480,
       "sha256": "06ce65f4578942c458b5cd3865143312d3297b891883cc28b6b18b9f45778eb1",
@@ -94,7 +94,7 @@
     },
     {
       "height": 1414,
-      "path": "codexvista-popover.png",
+      "path": "agentvista-popover.png",
       "title": "菜单栏弹窗",
       "width": 780,
       "sha256": "bdf5bb8a163c7ee4272bcce6ebc51bacda70eeeb92f52312b8278ad0e69516a1",

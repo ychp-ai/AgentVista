@@ -2,12 +2,12 @@
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
-  echo "usage: $0 <CodexVista.app>" >&2
+  echo "usage: $0 <AgentVista.app>" >&2
   exit 2
 fi
 
 APP_PATH="$1"
-BUNDLE_ID="com.ychp.CodexVista"
+BUNDLE_ID="com.ychp.AgentVista"
 test -d "$APP_PATH"
 ACTUAL_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Contents/Info.plist")"
 if [[ "$ACTUAL_BUNDLE_ID" != "$BUNDLE_ID" ]]; then
@@ -15,7 +15,7 @@ if [[ "$ACTUAL_BUNDLE_ID" != "$BUNDLE_ID" ]]; then
   exit 1
 fi
 
-ARCHITECTURES="$(/usr/bin/lipo -archs "$APP_PATH/Contents/MacOS/CodexVista")"
+ARCHITECTURES="$(/usr/bin/lipo -archs "$APP_PATH/Contents/MacOS/AgentVista")"
 [[ " $ARCHITECTURES " == *" arm64 "* ]]
 [[ " $ARCHITECTURES " == *" x86_64 "* ]]
 

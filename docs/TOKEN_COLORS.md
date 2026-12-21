@@ -4,9 +4,9 @@
 
 | 皮肤 | 浅色 | 深色 |
 | --- | --- | --- |
-| 经典 | ![经典 · 浅色 Token 分类及小占比对照](images/themes/codexvista-token-colors-light.png) | ![经典 · 深色 Token 分类及小占比对照](images/themes/codexvista-token-colors-dark.png) |
-| 青瓷 | ![青瓷 · 浅色 Token 分类及小占比对照](images/themes/codexvista-token-colors-celadon-light.png) | ![青瓷 · 深色 Token 分类及小占比对照](images/themes/codexvista-token-colors-celadon-dark.png) |
-| 暮霞 | ![暮霞 · 浅色 Token 分类及小占比对照](images/themes/codexvista-token-colors-dusk-light.png) | ![暮霞 · 深色 Token 分类及小占比对照](images/themes/codexvista-token-colors-dusk-dark.png) |
-| 水墨 | ![水墨 · 浅色 Token 分类及小占比对照](images/themes/codexvista-token-colors-ink-light.png) | 该皮肤固定使用另一色系 |
-| 未来科技 | 该皮肤固定使用另一色系 | ![未来科技 · 深色 Token 分类及小占比对照](images/themes/codexvista-token-colors-cyber-dark.png) |
-| 仙侠 | ![仙侠 · 浅色 Token 分类及小占比对照](images/themes/codexvista-token-colors-xianxia-light.png) | 该皮肤固定使用另一色系 |
+| 经典 | ![经典 · 浅色 Token 分类及小占比对照](images/themes/agentvista-token-colors-light.png) | ![经典 · 深色 Token 分类及小占比对照](images/themes/agentvista-token-colors-dark.png) |
+| 青瓷 | ![青瓷 · 浅色 Token 分类及小占比对照](images/themes/agentvista-token-colors-celadon-light.png) | ![青瓷 · 深色 Token 分类及小占比对照](images/themes/agentvista-token-colors-celadon-dark.png) |
+| 暮霞 | ![暮霞 · 浅色 Token 分类及小占比对照](images/themes/agentvista-token-colors-dusk-light.png) | ![暮霞 · 深色 Token 分类及小占比对照](images/themes/agentvista-token-colors-dusk-dark.png) |
+| 水墨 | ![水墨 · 浅色 Token 分类及小占比对照](images/themes/agentvista-token-colors-ink-light.png) | 该皮肤固定使用另一色系 |
+| 未来科技 | 该皮肤固定使用另一色系 | ![未来科技 · 深色 Token 分类及小占比对照](images/themes/agentvista-token-colors-cyber-dark.png) |
+| 仙侠 | ![仙侠 · 浅色 Token 分类及小占比对照](images/themes/agentvista-token-colors-xianxia-light.png) | 该皮肤固定使用另一色系 |

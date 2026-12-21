@@ -1,8 +1,8 @@
-# CodexVista 完整功能说明
+# AgentVista 完整功能说明
 
-本文档记录 CodexVista 当前已经实现的用户功能、数据口径、刷新机制与产品边界。项目首页和快速开始见 [README](../README.md)，底层实现与维护约束见 [技术档案](TECHNICAL_ARCHIVE.md)。
+本文档记录 AgentVista 当前已经实现的用户功能、数据口径、刷新机制与产品边界。项目首页和快速开始见 [README](../README.md)，底层实现与维护约束见 [技术档案](TECHNICAL_ARCHIVE.md)。
 
-更新日期：2026-12-21。图片于 2026-10-23 使用匿名示例数据导出；双来源界面与设置以当前应用为准。顶部标注文档场景，独立悬浮卡不代表实际窗口位置。来源与复现方式见[截图说明](images/README.md)。
+更新日期：2026-12-21。图片于 2026-12-21 使用匿名示例数据导出；双来源界面与设置以当前应用为准。顶部标注文档场景，独立悬浮卡不代表实际窗口位置。来源与复现方式见[截图说明](images/README.md)。
 
 ## 功能总览
 
@@ -51,21 +51,21 @@
 
 | 触发入口 | 交互类型 | 展示内容 | 截图 |
 | --- | --- | --- | --- |
-| 点击菜单栏项目 | 状态栏弹窗 | 按渠道展示额度、Codex 额度与周期累计 Token 曲线、今日 Token 构成、刷新、更新、看板、设置与退出 | [截图](images/codexvista-popover.png) |
-| 悬浮所选周期的模型数量；点击后固定 | 模型排行弹窗 | 所选周期内的模型、Token、占比和 API 等值费用 | [截图](images/codexvista-model-hover-details.png) |
-| 悬浮模型 Token 数值 | 模型 Token 明细 | 未缓存输入、缓存输入、可见输出、推理输出和总量 | [截图](images/codexvista-model-token-hover-details.png) |
-| 悬浮模型费用 | 模型费用明细 | 四类 Token、对应单价、分项估算、总额和参考价标记 | [截图](images/codexvista-model-cost-hover-details.png) |
-| 悬浮看板趋势节点 | 图表内悬浮卡 | 日期或周期、总 Token、四类 Token、API 等值费用、额度变动、每 1% Token 估算及可展开模型明细 | [折叠](images/codexvista-trend-hover.png) · [模型](images/codexvista-trend-hover-details.png) |
-| 点击日历日期或周行 | 日历弹窗 | 当日或当周总 Token、四类 Token 构成、API 等值费用、额度变动、每 1% Token 估算及可展开模型明细 | [截图](images/codexvista-calendar-day-hover.png) |
-| 悬浮热力图例 | 图例弹窗 | 颜色等级对应的 Token 区间和当月峰值 | [截图](images/codexvista-calendar-legend-hover.png) |
-| 悬浮命名空间 Skill | Skill 细分弹窗 | 细分 Skill、直接使用次数和总调用次数 | [截图](images/codexvista-skill-breakdown-hover.png) |
-| 点击今日任务行 | 独立详情窗口 | 今日四类 Token、API 等值费用、耗时、模型、Skills / Tools 调用、项目目录和回复明细；点击主窗口时关闭，鼠标移出不会关闭 | [截图](images/codexvista-today-task-detail.png) |
-| 点击项目排行 | 独立详情窗口 | 项目概览、任务、回复、趋势和关联目录 | [截图](images/codexvista-project-overview.png) |
-| 悬浮项目趋势节点 | 图表内提示卡 | 日期、Token 和 7 日占比 | [截图](images/codexvista-project-trend-hover.png) |
-| 悬浮项目任务行 | 窗口外侧悬浮面板 | 任务模型、Token、完整 Skills / Tools 和 API 等值费用 | [截图](images/codexvista-task-activity-detail.png) |
-| 悬浮项目回复行 | 窗口外侧悬浮面板 | 单次回复状态、耗时、模型、Token、Skills / Tools 和费用 | [截图](images/codexvista-reply-activity-detail.png) |
-| 悬浮今日任务回复行 | 窗口外侧悬浮面板 | 今日任务内单次回复的模型、Token 和调用明细 | [截图](images/codexvista-today-task-reply-hover.png) |
-| 点击“模型费用说明” | 计费说明弹窗 | 已收录模型单价、参考价规则、估算边界和官方价格链接 | [截图](images/codexvista-model-pricing-popover.png) |
+| 点击菜单栏项目 | 状态栏弹窗 | 按渠道展示额度、Codex 额度与周期累计 Token 曲线、今日 Token 构成、刷新、更新、看板、设置与退出 | [截图](images/agentvista-popover.png) |
+| 悬浮所选周期的模型数量；点击后固定 | 模型排行弹窗 | 所选周期内的模型、Token、占比和 API 等值费用 | [截图](images/agentvista-model-hover-details.png) |
+| 悬浮模型 Token 数值 | 模型 Token 明细 | 未缓存输入、缓存输入、可见输出、推理输出和总量 | [截图](images/agentvista-model-token-hover-details.png) |
+| 悬浮模型费用 | 模型费用明细 | 四类 Token、对应单价、分项估算、总额和参考价标记 | [截图](images/agentvista-model-cost-hover-details.png) |
+| 悬浮看板趋势节点 | 图表内悬浮卡 | 日期或周期、总 Token、四类 Token、API 等值费用、额度变动、每 1% Token 估算及可展开模型明细 | [折叠](images/agentvista-trend-hover.png) · [模型](images/agentvista-trend-hover-details.png) |
+| 点击日历日期或周行 | 日历弹窗 | 当日或当周总 Token、四类 Token 构成、API 等值费用、额度变动、每 1% Token 估算及可展开模型明细 | [截图](images/agentvista-calendar-day-hover.png) |
+| 悬浮热力图例 | 图例弹窗 | 颜色等级对应的 Token 区间和当月峰值 | [截图](images/agentvista-calendar-legend-hover.png) |
+| 悬浮命名空间 Skill | Skill 细分弹窗 | 细分 Skill、直接使用次数和总调用次数 | [截图](images/agentvista-skill-breakdown-hover.png) |
+| 点击今日任务行 | 独立详情窗口 | 今日四类 Token、API 等值费用、耗时、模型、Skills / Tools 调用、项目目录和回复明细；点击主窗口时关闭，鼠标移出不会关闭 | [截图](images/agentvista-today-task-detail.png) |
+| 点击项目排行 | 独立详情窗口 | 项目概览、任务、回复、趋势和关联目录 | [截图](images/agentvista-project-overview.png) |
+| 悬浮项目趋势节点 | 图表内提示卡 | 日期、Token 和 7 日占比 | [截图](images/agentvista-project-trend-hover.png) |
+| 悬浮项目任务行 | 窗口外侧悬浮面板 | 任务模型、Token、完整 Skills / Tools 和 API 等值费用 | [截图](images/agentvista-task-activity-detail.png) |
+| 悬浮项目回复行 | 窗口外侧悬浮面板 | 单次回复状态、耗时、模型、Token、Skills / Tools 和费用 | [截图](images/agentvista-reply-activity-detail.png) |
+| 悬浮今日任务回复行 | 窗口外侧悬浮面板 | 今日任务内单次回复的模型、Token 和调用明细 | [截图](images/agentvista-today-task-reply-hover.png) |
+| 点击“模型费用说明” | 计费说明弹窗 | 已收录模型单价、参考价规则、估算边界和官方价格链接 | [截图](images/agentvista-model-pricing-popover.png) |
 | 点击“清空并重抓” | 破坏性操作确认框 | 明确清理范围，并说明不会删除 Codex 原始数据 | 原生系统提示 |
 | 悬浮刷新、设置、置顶、关闭、排序、筛选等控件 | macOS Help 提示 | 控件用途；刷新提示还包含结果说明与 `⌘R` 快捷键 | 系统标准样式 |
 | 额度达到预警阈值 | macOS 系统通知 | 剩余额度、阈值和本地时区重置时间 | 系统通知中心 |
@@ -78,11 +78,11 @@
 - 状态栏额度标注 `Codex` 或 `AGY`；AGY 的 Gemini 额度省略模型组名，其他额度池保留组名以便区分。
 - 可在“已用比例”和“剩余比例”之间切换。
 - 可选择是否显示额度重置倒计时；状态栏按天显示 `xd`，不足一天按小时显示 `xh`，不足一小时显示 `xm`。
-- 可关闭实时额度预览，仅保留 CodexVista 图标与名称。
+- 可关闭实时额度预览，仅保留 AgentVista 图标与名称。
 - 暂无有效额度时自动隐藏对应指标，避免将过期数据展示为满额。
 - 跟随所选皮肤及其有效色系；选择“跟随系统”的皮肤才随 macOS 明暗变化。
 
-![CodexVista 状态栏实时预览](images/codexvista-status-bar.png)
+![AgentVista 状态栏实时预览](images/agentvista-status-bar.png)
 
 ### 刘海摘要
 
@@ -94,7 +94,7 @@
 
 刘海摘要宽度随内容自适应，左右各保留 12 pt 边距；关闭倒计时后自动收窄，始终对齐刘海中心。
 
-![刘海下方摘要组件](images/codexvista-notch-summary.png)
+![刘海下方摘要组件](images/agentvista-notch-summary.png)
 
 ### 状态栏弹窗
 
@@ -113,7 +113,7 @@
 - 支持打开详细看板、打开设置、检查或安装更新，以及退出应用。
 - 对加载中、无数据、数据过期、读取失败和格式不兼容状态分别给出提示与恢复入口。
 
-![CodexVista 状态栏弹窗](images/codexvista-popover.png)
+![AgentVista 状态栏弹窗](images/agentvista-popover.png)
 
 ## 详细看板
 
@@ -135,15 +135,15 @@
 - 刷新按钮集中展示刷新中、成功、部分更新和失败状态；悬浮提示包含结果说明与 `⌘R` 快捷键。
 - 支持加载、正常、空数据、过期、失败和格式不兼容等状态；首次读取本地统计时使用与真实看板布局一致的动画骨架反馈进度。
 
-![CodexVista 详细看板，展示 7 天额度、当前订阅周期、周期汇总和用量趋势](images/codexvista-dashboard.png)
+![AgentVista 详细看板，展示 7 天额度、当前订阅周期、周期汇总和用量趋势](images/agentvista-dashboard.png)
 
-![最小窗口手动收起后的紧凑概览与任务列表](images/codexvista-dashboard-compact.png)
+![最小窗口手动收起后的紧凑概览与任务列表](images/agentvista-dashboard-compact.png)
 
-![订阅周期明细的标题与日期同行显示](images/codexvista-subscription-composition.png)
+![订阅周期明细的标题与日期同行显示](images/agentvista-subscription-composition.png)
 
-![首次加载的看板骨架](images/codexvista-loading.png)
+![首次加载的看板骨架](images/agentvista-loading.png)
 
-![尚无可统计数据时的提示](images/codexvista-empty.png)
+![尚无可统计数据时的提示](images/agentvista-empty.png)
 
 ### 今日任务
 
@@ -153,9 +153,9 @@
 - 点击任务行打开独立详情窗口，默认展示回复明细；顶部保留任务名、状态与总量，“用量与调用”和“关联目录”标签分别承载统计和目录。点击主窗口会关闭详情并消费该次点击，鼠标移出不会关闭。
 - 回复明细与项目详情共用同一套行内容和窗口外调用悬浮面板，可查看每次回复的状态、耗时、模型、Token 以及完整 Skills / Tools 调用。
 
-![CodexVista 今日任务页](images/codexvista-today-tasks.png)
+![AgentVista 今日任务页](images/agentvista-today-tasks.png)
 
-![CodexVista 今日任务详情](images/codexvista-today-task-detail.png)
+![AgentVista 今日任务详情](images/agentvista-today-task-detail.png)
 
 ### 用量趋势与日历
 
@@ -171,13 +171,13 @@
 - 点击日历日期或周行查看对应 Token 明细，点击热力图例查看颜色对应的用量区间；鼠标悬停仅显示深色外缘与白色内缘的双层描边，确保深浅色块均可辨识，移出不关闭浮层。切换月份或日 / 周维度时关闭浮层。
 - 每日统计按 UTC 日期归属，以尽量接近 Codex 服务端的每日统计口径。
 
-![看板趋势节点悬浮明细](images/codexvista-trend-hover.png)
+![看板趋势节点悬浮明细](images/agentvista-trend-hover.png)
 
-![看板趋势节点展开模型明细](images/codexvista-trend-hover-details.png)
+![看板趋势节点展开模型明细](images/agentvista-trend-hover-details.png)
 
-![日历日期悬浮明细](images/codexvista-calendar-day-hover.png)
+![日历日期悬浮明细](images/agentvista-calendar-day-hover.png)
 
-![热力图例悬浮说明](images/codexvista-calendar-legend-hover.png)
+![热力图例悬浮说明](images/agentvista-calendar-legend-hover.png)
 
 ### Skills / Tools 排行
 
@@ -187,9 +187,9 @@
 - 汇总 Skill 有明确的细分入口，悬浮预览、点击或键盘激活可固定查看各细分 Skill 和“直接使用”的调用次数；长名称最多显示两行，完整名称仍可通过帮助提示查看。
 - Tools 按完整名称独立排行。
 
-![CodexVista Skills 与 Tools 排行](images/codexvista-activity-usage.png)
+![AgentVista Skills 与 Tools 排行](images/agentvista-activity-usage.png)
 
-![命名空间 Skill 的细分调用悬浮窗](images/codexvista-skill-breakdown-hover.png)
+![命名空间 Skill 的细分调用悬浮窗](images/agentvista-skill-breakdown-hover.png)
 
 ### 项目用量排行
 
@@ -205,7 +205,7 @@
 - 缺少明确项目配置时，同名单目录仅在共享项目路径或 Git 仓库身份时合并；已明确属于不同 Codex 项目的记录不会因同名或共享工作目录而被合并。
 - 经确认的历史临时项目可通过本地派生 ID 别名并入目标项目，别名在全量重建后保留。
 
-![CodexVista 项目用量排行](images/codexvista-project-usage.png)
+![AgentVista 项目用量排行](images/agentvista-project-usage.png)
 
 ### 项目详情
 
@@ -221,19 +221,19 @@
 
 内部“命令权限检查”任务不会出现在任务列表中，也不计入任务数、回复数和最后活动时间；它产生的 Token 仍计入项目真实用量。无法明确归属到某次回复的历史 Token 仍计入任务和项目总量，但不会被错误分配给具体回复。
 
-![CodexVista 项目详情概览](images/codexvista-project-overview.png)
+![AgentVista 项目详情概览](images/agentvista-project-overview.png)
 
-![CodexVista 任务明细](images/codexvista-task-details.png)
+![AgentVista 任务明细](images/agentvista-task-details.png)
 
-![CodexVista 回复明细](images/codexvista-reply-details.png)
+![AgentVista 回复明细](images/agentvista-reply-details.png)
 
-![项目近 7 日趋势节点提示](images/codexvista-project-trend-hover.png)
+![项目近 7 日趋势节点提示](images/agentvista-project-trend-hover.png)
 
-![项目任务的窗口外侧调用悬浮面板](images/codexvista-task-activity-detail.png)
+![项目任务的窗口外侧调用悬浮面板](images/agentvista-task-activity-detail.png)
 
-![项目回复的窗口外侧调用悬浮面板](images/codexvista-reply-activity-detail.png)
+![项目回复的窗口外侧调用悬浮面板](images/agentvista-reply-activity-detail.png)
 
-![今日任务回复的窗口外侧调用悬浮面板](images/codexvista-today-task-reply-hover.png)
+![今日任务回复的窗口外侧调用悬浮面板](images/agentvista-today-task-reply-hover.png)
 
 ### 模型用量与费用
 
@@ -251,15 +251,15 @@
 
 API 等值费用只用于理解同等 Token 若按公开 API 标准价格计费的大致规模，不代表 Codex 订阅的实际账单。
 
-![悬浮模型入口时的前五名预览与展开入口](images/codexvista-model-preview.png)
+![悬浮模型入口时的前五名预览与展开入口](images/agentvista-model-preview.png)
 
-![周期用量卡中固定展开的模型用量与 API 等值费用排行](images/codexvista-model-hover-details.png)
+![周期用量卡中固定展开的模型用量与 API 等值费用排行](images/agentvista-model-hover-details.png)
 
-![模型四类 Token 悬浮明细](images/codexvista-model-token-hover-details.png)
+![模型四类 Token 悬浮明细](images/agentvista-model-token-hover-details.png)
 
-![模型 API 等值费用悬浮明细](images/codexvista-model-cost-hover-details.png)
+![模型 API 等值费用悬浮明细](images/agentvista-model-cost-hover-details.png)
 
-![模型标准 API 价格与估算边界说明](images/codexvista-model-pricing-popover.png)
+![模型标准 API 价格与估算边界说明](images/agentvista-model-pricing-popover.png)
 
 ## 刷新、额度与数据修复
 
@@ -286,13 +286,13 @@ API 等值费用只用于理解同等 Token 若按公开 API 标准价格计费�
 - **清空并重抓**：重新计算 Codex 和已启用的 Antigravity 数据；不会删除任一来源的原始数据。
 - 全量重建会显示清理、扫描、逐文件导入和生成统计结果等阶段；发现记录后展示已处理文件数、总文件数和进度。
 
-“清空并重抓”会先展示确认弹窗，明确说明清理的是 CodexVista 自己保存的统计与检查点，不删除原始数据。
+“清空并重抓”会先展示确认弹窗，明确说明清理的是 AgentVista 自己保存的统计与检查点，不删除原始数据。
 
 ### 数据源健康状态
 
 设置页会显示 Codex CLI、Codex macOS、线程索引及 Antigravity IDE、CLI、Orca 会话的来源状态。索引不可用时，应用会尽量降级到文件系统发现，不阻断全部导入。关闭 Antigravity 采集不会清除已导入的历史统计。
 
-![数据源、刷新与软件更新设置](images/codexvista-settings-data.png)
+![数据源、刷新与软件更新设置](images/agentvista-settings-data.png)
 
 ## 提醒与个性化设置
 
@@ -306,7 +306,7 @@ API 等值费用只用于理解同等 Token 若按公开 API 标准价格计费�
 - Codex 同一额度周期的同一档位只通知一次；当前提醒仅覆盖 Codex 周额度。
 - 开启时请求 macOS 通知权限；设置页会显示授权状态，并提供进入系统设置的入口。
 
-![额度提醒、预警等级和通知权限设置](images/codexvista-settings-reminders.png)
+![额度提醒、预警等级和通知权限设置](images/agentvista-settings-reminders.png)
 
 ### 界面设置
 
@@ -314,13 +314,13 @@ API 等值费用只用于理解同等 Token 若按公开 API 标准价格计费�
 - 皮肤预览卡展示对应字体、额度图形和 Token 分类色；悬浮显示描边，选中轮廓加粗，键盘焦点独立可见，说明文字支持换行。
 - 状态栏与刘海摘要跟随六款皮肤及有效色系，额度、倒计时、底色和边角同步适配；切换皮肤立即更新。设置中的预览与实际摘要使用同一绘图实现，弹窗的字体与 Token 分类颜色和看板一致。
 - 设置看板是否始终置顶。
-- 设置点击看板关闭按钮时是仅关闭看板，还是直接退出 CodexVista。
+- 设置点击看板关闭按钮时是仅关闭看板，还是直接退出 AgentVista。
 - 选择在状态栏或刘海下方展示摘要，并控制是否显示实时额度；无刘海屏幕自动回退状态栏。
 - 在已用比例与剩余比例之间切换。
 - 设置是否显示重置倒计时。
 - 状态栏设置区提供实时预览。
 
-![外观分类中的六种紧凑皮肤预览](images/codexvista-settings-appearance.png)
+![外观分类中的六种紧凑皮肤预览](images/agentvista-settings-appearance.png)
 
 ### 套餐与计费说明
 
@@ -332,7 +332,7 @@ API 等值费用只用于理解同等 Token 若按公开 API 标准价格计费�
 - “其他计费方式”集中展示模型 API 标准单价、费用估算边界和官方价格链接；看板周期用量卡中的模型排行只保留用量与费用明细。
 - 套餐说明不参与账单计算，API 等值费用也不代表 Codex 实际账单。
 
-![订阅周期、Codex 套餐与其他计费方式](images/codexvista-settings-plans.png)
+![订阅周期、Codex 套餐与其他计费方式](images/agentvista-settings-plans.png)
 
 ### 软件更新
 
@@ -346,7 +346,7 @@ API 等值费用只用于理解同等 Token 若按公开 API 标准价格计费�
 
 设置通过原生工具栏直接切换外观、看板与摘要、提醒、数据与更新、订阅与关于。下图展示外观分类；全部分类截图见[截图覆盖清单](images/README.md#覆盖清单)。分类截图展示生产内容，原生工具栏单独在应用中验证。
 
-![CodexVista 外观设置分类内容](images/codexvista-settings.png)
+![AgentVista 外观设置分类内容](images/agentvista-settings.png)
 
 ## 数据口径
 
@@ -366,9 +366,9 @@ API 等值费用只用于理解同等 Token 若按公开 API 标准价格计费�
 | 模型用量 | 按模型汇总四类 Token，并生成今日、7 日、30 日、累计和可选当前订阅周期的排行 |
 | API 等值费用 | 按定价目录估算；未收录的 Gemini 模型按 Gemini 参考价、其他模型按 GPT-5.5 参考价估算并标记 `≈` |
 
-Codex 的 `total_token_usage` 是线程内累计快照，CodexVista 只计算相邻快照的正增量；计数回退时开启新分段，不产生负 Token。重复刷新、文件移动、会话归档和应用重启不会重复累计已导入事件。
+Codex 的 `total_token_usage` 是线程内累计快照，AgentVista 只计算相邻快照的正增量；计数回退时开启新分段，不产生负 Token。重复刷新、文件移动、会话归档和应用重启不会重复累计已导入事件。
 
-CodexVista 根据本机文件计算，Codex 个人资料使用服务端汇总。日期归属、显示取整、跨设备使用、历史文件是否仍保留在本机等因素都可能造成两处数字不同。
+AgentVista 根据本机文件计算，Codex 个人资料使用服务端汇总。日期归属、显示取整、跨设备使用、历史文件是否仍保留在本机等因素都可能造成两处数字不同。
 
 ## 数据与隐私边界
 
@@ -380,13 +380,13 @@ CodexVista 根据本机文件计算，Codex 个人资料使用服务端汇总。
 - Skills / Tools 的类型、名称、时间与回复归属；
 - Codex 会话元数据中已有的 Git remote，用于识别主目录与 worktree。
 
-项目路径和 Git 信息只用于生成稳定身份与展示名称。CodexVista 数据库只保存派生 ID、哈希指纹、安全名称和根目录数量，不保存原始 Git remote、完整项目路径或完整项目根目录路径。
+项目路径和 Git 信息只用于生成稳定身份与展示名称。AgentVista 数据库只保存派生 ID、哈希指纹、安全名称和根目录数量，不保存原始 Git remote、完整项目路径或完整项目根目录路径。
 
 ### 任务名称
 
-Codex 任务名称优先从最新 `state_*.sqlite` 的 `threads.name` / `threads.title` 只读获取；Antigravity 名称从可用的 `conversation_summaries.db` 只读获取。名称仅在内存中临时保留，不写入 CodexVista 数据库、日志或网络请求。
+Codex 任务名称优先从最新 `state_*.sqlite` 的 `threads.name` / `threads.title` 只读获取；Antigravity 名称从可用的 `conversation_summaries.db` 只读获取。名称仅在内存中临时保留，不写入 AgentVista 数据库、日志或网络请求。
 
-系统上下文模板不会直接显示为名称。子任务可使用安全的代理昵称、角色或任务类型生成回退名称；其他不可用名称回退为匿名任务标识。CodexVista 不会读取第一条用户消息生成任务名称。
+系统上下文模板不会直接显示为名称。子任务可使用安全的代理昵称、角色或任务类型生成回退名称；其他不可用名称回退为匿名任务标识。AgentVista 不会读取第一条用户消息生成任务名称。
 
 ### 正文读取边界
 
@@ -399,12 +399,12 @@ Codex 任务名称优先从最新 `state_*.sqlite` 的 `threads.name` / `threads
 聚合统计、本地额度观测、来源状态和导入检查点保存在：
 
 ```text
-~/Library/Application Support/CodexVista/CodexVista.sqlite
+~/Library/Application Support/AgentVista/AgentVista.sqlite
 ```
 
-首次启动新版时，会自动接续旧版 SpendScope 的本地统计数据和偏好设置。迁移保留旧数据库，且不会覆盖已经存在的 CodexVista 数据；通知权限由 macOS 按新应用标识重新管理。
+首次启动时，AgentVista 优先从 CodexVista 迁移本地统计和偏好设置。找不到对应数据时，会尝试从 SpendScope 迁移。应用会保留旧数据库和已有的 AgentVista 数据。macOS 会按新应用标识管理通知权限。
 
-CodexVista 不修改或删除 Codex、Antigravity 或 Orca 原始文件和数据库。Antigravity 额度通过本机 CLI 请求官方服务，Codex 额度只读取本机 rollout；应用不直接读取认证文件。软件更新检查和下载会访问本项目的 GitHub Releases，但不会上传 CodexVista 保存的统计数据库、会话内容或项目数据。
+AgentVista 不修改或删除 Codex、Antigravity 或 Orca 原始文件和数据库。Antigravity 额度通过本机 CLI 请求官方服务，Codex 额度只读取本机 rollout；应用不直接读取认证文件。软件更新检查和下载会访问本项目的 GitHub Releases，但不会上传 AgentVista 保存的统计数据库、会话内容或项目数据。
 
 ## 可靠性与兼容策略
 

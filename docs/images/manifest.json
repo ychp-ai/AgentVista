@@ -1,541 +1,541 @@
 {
-  "source_commit": "37ac9fef90094aed28a6b90d528fcc925a35dca2",
-  "source_sha256": "6e8d54c5def60436ce7fd0df9e63c8f2e0298b1f479eabe9d1eb912683703912",
+  "source_commit": "2802cda31961d89e67b2f9c85cfd51bd39e0e634",
+  "source_sha256": "a01d271da1cc752dc8550db6ac8cbd3631bbb217e0ceeb5a909f41ac2633b05e",
   "fixture_date": "2026-09-04T08:00:00Z",
-  "method": "Current SwiftUI/AppKit components, isolated documentation app, synthetic data; no live Codex reads",
+  "method": "Current SwiftUI/AppKit components, isolated documentation app, synthetic data; no live source reads",
   "scale": 2,
   "captures": [
     {
       "height": 1764,
-      "path": "codexvista-today-tasks.png",
+      "path": "agentvista-today-tasks.png",
       "title": "今日任务",
       "width": 2120,
-      "sha256": "57220fd543077f62bff38eb62e702b93c071e8b24a14f2d74bb0c3256ecc8030"
+      "sha256": "8fe01edac3d239dafd3e67d707e37791e091cdf556f1a0aa8429f7e747db6374"
     },
     {
       "height": 1764,
-      "path": "codexvista-dashboard.png",
+      "path": "agentvista-dashboard.png",
       "title": "用量趋势",
       "width": 2120,
-      "sha256": "9692fc754f44a95966d1c95333cf3de9c3f2bec2cea8ae73a4ea60b6850d17ef"
+      "sha256": "4f34e579f14f3d14b74a2632f331bdf86507afa40960d59dae5ed412371d7481"
     },
     {
       "height": 1764,
-      "path": "codexvista-activity-usage.png",
+      "path": "agentvista-activity-usage.png",
       "title": "Skills / Tools",
       "width": 2120,
-      "sha256": "15a948c7d199d6fbfa1f25fdb678137d4d43d074ebbc83a124b878868fc2bd76"
+      "sha256": "696cf14a6b37bfa886598ae6de7ff3381b2c6c6257672e2953212b2f82e83646"
     },
     {
       "height": 1764,
-      "path": "codexvista-project-usage.png",
+      "path": "agentvista-project-usage.png",
       "title": "项目用量",
       "width": 2120,
-      "sha256": "d4f493746b302b0979a5fad8357b9d89c7a6c7a3c3c2fc2447b979bafb383cdb"
+      "sha256": "0adb64d8310c8f922b371c9d6d657e4383acec06f25a6e34f16b2d1fb658bb5d"
     },
     {
       "height": 1464,
-      "path": "codexvista-dashboard-compact.png",
+      "path": "agentvista-dashboard-compact.png",
       "title": "最小窗口 · 紧凑概览",
       "width": 1840,
-      "sha256": "089c740caceb30a05c3942ff98e750de1fa33d6eff06db8710c2009cd64e3bb4"
+      "sha256": "bc42ed5e7732c7351253053da5a88e42194bcb45a50039eeb7a0093e21b06dfe"
     },
     {
       "height": 1464,
-      "path": "codexvista-subscription-composition.png",
+      "path": "agentvista-subscription-composition.png",
       "title": "订阅周期 · Token 构成",
       "width": 1840,
-      "sha256": "d0270382e14b17b41f2e152f3f983d983764471065f15b12e8ee286bcdd5a0fd"
+      "sha256": "6c849e3adb6d3636850355431955e7f30bec29fee1189b11de3049e752ebf4e4"
     },
     {
       "height": 1484,
-      "path": "codexvista-project-overview.png",
+      "path": "agentvista-project-overview.png",
       "title": "项目 · 概览",
       "width": 2240,
-      "sha256": "147db20d1567e07c775d967f6f1418a73b1e8e2612856fc447c148109b8acabb"
+      "sha256": "4004f260e83d150af547986fa82db21a4eb49360d7817819e0ab8dc7f1f0db14"
     },
     {
       "height": 1484,
-      "path": "codexvista-task-details.png",
+      "path": "agentvista-task-details.png",
       "title": "项目 · 任务明细",
       "width": 2240,
-      "sha256": "11495b710b7825c1c1640247de1d2148ccf5b28126a638db5dcadfda2afe30e7"
+      "sha256": "6018c5ef38be5a8bc281e7a60b08c569e5f6d0e3e775600bfece33b04f0ddf88"
     },
     {
       "height": 1484,
-      "path": "codexvista-reply-details.png",
+      "path": "agentvista-reply-details.png",
       "title": "项目 · 回复明细",
       "width": 2240,
-      "sha256": "c1a49bd9f014de3296c944071a117e34b3f89555acc5f92207f380b019eaebf8"
+      "sha256": "35e8f370d1074f3787c515c67acac646cc32dc277ee4e741e34cf371e75880d0"
     },
     {
       "height": 1684,
-      "path": "codexvista-today-task-detail.png",
+      "path": "agentvista-today-task-detail.png",
       "title": "今日任务详情",
       "width": 1920,
-      "sha256": "09e5e72219c57b7e1eb69f8e576139061d46e7f37e94a6888079267cf31d1598"
+      "sha256": "61e040be1a960f417f33bdad85f79edc7bc3bc235e0dfab47556357227cb2aef"
     },
     {
       "height": 1370,
-      "path": "codexvista-task-activity-detail.png",
+      "path": "agentvista-task-activity-detail.png",
       "title": "任务调用明细",
       "width": 1040,
-      "sha256": "63ecddc0543721edf65937cf455a2ea398e7e1e01dda6deaea88bd6fe05f11df"
+      "sha256": "0f55ffc3c96b7876839d6328e31f9572bd27815a8fb8b10eee7c54ce1048dd63"
     },
     {
       "height": 1294,
-      "path": "codexvista-reply-activity-detail.png",
+      "path": "agentvista-reply-activity-detail.png",
       "title": "回复调用明细",
       "width": 1040,
-      "sha256": "17ada5d72bf108a7cbc2b24be6623c3fddc7e44669b7a4432236a105d7eff2dc"
+      "sha256": "f588421eead60e55d802a69a2717c17bf5883604c81f842b8dc974bae973e001"
     },
     {
       "height": 1294,
-      "path": "codexvista-today-task-reply-hover.png",
+      "path": "agentvista-today-task-reply-hover.png",
       "title": "今日任务 · 回复调用明细",
       "width": 1040,
-      "sha256": "d59c6cd8c8a679c084a2b1ed96aaf67de1b2f879c35d29a98228f3cea1c2f437"
+      "sha256": "40504ebb3b5c3536c17923ce6ea9bf76b58c814fde38d0e309327a77a9dd6b83"
     },
     {
       "height": 286,
-      "path": "codexvista-project-trend-hover.png",
+      "path": "agentvista-project-trend-hover.png",
       "title": "项目趋势节点",
       "width": 600,
-      "sha256": "b12031dead2abee99db260a2f792b68fb477e80a9a80cc9055fb094f2143135c"
+      "sha256": "49f646b04ecd36bd833a892392a9e22d6b25a74d9fdc18ef726f097310e2cd08"
     },
     {
       "height": 980,
-      "path": "codexvista-trend-hover.png",
+      "path": "agentvista-trend-hover.png",
       "title": "趋势节点明细",
       "width": 860,
-      "sha256": "634a43d1ffc165b5f44e357939af08a31eb6eb1b6548b070acb4141b4f288577"
+      "sha256": "ac135be9aaeed7b838dd6c0b31ae6eab89dd0ec8da3ee1be9283417de8013161"
     },
     {
       "height": 980,
-      "path": "codexvista-trend-hover-details.png",
+      "path": "agentvista-trend-hover-details.png",
       "title": "趋势节点 · 模型明细",
       "width": 860,
-      "sha256": "a7f3d2aaf0144e6f98cd6419926513bb6169269989d2830dbe1132455fb3e9dc"
+      "sha256": "4d86873e2bd6f19d3c5543be05372630c54672a903a882acd059fbf5c5563b80"
     },
     {
       "height": 1548,
-      "path": "codexvista-calendar-day-hover.png",
+      "path": "agentvista-calendar-day-hover.png",
       "title": "用量日历 · 日期明细",
       "width": 860,
-      "sha256": "eabd043b67f73855db58fb9e16d19f492921eb3f7c0fd070b1973237a7f83298"
+      "sha256": "498f771ce8f9ca8dbb4e26f2557874639bd3684ae11c204c4f4774d3c918a5d6"
     },
     {
       "height": 306,
-      "path": "codexvista-calendar-legend-hover.png",
+      "path": "agentvista-calendar-legend-hover.png",
       "title": "用量日历 · 图例明细",
       "width": 680,
-      "sha256": "376c2649913c3520d65b34e977b97d9ae4c36b62184e3de2af9330171e502c54"
+      "sha256": "b0019d76bea1a616a18f2e1e6188fc734383caf13822f9adb02d3a4f0d004fc0"
     },
     {
       "height": 432,
-      "path": "codexvista-skill-breakdown-hover.png",
+      "path": "agentvista-skill-breakdown-hover.png",
       "title": "Skills · 命名空间细分",
       "width": 900,
-      "sha256": "002c416f5c50ba2aeb87d0ec0425d69831a8289193272b36e91820885ef22c57"
+      "sha256": "f08b6841ecb6eb57cee7f9e3bb8ed94f2c03f99a7e6e0fe4b3ce99a6658f559c"
     },
     {
-      "height": 656,
-      "path": "codexvista-model-hover-details.png",
+      "height": 646,
+      "path": "agentvista-model-hover-details.png",
       "title": "7 日 · 完整模型排行",
       "width": 1560,
-      "sha256": "5081d392a51e8b756a5a365b57a4438f7baf644bc3e75bfb00503702c4abc798"
+      "sha256": "771de8dbd5d64e47d0053ec79aae2b503457fad5e1af3266d1aca752b76b3c91"
     },
     {
-      "height": 654,
-      "path": "codexvista-model-preview.png",
+      "height": 644,
+      "path": "agentvista-model-preview.png",
       "title": "7 日 · 前五名模型预览",
       "width": 1560,
-      "sha256": "f72b523f63ebccf64e4e37005adbe6123182ff011e23df23e4903e82afbecdd5"
+      "sha256": "384de7432c7931fcfaf6d08134811459c0ff193ceeaca4bab8c70c7fff669ce1"
     },
     {
       "height": 754,
-      "path": "codexvista-model-cost-hover-details.png",
+      "path": "agentvista-model-cost-hover-details.png",
       "title": "模型费用明细",
       "width": 860,
-      "sha256": "b72750f9b69f9544b695771df7b4676f4c9af6e2b6715bfcd4e8fcc474d60ca5"
+      "sha256": "dd959b83709c19cd0e174d067c34233a97bb2c27e93516ec7a0a9981dfca7571"
     },
     {
       "height": 560,
-      "path": "codexvista-model-token-hover-details.png",
+      "path": "agentvista-model-token-hover-details.png",
       "title": "模型 Token 明细",
       "width": 860,
-      "sha256": "9c9677d36fe4432f96523fc19106b84c60c16d0632c0caacfd09bc6c8440a0e7"
+      "sha256": "0df638ac9713086a74a3a3f1446610ca7c0525b25c65f6420ceabbf68e118db3"
     },
     {
-      "height": 1282,
-      "path": "codexvista-model-pricing-popover.png",
+      "height": 1368,
+      "path": "agentvista-model-pricing-popover.png",
       "title": "模型标准价格目录",
       "width": 1520,
-      "sha256": "91253dc5df18bf59cd72dde97efb1fc1e4df8dadef2a78aea9863e900e995fbb"
+      "sha256": "8037239940ae60b4772d7f5e170c7ce55da97e5676cfa805b48ef5d3332c05e3"
     },
     {
-      "height": 846,
-      "path": "codexvista-popover.png",
+      "height": 1070,
+      "path": "agentvista-popover.png",
       "title": "菜单栏弹窗",
       "width": 780,
-      "sha256": "6a17cddb3c1ec630f40acc6af2f26293eadebdfd5a15e289475ed7e84f33d9b4"
+      "sha256": "16e776da494394fee2ab4b68805e457286ab98063e09a108b80d0ef55780d444"
     },
     {
       "height": 1484,
-      "path": "codexvista-settings-appearance.png",
+      "path": "agentvista-settings-appearance.png",
       "title": "外观",
       "width": 1280,
-      "sha256": "0ee8a0e48708175922933d182819f3be4309c8839cc03a3f30ee0ebf8cda6f16"
+      "sha256": "d70dc9245642698e9c9f5224cf55f94060efdb0256406d8114450d22e376e29f"
     },
     {
       "height": 1484,
-      "path": "codexvista-settings-dashboard.png",
+      "path": "agentvista-settings-dashboard.png",
       "title": "看板与摘要",
       "width": 1280,
-      "sha256": "938b0f14cb0ad4bee77e64e06017189a8ae7df5c11960b723c2ea2c84fb11a07"
+      "sha256": "34bbb5b440a89a616a4f5893dda3ba86e79ed8675f2d072920b528eb3f2f0021"
     },
     {
       "height": 1484,
-      "path": "codexvista-settings-reminders.png",
+      "path": "agentvista-settings-reminders.png",
       "title": "额度提醒",
       "width": 1280,
-      "sha256": "c891b197e1e5f0c55a8d2586d5fd879bdef7a45c6ff48724811d3ec2ced2ff5c"
+      "sha256": "21c4ca80ee9bed568a27969424eec7d704ff9068de77cd89cc4711843889675b"
     },
     {
       "height": 1484,
-      "path": "codexvista-settings-data.png",
+      "path": "agentvista-settings-data.png",
       "title": "数据与更新",
       "width": 1280,
-      "sha256": "3f84384a1656de54683ca0e7c11607bf81a23df3baea403d23680de47118ffdd"
+      "sha256": "8fcff72e5a0a79e857db66a198100ca3c5291039e87a5bfb78db6b69a0baa931"
     },
     {
       "height": 1484,
-      "path": "codexvista-settings-plans.png",
+      "path": "agentvista-settings-plans.png",
       "title": "订阅与关于",
       "width": 1280,
-      "sha256": "a250d385e516f73b7285bb6cbad1941a1c267eeba95f3642ac428d94791043f6"
+      "sha256": "44f00929ec63125ba4b413c1aa8ca2aeed26a26cea98fb1e2d7a3abf5b314775"
     },
     {
       "height": 1484,
-      "path": "codexvista-settings.png",
+      "path": "agentvista-settings.png",
       "title": "设置 · 外观",
       "width": 1280,
-      "sha256": "5d988f64b5cb2d58529a8760af2f33a3d0b90d408017c8a55b70e095687b6582"
+      "sha256": "93a72f6dda75e1565c41dfe6c3c1aaca0f3f82312f72be5a4245b5ecb6ae0efe"
     },
     {
       "height": 1364,
       "path": "layout/daily-reading.png",
       "title": "完整用量明细",
       "width": 1240,
-      "sha256": "617c26d033d244a59b9b5e81cd27b02fdf159946f7e88a341644938742bbd919"
+      "sha256": "d48268ebaf6a0d9b5f59ff8662cac596a25464191e881c8e50443ae481ab9c04"
     },
     {
       "height": 1464,
       "path": "layout/main-todayTasks.png",
       "title": "最小窗口 · 今日任务",
       "width": 1840,
-      "sha256": "ed26a8fdc64431d6cfd5bfe4c3f72980dac7acaabb474c4c8b64c53d8daba15a"
+      "sha256": "e168f8db74e14095dfb662e5014e8fda141b2ed161ac58a90ac1e5eee5f3d147"
     },
     {
       "height": 1464,
       "path": "layout/main-trend.png",
       "title": "最小窗口 · 用量趋势",
       "width": 1840,
-      "sha256": "a60bc59b563a8e5fa04bd7332df0772b69fa0ca1bce2bf57b3f53171612416d6"
+      "sha256": "eadd336fef99132e62c3e61410ebc67fd4b027ea5acbc7cdc1344c5ec0252c13"
     },
     {
       "height": 1464,
       "path": "layout/main-activity.png",
       "title": "最小窗口 · Skills / Tools",
       "width": 1840,
-      "sha256": "7c0095d3e87aec991029a54686778715f9fb6e89df3612fcf53510b3135c6070"
+      "sha256": "1226f771b7a9a1e0abfc49aa2901e589f637d5a757db6d0f6de5e966f25a919b"
     },
     {
       "height": 1464,
       "path": "layout/main-project.png",
       "title": "最小窗口 · 项目用量",
       "width": 1840,
-      "sha256": "98e3f46ac684229067b4b53e35742da960426dd29266caed865d1a3acffbd861"
+      "sha256": "88446c8a9a4e9eb18844a589c96ccdb006c967188eac61341519d870dab7ca59"
     },
     {
       "height": 1204,
       "path": "layout/project-overview.png",
       "title": "最小项目详情 · 概览",
       "width": 1520,
-      "sha256": "1d9cdbab53012e7c997cf209744d5d2d42e5587561ba4be480705ebe90d624f9"
+      "sha256": "014770738610081149b44de74256b29c73eef4d3096cd4dcc73f7a05dc47141e"
     },
     {
       "height": 1204,
       "path": "layout/project-conversations.png",
       "title": "最小项目详情 · 任务明细",
       "width": 1520,
-      "sha256": "82cb1506cc1ab99b6970fb03270985da50ea0916ab3b789eb009cf5a53ae0156"
+      "sha256": "88c8fcef61aef82204b5613d4d0de1de3cab67cc3cb5891fca6bdf662e22e032"
     },
     {
       "height": 1204,
       "path": "layout/project-replies.png",
       "title": "最小项目详情 · 回复明细",
       "width": 1520,
-      "sha256": "7dd39a1958c96cbed9f9705478b9c3cdb92d205efa11e122daf16cf05d1cdec6"
+      "sha256": "77919c3d38ef3ca5aa035b1bd0c597584bfbee2eb9e2094eaac1a0a2a79fd288"
     },
     {
       "height": 1204,
       "path": "layout/task-回复明细.png",
       "title": "最小任务详情 · 回复明细",
       "width": 1520,
-      "sha256": "81523507cef6066965461a80c2860f807df75bc499dc524f905f96b216b6bd51"
+      "sha256": "52e8be7dbfb8d7215d73587611476c142af3c369ac6a7890ab14148647b5cf52"
     },
     {
       "height": 1204,
       "path": "layout/task-用量与调用.png",
       "title": "最小任务详情 · 用量与调用",
       "width": 1520,
-      "sha256": "c0926e59e83ff3bbb43d76b421b16ffb49d3f9b6e92c9468dc2e7d7c7f1c265b"
+      "sha256": "190ef3ad3519f6e8e9ad85f5172ead9990fe154c83b42e833e223137e1caae73"
     },
     {
       "height": 1204,
       "path": "layout/task-关联目录.png",
       "title": "最小任务详情 · 关联目录",
       "width": 1520,
-      "sha256": "e96a0ee8353a44160b1d6a989adf24d51ab88489c958a779d8e7f47996e98630"
+      "sha256": "f0636ec7ab1e19ee9de4a85609f73eca276ab8a152f2acaf6e62d7a0173abd8b"
     },
     {
       "height": 1464,
       "path": "layout/main-dense.png",
       "title": "30 条任务 · 最小窗口 · 手动收起概览",
       "width": 1840,
-      "sha256": "652893c5da91a20ab167993113f0f8987443e7d12534fa8abe6a73fa2f908865"
+      "sha256": "535e9c99307f3fee1c0c4f3b351ea562982563a481e43decec363f6d9b2578ed"
     },
     {
       "height": 884,
       "path": "layout/activity-long-name.png",
       "title": "长工具名称",
       "width": 1760,
-      "sha256": "c3437314ef89bb57ec4455517500e455da7c400f9fce7922eda8a27d6b3310ee"
+      "sha256": "dedda18fd4a041cb6c2f65315e382b64fee13c41e8da210b2fe2a5718638fe3a"
     },
     {
       "height": 1204,
       "path": "layout/reply-trace-880.png",
       "title": "回复调用链",
       "width": 1760,
-      "sha256": "2fbff75bb5e405fa3f36bf5d5358f22b6cb4508cbf94f467c1dd139f0cf62277"
+      "sha256": "fc9b66b2b4315a15fafed74e87fb8f6e305aa383e58ff0278d25d6cf31065854"
     },
     {
       "height": 1204,
       "path": "layout/reply-trace-1040.png",
       "title": "回复调用链",
       "width": 2080,
-      "sha256": "8b9dd251f61a08d48d4704f9fea072448f16ec3211580837e12385cb7b838fa8"
+      "sha256": "95dc9c91b2709a1274bfcfbf86abec43e0ca7f25a113c1568fe383c53a3045fa"
     },
     {
       "height": 870,
       "path": "layout/reply-trace-slow-tools.png",
       "title": "调用链 · 慢工具排行",
       "width": 840,
-      "sha256": "6c5f375f1dd8ab4f2ab9f2d3f0bc4578eda579c562464f1f620efc1e504b8a9b"
+      "sha256": "200ec532a26366e6aa42a706111b6b4ece353f46d85a9f05afa79522f09ceb60"
     },
     {
       "height": 628,
       "path": "layout/reply-trace-context.png",
       "title": "调用链 · 上下文与压缩",
       "width": 880,
-      "sha256": "9271a4274d3c791fc04fe3b6af2233d4bcc0b806529bca8fd982d0e19fdc4483"
+      "sha256": "d78f5a395424f68c53dafc39ebac2e7b6440a035b94a5820bca177c6852b6623"
     },
     {
       "height": 1484,
       "path": "layout/reply-trace-execution.png",
       "title": "调用链 · 节点详情",
       "width": 640,
-      "sha256": "5a839f360fd55334c4611fafe2ce499cd7873f88a073a8740e6ade52ddfa4ed6"
+      "sha256": "ef3c9f5f6e6fde37f37a13422f602d9d1307429a56c156b3001a57546ae8e8f9"
     },
     {
       "height": 1484,
       "path": "layout/reply-trace-agent.png",
       "title": "调用链 · 节点详情",
       "width": 640,
-      "sha256": "7c8f1b6fef2db874b9668648fb26961a6d0f6d91ad8b8a0732b286d9890744c1"
+      "sha256": "3355bd915cf8ef37a6797d8d4ff5c83aa0050a5becbe9cfb5b693e5a166c02ad"
     },
     {
       "height": 1484,
       "path": "layout/reply-trace-mcp.png",
       "title": "调用链 · 节点详情",
       "width": 640,
-      "sha256": "57ae0121eaf72d8015a2248692c6acbf0cdeb329a4a117c1fb4526959c2a9178"
+      "sha256": "a70541051b46065a609aa09e43e7f324aad37b2beec4eb96270eeba4612c2c18"
     },
     {
       "height": 1484,
       "path": "layout/reply-trace-model-content.png",
       "title": "调用链 · 模型输入输出",
       "width": 640,
-      "sha256": "906ab8c3fa6ea7daa66ab0159c86df5f4fff038d561a862c63d0ab8bff1e5900"
+      "sha256": "0f6d4549ebfc5dbe92eab2c7b88af3e5a621639f779eaa814d0079be3d27dfb8"
     },
     {
       "height": 1484,
       "path": "layout/reply-trace-reasoning-content.png",
       "title": "调用链 · 推理输入输出",
       "width": 640,
-      "sha256": "bd6e13714ab90115bbcd7de965bc50aad6520e2af4edce291bd7b620bc8260a1"
+      "sha256": "2fefc9f0ef8dd2bf256534f53a656d81fb50d50fb7492fc5b9fbe734ab79f51b"
     },
     {
       "height": 224,
-      "path": "codexvista-status-bar.png",
+      "path": "agentvista-status-bar.png",
       "title": "状态栏摘要",
       "width": 700,
-      "sha256": "6bd3507fde2ef1e251493756d50b7f52b602ad0a78efdf848b8b69b81ad3d4e2"
+      "sha256": "b0c8f2b9921b96ddab263faa56fc66dc98608f8f65d9a5b556b3f204950824a1"
     },
     {
       "height": 244,
-      "path": "codexvista-notch-summary.png",
+      "path": "agentvista-notch-summary.png",
       "title": "刘海下方摘要",
       "width": 700,
-      "sha256": "62bfa15fbb1ee79ab7f4263994dfcbacbc18db36d533edcc045e3de533740492"
+      "sha256": "cf737ee296a73163a0521ae104d6553124f5d801ee0b7c0979e8b556e83e5e55"
     },
     {
       "height": 804,
-      "path": "themes/codexvista-token-colors-light.png",
+      "path": "themes/agentvista-token-colors-light.png",
       "title": "经典 · 浅色 · Token 配色",
       "width": 860,
-      "sha256": "d9d5f0bc6ca1ec2173f82f85f8a593391ef34daff1d0e55ef2b4c97b5ddd4f9f"
+      "sha256": "ae949d0a4424a98ab53d909e6881733c27219da0308b69026de37281a211d6fa"
     },
     {
       "height": 1764,
-      "path": "themes/codexvista-light.png",
+      "path": "themes/agentvista-light.png",
       "title": "经典 · 浅色",
       "width": 2120,
-      "sha256": "03e1870f59b86b0823d99d0f3c92d01fc152d54e1c7f2171b7d6420d64e46b4d"
+      "sha256": "0bd091502b2649f827da9d842957ff12caf5dc0a44540ef5776b008c994592bd"
     },
     {
       "height": 804,
-      "path": "themes/codexvista-token-colors-dark.png",
+      "path": "themes/agentvista-token-colors-dark.png",
       "title": "经典 · 深色 · Token 配色",
       "width": 860,
-      "sha256": "5269141a91eb6baeb2e3feffd3f090076ab2a6d6a6827946d46f3ffaa7bf6dc7"
+      "sha256": "4c052970eac8c3eec7b4c93bbd0e80f1b7172971623870b29eecc41b813302df"
     },
     {
       "height": 1764,
-      "path": "themes/codexvista-dark.png",
+      "path": "themes/agentvista-dark.png",
       "title": "经典 · 深色",
       "width": 2120,
-      "sha256": "f934bc909a061bfbe42753805a6d396a920d70056f31849d8c11fa88d62568ac"
+      "sha256": "dbe9e5e58cc35e08a00f75debf18d667255ec5ac4662a7ac631b7e0782abcb7e"
     },
     {
       "height": 804,
-      "path": "themes/codexvista-token-colors-ink-light.png",
+      "path": "themes/agentvista-token-colors-ink-light.png",
       "title": "水墨 · 浅色 · Token 配色",
       "width": 860,
-      "sha256": "6bd4f724fc458a1065b14b7fb4531c35786cea427037ce5560b3b82a6cca7a0c"
+      "sha256": "78a62198ec1d1bfbf75748f469f718af52370ef30cd584f35f2246c97fdf4674"
     },
     {
       "height": 1764,
-      "path": "themes/codexvista-ink-light.png",
+      "path": "themes/agentvista-ink-light.png",
       "title": "水墨 · 浅色",
       "width": 2120,
-      "sha256": "d28d504fac59b7cbeaea396e4fa0ec6151cb1211ca9e9d9deae1b4835ae84545"
+      "sha256": "17df284e5fa3671372b9216665622bc41f206ede8a0d5dd67d6f20d9c7cd6647"
     },
     {
       "height": 804,
-      "path": "themes/codexvista-token-colors-celadon-light.png",
+      "path": "themes/agentvista-token-colors-celadon-light.png",
       "title": "青瓷 · 浅色 · Token 配色",
       "width": 860,
-      "sha256": "44099c7987da8932d791c35e64d51b03187b5874938ba2d41b5ada86cc8204fa"
+      "sha256": "9f1508258c0cbea3e05e7aeaf0417e435f675f73236cd8660652e8c3f5eb9114"
     },
     {
       "height": 1764,
-      "path": "themes/codexvista-celadon-light.png",
+      "path": "themes/agentvista-celadon-light.png",
       "title": "青瓷 · 浅色",
       "width": 2120,
-      "sha256": "46810595209a6545bf1407b0c8f1b7d9e19ec8b55ee680c95b030a519bb1228c"
+      "sha256": "88a6e807ec75efd1eab52bd370a04e17867613c3f9bf22df5278b5a570dc51ce"
     },
     {
       "height": 804,
-      "path": "themes/codexvista-token-colors-celadon-dark.png",
+      "path": "themes/agentvista-token-colors-celadon-dark.png",
       "title": "青瓷 · 深色 · Token 配色",
       "width": 860,
-      "sha256": "390d483f36a92ccd0296fda11a6536ab36008d375d594c08d5704b74ede28408"
+      "sha256": "244055b2845f720da7f1e9a5df8af62ddfff44faa2cf4ba43c477c31acef11b2"
     },
     {
       "height": 1764,
-      "path": "themes/codexvista-celadon-dark.png",
+      "path": "themes/agentvista-celadon-dark.png",
       "title": "青瓷 · 深色",
       "width": 2120,
-      "sha256": "100cb998a89d94e47a23b66774fdc10f61f68ab2dc764f19635e6b2d9abe6ed3"
+      "sha256": "bfab704936f0136fe61643e74af6f8690ebf652de814d38accf9a5bf262f2b34"
     },
     {
       "height": 804,
-      "path": "themes/codexvista-token-colors-dusk-light.png",
+      "path": "themes/agentvista-token-colors-dusk-light.png",
       "title": "暮霞 · 浅色 · Token 配色",
       "width": 860,
-      "sha256": "7882969d6225f33e0795c67044de41dbaf59d9e8ec591fe60d7cd73eee9b632b"
+      "sha256": "4492b8dae3706683de5708901ca173b7ba9127a5c7026cf6eb666f2057ac14f9"
     },
     {
       "height": 1764,
-      "path": "themes/codexvista-dusk-light.png",
+      "path": "themes/agentvista-dusk-light.png",
       "title": "暮霞 · 浅色",
       "width": 2120,
-      "sha256": "20a4a0ae7c7efe81121b3c53a34d7c6f09c7dc4d446af2298eff6d40e0b7c37a"
+      "sha256": "b1e9877f4279329a6783920c92d9ffcc11efab8e87a78eb1baa65387e9b82e23"
     },
     {
       "height": 804,
-      "path": "themes/codexvista-token-colors-dusk-dark.png",
+      "path": "themes/agentvista-token-colors-dusk-dark.png",
       "title": "暮霞 · 深色 · Token 配色",
       "width": 860,
-      "sha256": "1821f74965893aadc9b3b6437b29de050f90c8fd3a4d1b302b219d52ac3dc199"
+      "sha256": "62ebda74d355fa8ed0c2e5e7e42c3a408ec5c7a1493d349b52e91fb27c298019"
     },
     {
       "height": 1764,
-      "path": "themes/codexvista-dusk-dark.png",
+      "path": "themes/agentvista-dusk-dark.png",
       "title": "暮霞 · 深色",
       "width": 2120,
-      "sha256": "9c4a3abe80336fd2c860434929bb01775406e6ae614af472ebeb07588ed813f3"
+      "sha256": "8bdf19830540b989ce23f850498476805fcd9de5d2bd1e335fc4986f7c0290f6"
     },
     {
       "height": 804,
-      "path": "themes/codexvista-token-colors-cyber-dark.png",
+      "path": "themes/agentvista-token-colors-cyber-dark.png",
       "title": "未来科技 · 深色 · Token 配色",
       "width": 860,
-      "sha256": "0acf10b754f518cf48619cff6656262c0ce17e16a093c39c798dd1ec949fc481"
+      "sha256": "479187ce6fc614f4666648b9aaee4a1a2ccc4e60769d527c4cee3856513cc3af"
     },
     {
       "height": 1764,
-      "path": "themes/codexvista-cyber-dark.png",
+      "path": "themes/agentvista-cyber-dark.png",
       "title": "未来科技 · 深色",
       "width": 2120,
-      "sha256": "385192164989c10f2af7beae964391263b147223d53086d73d971dc2e40f5223"
+      "sha256": "d5daf01e1c11d1176cadccf146ff2395122d096463b40e2cd92df82c067f9f85"
     },
     {
       "height": 804,
-      "path": "themes/codexvista-token-colors-xianxia-light.png",
+      "path": "themes/agentvista-token-colors-xianxia-light.png",
       "title": "仙侠 · 浅色 · Token 配色",
       "width": 860,
-      "sha256": "21e685656aca96564edb83a58812b6d3df03910d1e38e87b818d0ff6428ce3be"
+      "sha256": "c47726cdca5fb4dcf3dbcc4a23c7293f51e6b0a414f25fd2a3f8f5ef87ec6040"
     },
     {
       "height": 1764,
-      "path": "themes/codexvista-xianxia-light.png",
+      "path": "themes/agentvista-xianxia-light.png",
       "title": "仙侠 · 浅色",
       "width": 2120,
-      "sha256": "b4d0deda8117536bb8d817ed2201e47bc211a202dd202a9ee0343d759f65f740"
+      "sha256": "c5f666f0b222130e30c52be14c939d9f1e90b77b81af6d1853e0e13d7acd91ca"
     },
     {
       "height": 1452,
-      "path": "themes/codexvista-summary-themes.png",
+      "path": "themes/agentvista-summary-themes.png",
       "title": "状态栏与刘海 · 全部配色",
       "width": 1700,
-      "sha256": "dbf7c7fc7a3f8dba051562d2474e1eb236feeeda6262467c2445c107ee33bdf9"
+      "sha256": "d593c82f3fbecd0013b24b4d494d40289a878e2f09641681a79743b4f4f280a4"
     },
     {
       "height": 1764,
-      "path": "codexvista-loading.png",
+      "path": "agentvista-loading.png",
       "title": "首次载入",
       "width": 2120,
-      "sha256": "ab122070477d357d223a3cf9fc0b2953b90dfbe46fa6028bb5a619ee6204b838"
+      "sha256": "22e2df3318b34b24c8927ca874f13418bf5b572826171b4d14c3c90339eaee1b"
     },
     {
       "height": 984,
-      "path": "codexvista-empty.png",
+      "path": "agentvista-empty.png",
       "title": "尚无本地数据",
       "width": 1600,
-      "sha256": "87fc8bdb10b3b8ca547dbefed543d2a8ed1ea7a1c0de56f39798c8ad118101af"
+      "sha256": "8cbcd6eb4140d620f986e53956a577b60c82edb26542d0f0bd3b09b08002d177"
     }
   ]
 }

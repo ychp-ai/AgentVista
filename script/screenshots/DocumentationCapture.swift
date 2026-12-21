@@ -35,13 +35,13 @@ enum DocumentationCapture {
         for tab in DashboardAnalyticsTab.allCases {
             let names: [DashboardAnalyticsTab: String] = [.todayTasks: "today-tasks", .trend: "dashboard",
                                                           .activity: "activity-usage", .project: "project-usage"]
-            try capture("codexvista-\(names[tab]!).png", title: tab.rawValue,
+            try capture("agentvista-\(names[tab]!).png", title: tab.rawValue,
                         width: 1060, height: 840,
                         DashboardContentView(snapshot: snapshot, selectedRange: tab == .trend ? .thirtyDays : .sevenDays, selectedAnalyticsTab: tab))
         }
-        try capture("codexvista-dashboard-compact.png", title: "最小窗口 · 紧凑概览", width: 920, height: 690,
+        try capture("agentvista-dashboard-compact.png", title: "最小窗口 · 紧凑概览", width: 920, height: 690,
                     DashboardContentView(snapshot: snapshot, selectedAnalyticsTab: .todayTasks, showsExpandedOverview: false))
-        try capture("codexvista-subscription-composition.png", title: "订阅周期 · Token 构成", width: 920, height: 690,
+        try capture("agentvista-subscription-composition.png", title: "订阅周期 · Token 构成", width: 920, height: 690,
                     DashboardContentView(snapshot: snapshot, selectedPeriodID: "subscriptionCycle", showsExpandedOverview: true))
         let workspace = DocumentationFixture.workspaces[0]
         let conversation = workspace.conversations[0]
@@ -52,49 +52,49 @@ enum DocumentationCapture {
                                        onClose: {}, onDetailHover: { _ in })
         for tab in ProjectDetailTab.allCases {
             let names: [ProjectDetailTab: String] = [.overview: "project-overview", .conversations: "task-details", .replies: "reply-details"]
-            try capture("codexvista-\(names[tab]!).png", title: "项目 · \(tab.rawValue)", width: 1120, height: 700,
+            try capture("agentvista-\(names[tab]!).png", title: "项目 · \(tab.rawValue)", width: 1120, height: 700,
                         ProjectDetailView(entry: workspace, rank: 1, range: .sevenDays,
                                           onClose: {}, onDetailHover: { _ in }, selectedTab: tab))
         }
-        try capture("codexvista-today-task-detail.png", title: "今日任务详情", width: 960, height: 800,
+        try capture("agentvista-today-task-detail.png", title: "今日任务详情", width: 960, height: 800,
                     TodayTaskDetailView(task: task, onClose: {}, onReplyHover: { _ in }))
-        try capture("codexvista-task-activity-detail.png", title: "任务调用明细", width: 520,
+        try capture("agentvista-task-activity-detail.png", title: "任务调用明细", width: 520,
                     ProjectConversationHoverCard(conversation: conversation))
-        try capture("codexvista-reply-activity-detail.png", title: "回复调用明细", width: 520,
+        try capture("agentvista-reply-activity-detail.png", title: "回复调用明细", width: 520,
                     ProjectReplyHoverCard(row: replyRow))
-        try capture("codexvista-today-task-reply-hover.png", title: "今日任务 · 回复调用明细", width: 520,
+        try capture("agentvista-today-task-reply-hover.png", title: "今日任务 · 回复调用明细", width: 520,
                     ProjectReplyHoverCard(row: replyRow))
-        try capture("codexvista-project-trend-hover.png", title: "项目趋势节点", width: 300,
+        try capture("agentvista-project-trend-hover.png", title: "项目趋势节点", width: 300,
                     detail.trendTooltip(for: workspace.dailyUsage.last!).padding(24))
 
         let usage = snapshot.dailyUsage.last!
-        try capture("codexvista-trend-hover.png", title: "趋势节点明细", width: 430,
+        try capture("agentvista-trend-hover.png", title: "趋势节点明细", width: 430,
                     DailyUsageHoverCard(usage: usage, dateText: "2026年9月4日", showsModelDetails: .constant(false)).padding(24))
-        try capture("codexvista-trend-hover-details.png", title: "趋势节点 · 模型明细", width: 430,
+        try capture("agentvista-trend-hover-details.png", title: "趋势节点 · 模型明细", width: 430,
                     DailyUsageHoverCard(usage: usage, dateText: "2026年9月4日", showsModelDetails: .constant(true)).padding(24))
-        try capture("codexvista-calendar-day-hover.png", title: "用量日历 · 日期明细", width: 430,
+        try capture("agentvista-calendar-day-hover.png", title: "用量日历 · 日期明细", width: 430,
                     VStack(spacing: 14) {
                         UsageCalendarPanel(usage: snapshot.dailyUsage, today: DocumentationFixture.now).frame(height: 270)
                         DailyUsageHoverCard(usage: usage, dateText: "2026年9月4日", showsModelDetails: .constant(false))
                     }.padding(24))
-        try capture("codexvista-calendar-legend-hover.png", title: "用量日历 · 图例明细", width: 340,
+        try capture("agentvista-calendar-legend-hover.png", title: "用量日历 · 图例明细", width: 340,
                     UsageHeatLegendHoverCard(level: 4, range: 1_200_000...1_200_000,
-                                            maximum: 1_200_000, color: CodexVistaTheme.dashboardAccent).padding(24))
-        try capture("codexvista-skill-breakdown-hover.png", title: "Skills · 命名空间细分", width: 450,
+                                            maximum: 1_200_000, color: AgentVistaTheme.dashboardAccent).padding(24))
+        try capture("agentvista-skill-breakdown-hover.png", title: "Skills · 命名空间细分", width: 450,
                     SkillBreakdownPopover(entry: DocumentationFixture.activity.skills[0]).padding(16))
-        try capture("codexvista-model-hover-details.png", title: "7 日 · 完整模型排行", width: 780,
+        try capture("agentvista-model-hover-details.png", title: "7 日 · 完整模型排行", width: 780,
                     PeriodModelRankingPopover(periodTitle: "7 日", periodSubtitle: nil,
                         ranking: snapshot.modelUsage.sevenDays, isPinned: true, onTogglePin: {}, onClose: {}))
-        try capture("codexvista-model-preview.png", title: "7 日 · 前五名模型预览", width: 780,
+        try capture("agentvista-model-preview.png", title: "7 日 · 前五名模型预览", width: 780,
                     PeriodModelRankingPopover(periodTitle: "7 日", periodSubtitle: nil,
                         ranking: snapshot.modelUsage.sevenDays, isPinned: false, onTogglePin: {}, onClose: {}))
-        try capture("codexvista-model-cost-hover-details.png", title: "模型费用明细", width: 430,
+        try capture("agentvista-model-cost-hover-details.png", title: "模型费用明细", width: 430,
                     ModelCostDetailCard(entry: snapshot.modelUsage.today.entries[0]).padding(20))
-        try capture("codexvista-model-token-hover-details.png", title: "模型 Token 明细", width: 430,
+        try capture("agentvista-model-token-hover-details.png", title: "模型 Token 明细", width: 430,
                     ModelTokenDetailCard(entry: snapshot.modelUsage.today.entries[0]).padding(20))
-        try capture("codexvista-model-pricing-popover.png", title: "模型标准价格目录", width: 760,
+        try capture("agentvista-model-pricing-popover.png", title: "模型标准价格目录", width: 760,
                     ModelPricingExplanationView().padding(20))
-        try capture("codexvista-popover.png", title: "菜单栏弹窗", width: 390,
+        try capture("agentvista-popover.png", title: "菜单栏弹窗", width: 390,
                     MenuBarPopoverView(store: store, updateService: updates))
 
         let categories = [("appearance", "外观"), ("dashboard", "看板与摘要"), ("reminders", "额度提醒"),
@@ -109,10 +109,10 @@ enum DocumentationCapture {
             AnyView(settings.settingsPage { settings.planAndBillingSettings; settings.privacyNotice })
         ]
         for (index, category) in categories.enumerated() {
-            try capture("codexvista-settings-\(category.0).png", title: category.1, width: 640, height: 700,
+            try capture("agentvista-settings-\(category.0).png", title: category.1, width: 640, height: 700,
                 settingsPages[index].padding(12))
         }
-        try capture("codexvista-settings.png", title: "设置 · 外观", width: 640, height: 700, settingsPages[0].padding(12))
+        try capture("agentvista-settings.png", title: "设置 · 外观", width: 640, height: 700, settingsPages[0].padding(12))
         try capture("layout/daily-reading.png", title: "完整用量明细", width: 620, height: 640,
                     DailyUsageHoverCard(usage: usage, dateText: "2026年9月4日", showsModelDetails: .constant(true), isExpanded: true))
         for tab in DashboardAnalyticsTab.allCases {
@@ -170,9 +170,9 @@ enum DocumentationCapture {
         }
 
         let presentation = StatusItemPresentation(snapshot: snapshot, configuration: .standard, now: DocumentationFixture.now)
-        try capture("codexvista-status-bar.png", title: "状态栏摘要", width: 350,
+        try capture("agentvista-status-bar.png", title: "状态栏摘要", width: 350,
                     summary(presentation, skin: .standard, dark: false).padding(24))
-        try capture("codexvista-notch-summary.png", title: "刘海下方摘要", width: 350,
+        try capture("agentvista-notch-summary.png", title: "刘海下方摘要", width: 350,
                     NotchSummaryView(presentation: presentation, quotaDisplay: .remaining,
                                      theme: .init(skin: .standard, dark: false)).padding(24))
         let themes: [(AppSkinPreference, Bool, String)] = [
@@ -182,7 +182,7 @@ enum DocumentationCapture {
             (.cyber, true, "cyber-dark"), (.xianxia, false, "xianxia-light")]
         for (skin, dark, suffix) in themes {
             setTheme(skin, dark: dark)
-            try capture("themes/codexvista-token-colors-\(suffix).png",
+            try capture("themes/agentvista-token-colors-\(suffix).png",
                         title: "\(skin.title) · \(dark ? "深色" : "浅色") · Token 配色", width: 430,
                         VStack(alignment: .leading, spacing: 24) {
                             Text("四类 Token 对照").font(.headline)
@@ -192,12 +192,12 @@ enum DocumentationCapture {
                             TokenCompositionView(breakdown: .init(input: 4_200, cachedInput: 95_400,
                                                                  output: 300, reasoning: 100), compact: true)
                         }.padding(24))
-            try capture("themes/codexvista-\(suffix).png", title: "\(skin.title) · \(dark ? "深色" : "浅色")",
+            try capture("themes/agentvista-\(suffix).png", title: "\(skin.title) · \(dark ? "深色" : "浅色")",
                         width: 1060, height: 840,
                         DashboardContentView(snapshot: snapshot, selectedAnalyticsTab: .todayTasks))
         }
         setTheme(.standard, dark: false)
-        try capture("themes/codexvista-summary-themes.png", title: "状态栏与刘海 · 全部配色", width: 850,
+        try capture("themes/agentvista-summary-themes.png", title: "状态栏与刘海 · 全部配色", width: 850,
                     VStack(spacing: 12) {
                         ForEach(themes.indices, id: \.self) { index in
                             let (skin, dark, _) = themes[index]
@@ -211,11 +211,11 @@ enum DocumentationCapture {
                                 .foregroundStyle(dark ? .white : .black)
                         }
                     }.padding(24))
-        try capture("codexvista-loading.png", title: "首次载入", width: 1060, height: 840,
+        try capture("agentvista-loading.png", title: "首次载入", width: 1060, height: 840,
                     DashboardLoadingView())
         let emptyStore = DashboardStore(client: DocumentationDataClient(), automaticRefreshEnabled: false)
         // Render the production empty-state component without its data-loading task.
-        try capture("codexvista-empty.png", title: "尚无本地数据", width: 800, height: 450,
+        try capture("agentvista-empty.png", title: "尚无本地数据", width: 800, height: 450,
                     DashboardView(store: emptyStore).unavailableView("未检测到本地数据", systemImage: "tray",
                         description: "使用 Codex 或 Antigravity 后刷新即可查看 Token 用量。"))
         let data = try JSONSerialization.data(withJSONObject: captures, options: [.prettyPrinted, .sortedKeys])
@@ -241,20 +241,20 @@ enum DocumentationCapture {
         let dark = AppColorSchemePreference.load() == .dark
         let view = VStack(spacing: 0) {
             HStack {
-                Text("CodexVista · \(title)").font(.system(size: 13, weight: .semibold))
+                Text("AgentVista · \(title)").font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Text("示例数据").font(.system(size: 10))
             }.padding(.horizontal, 20).frame(height: 42)
-                .background(CodexVistaTheme.dashboardSurface)
+                .background(AgentVistaTheme.dashboardSurface)
             content.frame(width: width, height: height)
         }
         .frame(width: width)
         .environment(\.colorScheme, dark ? .dark : .light)
         .environment(\.locale, Locale(identifier: "zh_CN"))
         .transaction { $0.disablesAnimations = true }
-        .tint(CodexVistaTheme.accent)
-        .foregroundStyle(CodexVistaTheme.dashboardPrimaryText)
-        .background(CodexVistaTheme.dashboardBackground)
+        .tint(AgentVistaTheme.accent)
+        .foregroundStyle(AgentVistaTheme.dashboardPrimaryText)
+        .background(AgentVistaTheme.dashboardBackground)
         let hosting = NSHostingView(rootView: view)
         let size = hosting.fittingSize
         hosting.frame = NSRect(origin: .zero, size: size)

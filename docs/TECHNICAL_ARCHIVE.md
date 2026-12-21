@@ -1,4 +1,4 @@
-# CodexVista 技术档案
+# AgentVista 技术档案
 
 更新日期：2026-12-21
 
@@ -6,7 +6,7 @@
 
 ## 1. 产品定位
 
-CodexVista 是一款本地优先的原生 macOS 菜单栏应用，用于观察 Codex CLI / Desktop 与 Antigravity IDE / CLI / Orca 托管会话产生的 Token 用量、已观测的官方额度和使用活动，并估算用量的 API 等值费用。
+AgentVista 是一款本地优先的原生 macOS 菜单栏应用，用于观察 Codex CLI / Desktop 与 Antigravity IDE / CLI / Orca 托管会话产生的 Token 用量、已观测的官方额度和使用活动，并估算用量的 API 等值费用。
 
 核心目标：
 
@@ -33,18 +33,18 @@ CodexVista 是一款本地优先的原生 macOS 菜单栏应用，用于观察 C
 | 项目 | 当前约束 |
 | --- | --- |
 | 平台 | macOS 14.0 及以上 |
-| 工程 | 原生 Xcode macOS App，`CodexVista.xcodeproj` |
+| 工程 | 原生 Xcode macOS App，`AgentVista.xcodeproj` |
 | 语言 | Swift 6 |
 | UI | SwiftUI、AppKit、Swift Charts |
 | 状态 | Observation、Swift Concurrency |
 | 存储 | 系统 SQLite3 |
 | 压缩历史 | 内置 Zstandard 1.5.7 精简 C 解码器，BSD 许可证，无外部命令依赖 |
-| Bundle ID | `com.ychp.CodexVista` |
+| Bundle ID | `com.ychp.AgentVista` |
 | 版本来源 | `Config/Version.xcconfig` |
 | 发布架构 | Universal Binary：`arm64` + `x86_64` |
 | 发布渠道 | GitHub Releases，当前为未签名、未公证 DMG |
 
-工程使用共享 Scheme `CodexVista`。本地运行脚本根据工作区路径将 DerivedData 隔离到 `/private/tmp/CodexVista-DerivedData-<工作区指纹>`，避免文稿目录的文件提供程序扩展属性影响本地构建和签名，也避免不同 worktree 复用旧产物。源码、资源、工程配置或脚本输入发生变化时，脚本会先 clean 当前工作区的构建目录，再构建并验证实际运行的是本次生成的精确二进制。
+工程使用共享 Scheme `AgentVista`。本地运行脚本根据工作区路径将 DerivedData 隔离到 `/private/tmp/AgentVista-DerivedData-<工作区指纹>`，避免文稿目录的文件提供程序扩展属性影响本地构建和签名，也避免不同 worktree 复用旧产物。源码、资源、工程配置或脚本输入发生变化时，脚本会先 clean 当前工作区的构建目录，再构建并验证实际运行的是本次生成的精确二进制。
 
 ## 3. 总体架构
 
@@ -58,7 +58,7 @@ flowchart LR
     M --> D
     D --> E["Token / 额度 / 套餐标准化"]
     D --> F["会话与活动归约"]
-    E --> G["CodexVista SQLite"]
+    E --> G["AgentVista SQLite"]
     F --> G
     G --> H["DashboardQueryService"]
     G --> I["SessionQueryService"]
@@ -71,7 +71,7 @@ flowchart LR
 - Codex rollout JSONL 和 Antigravity `transcript.jsonl` 是各自 Token 与生命周期事件的统计事实来源；Codex 额度来自 rollout。
 - Codex SQLite 仅用于发现线程、补充归档状态、模型和子代理关系，不是精细统计的唯一来源。
 - Codex SQLite 缺失、被锁或格式暂时不兼容时，文件系统发现仍应继续工作。
-- 所有 Codex、Antigravity 和 Orca 原始文件及数据库始终只读；CodexVista 只写自己的 SQLite。
+- 所有 Codex、Antigravity 和 Orca 原始文件及数据库始终只读；AgentVista 只写自己的 SQLite。
 - 数据导入、查询和 UI 状态解耦，生产界面不使用预览数字兜底。
 
 ### 回复调用链（按需读取）
@@ -111,7 +111,7 @@ Antigravity 调用链按 `agy:` 线程前缀路由，元数据阶段只读取 `t
 ## 4. 工程目录与职责
 
 ```text
-Sources/CodexVista/
+Sources/AgentVista/
 ├── App/                 应用入口、生命周期、共享状态、额度提醒
 ├── Data/
 │   ├── Codex/           来源发现、JSONL 解码、增量导入、状态归约
@@ -131,7 +131,7 @@ Sources/CodexVista/
 
 | 组件 | 职责 |
 | --- | --- |
-| `CodexVistaApp` | 组合菜单栏、看板与设置 Scene，注入共享服务 |
+| `AgentVistaApp` | 组合菜单栏、看板与设置 Scene，注入共享服务 |
 | `DashboardStore` | Main Actor 上发布加载、正常、空、过期、失败和不兼容状态 |
 | `CodexSourceDiscovery` | 合并文件系统与线程索引，生成 rollout 清单和来源健康状态 |
 | `IncrementalJSONLReader` | 按字节偏移分块读取完整 JSONL 行，不加载整文件 |
@@ -160,7 +160,7 @@ Sources/CodexVista/
 - 两种目录中的 `.jsonl.zst`：Codex 压缩后的历史会话，使用相同统计口径。
 - 最新可识别的 `state_*.sqlite`：线程索引和关系补充。
 
-索引的 `rollout_path` 在压缩后可能仍以 `.jsonl` 结尾；发现时同时匹配现存的 `.jsonl.zst` 路径，包括符号链接别名。`RolloutByteStream` 共用于统计、首条关系元数据和按需调用链读取，支持连续 Zstandard 帧、未知解压大小和校验和；每次提供有界解压块，解码窗口上限 128 MiB，不写解压文件、不联网。截断或校验失败返回读取错误，统计批次不提交。调用链的行长、总量和取消限制按解压后的字节执行。解码器来源、哈希与更新方式见 `Sources/CodexVista/Vendor/Zstd/README.md`。
+索引的 `rollout_path` 在压缩后可能仍以 `.jsonl` 结尾；发现时同时匹配现存的 `.jsonl.zst` 路径，包括符号链接别名。`RolloutByteStream` 共用于统计、首条关系元数据和按需调用链读取，支持连续 Zstandard 帧、未知解压大小和校验和；每次提供有界解压块，解码窗口上限 128 MiB，不写解压文件、不联网。截断或校验失败返回读取错误，统计批次不提交。调用链的行长、总量和取消限制按解压后的字节执行。解码器来源、哈希与更新方式见 `Sources/AgentVista/Vendor/Zstd/README.md`。
 
 普通 JSONL 的每次统计读取以发现时的文件大小为上限，读取期间追加的内容留到下一次刷新；边界内尚未写完的行也只在完整后提交。压缩文件仍以解压后的字节偏移读取，不能用压缩文件的物理大小限制解码偏移。
 
@@ -173,7 +173,7 @@ Sources/CodexVista/
 - 子代理来源可能是结构化对象；按明确的 originator 归入 CLI 或 Desktop。
 - 无法确认时保存为 `unknown`，不猜测。
 
-索引读取使用 SQLite 只读模式和短 busy timeout，只提取线程 ID、rollout 路径、来源、模型、时间、归档状态、工作目录及子代理关系等安全字段。工作区名称从 Codex 全局状态的 `local-projects` 读取；同时读取原子写入留下的历史状态快照以恢复已归档工作区，并将名称与根集合派生哈希写入安全目录表。工作区任务列表优先读取 `threads.name` / `threads.title` 作为页面展示名称；任务名称会规范为空白折叠后的单行文本、最多 120 个字符，只在内存中参与看板组装，不进入 CodexVista 数据库或日志。以 `The following is the Codex` 开头的系统上下文模板不会作为名称透传：子任务可由 `agent_nickname`、`agent_role` 或 `source.subagent.thread_spawn` 中的安全代理元数据生成 `Codex 子任务 · <名称>`，Guardian 根据来源元数据优先识别为 `命令权限检查`，不受索引 `name` / `title` 补填（例如 `Guardian review`）或昵称影响，避免升级后历史内部检查进入任务与回复明细；普通任务的同名标题仍正常保留。其余继续使用匿名任务标识。父子关系优先读取 `thread_spawn_edges.parent_thread_id`；索引未保留历史边时，只白名单解码子线程首条 `session_meta` 中的线程 ID、父线程 ID 和创建时间。看板按根线程聚合主任务与所有层级的子代理，并用子线程创建时间匹配父线程的 `spawn_agent` 调用所在回复；缺少该活动事件时，回退到创建时最近启动的父回复。匹配会递归到根主回复，Token、模型以及 Skill / Tool 调用一起汇总；生命周期只使用原线程与原回复的事件，不把子代理完成、中断或回滚状态映射给父回复。多模型按稳定名称顺序展示。关系缺失或成环时保留原线程，Guardian 仍按内部任务口径隔离。不得读取第一条用户消息生成名称。索引异常会降级文件发现，而不是阻断全部导入。
+索引读取使用 SQLite 只读模式和短 busy timeout，只提取线程 ID、rollout 路径、来源、模型、时间、归档状态、工作目录及子代理关系等安全字段。工作区名称从 Codex 全局状态的 `local-projects` 读取；同时读取原子写入留下的历史状态快照以恢复已归档工作区，并将名称与根集合派生哈希写入安全目录表。工作区任务列表优先读取 `threads.name` / `threads.title` 作为页面展示名称；任务名称会规范为空白折叠后的单行文本、最多 120 个字符，只在内存中参与看板组装，不进入 AgentVista 数据库或日志。以 `The following is the Codex` 开头的系统上下文模板不会作为名称透传：子任务可由 `agent_nickname`、`agent_role` 或 `source.subagent.thread_spawn` 中的安全代理元数据生成 `Codex 子任务 · <名称>`，Guardian 根据来源元数据优先识别为 `命令权限检查`，不受索引 `name` / `title` 补填（例如 `Guardian review`）或昵称影响，避免升级后历史内部检查进入任务与回复明细；普通任务的同名标题仍正常保留。其余继续使用匿名任务标识。父子关系优先读取 `thread_spawn_edges.parent_thread_id`；索引未保留历史边时，只白名单解码子线程首条 `session_meta` 中的线程 ID、父线程 ID 和创建时间。看板按根线程聚合主任务与所有层级的子代理，并用子线程创建时间匹配父线程的 `spawn_agent` 调用所在回复；缺少该活动事件时，回退到创建时最近启动的父回复。匹配会递归到根主回复，Token、模型以及 Skill / Tool 调用一起汇总；生命周期只使用原线程与原回复的事件，不把子代理完成、中断或回滚状态映射给父回复。多模型按稳定名称顺序展示。关系缺失或成环时保留原线程，Guardian 仍按内部任务口径隔离。不得读取第一条用户消息生成名称。索引异常会降级文件发现，而不是阻断全部导入。
 
 ## 6. 事件白名单与隐私边界
 
@@ -199,10 +199,10 @@ Antigravity 采集模块仅对文件/目录类工具读取 `Path`、`DirectoryPa
 应用自有数据库位于：
 
 ```text
-~/Library/Application Support/CodexVista/CodexVista.sqlite
+~/Library/Application Support/AgentVista/AgentVista.sqlite
 ```
 
-额度读取不会访问网络、认证文件或系统代理配置。软件更新功能会访问本项目 GitHub Releases，但不携带 CodexVista 保存的 Token、会话或项目统计。
+额度读取不会访问网络、认证文件或系统代理配置。软件更新功能会访问本项目 GitHub Releases，但不携带 AgentVista 保存的 Token、会话或项目统计。
 
 ## 7. Token 统计口径
 
@@ -433,7 +433,7 @@ Antigravity 官方额度在后台运行 `agy usage --json` 获取，按额度池
 
 Codex 导入器的重建和截断恢复只清理 Codex 数据。单文件失效在事务内删除该文件的事件、检查点与会话，并重算受影响的小时汇总；若线程由多个文件共享，或历史额度缺少文件归属，则保留数据并要求按来源重建。Codex 额度变化对应的 Token 估算和额度趋势只使用 Codex 用量；普通用量汇总保留所有来源。Antigravity 采集器已接入前台刷新和后台历史补齐，来源问题不会阻止其他来源展示。
 
-迁移需要改变历史统计语义时，允许清空 CodexVista 派生数据并从未修改的 Codex rollout 重建；绝不删除 Codex 原始数据。
+迁移需要改变历史统计语义时，允许清空 AgentVista 派生数据并从未修改的 Codex rollout 重建；绝不删除 Codex 原始数据。
 
 ## 13. 查询与时间边界
 
@@ -467,7 +467,7 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 
 摘要展示位置通过 `menuBar.summaryPlacement` 持久化，默认使用状态栏（`menuBar`），未知配置值也回退为状态栏；用户可选择刘海（`notch`）。`NotchSummaryController` 只管理非激活 `NSPanel`，复用 `StatusItemPresentation` 与 `StatusItemRenderer`，不新增数据源。使用 `NSScreen.safeAreaInsets` 和左右辅助区域的全局坐标，将 32 pt 高的摘要放在摄像头下沿；通过屏幕参数变化通知重新定位，无刘海时恢复完整状态栏摘要。有刘海时保留状态栏图标入口，两个入口复用同一个弹窗。每 30 秒重算展示时间，不触发采集；关闭实时预览会隐藏刘海面板。
 
-状态栏绘图、刘海面板和设置预览共享 `StatusItemTheme`，从 `CodexVistaPalette` 解析当前皮肤与有效明暗；水墨和仙侠固定浅色，未来科技固定深色。额度与倒计时使用不透明主题底色以保证壁纸上的对比度，图标独立显示时仍使用系统文字色。刘海面板的底色、文字和边线跟随主题，未来科技使用分段进度。重绘缓存包含皮肤和有效色系；额度数字及倒计时统一为 11 pt，偏好变化立即更新摘要，不等待数据刷新。弹窗复用主题字体、数字、边线和 Token 分类颜色。
+状态栏绘图、刘海面板和设置预览共享 `StatusItemTheme`，从 `AgentVistaPalette` 解析当前皮肤与有效明暗；水墨和仙侠固定浅色，未来科技固定深色。额度与倒计时使用不透明主题底色以保证壁纸上的对比度，图标独立显示时仍使用系统文字色。刘海面板的底色、文字和边线跟随主题，未来科技使用分段进度。重绘缓存包含皮肤和有效色系；额度数字及倒计时统一为 11 pt，偏好变化立即更新摘要，不等待数据刷新。弹窗复用主题字体、数字、边线和 Token 分类颜色。
 
 状态项固定使用 7 天额度，并可配置：
 
@@ -497,7 +497,7 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 - 任务与回复调用悬浮卡共用窗口外侧子面板，分别展示任务聚合或单次回复的模型、四类 Token、完整 Skill / 工具名称和次数，不遮挡列表；面板随项目详情窗口移动。
 - 周期用量卡的模型悬浮窗展示模型排名、占比、四类 Token、费用和参考价模型数量；排行范围继承所在卡片，Token 与费用明细继续支持悬浮查看，价格规则统一在设置页“其他计费方式”查看。
 
-周期与订阅汇总共用 `CodexVistaMetricSurface`，使用主题 `dashboardGrid` 分隔线，移除内层重复边框和阴影；标题统一使用 `headingFont`，仙侠与水墨保留宋体语义。Token 分类文字使用不透明主题色，浅色色板加深分类色以提升可读性。
+周期与订阅汇总共用 `AgentVistaMetricSurface`，使用主题 `dashboardGrid` 分隔线，移除内层重复边框和阴影；标题统一使用 `headingFont`，仙侠与水墨保留宋体语义。Token 分类文字使用不透明主题色，浅色色板加深分类色以提升可读性。
 
 模型排行弹窗按可见行数、周期副标题和更多模型入口计算高度，上限为 420 pt；前 5 名预览只裁剪条目，不裁剪周期 Token 和 API 等值费用总计。更多模型入口位于列表底部，点击后固定并展开全部。
 
@@ -511,12 +511,12 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 
 设置页管理：
 
-- `appearance.skin` 独立持久化经典／水墨／青瓷／暮霞／未来科技／仙侠皮肤，未知值回退经典；`appearance.colorScheme` 保存支持切换的皮肤的跟随系统、浅色和深色偏好；`fixedColorScheme` 将水墨、仙侠固定浅色，未来科技固定深色，不覆盖保存值，切回经典、青瓷或暮霞时恢复此前偏好。`CodexVistaPalette` 集中定义六款皮肤的九组色板，经典、青瓷、暮霞按外观解析，水墨、仙侠始终解析为浅色色板，未来科技始终解析为深色色板，切换皮肤时重建窗口的临时展示状态，共享数据与统计状态保持不变。经典额度环刻度、水墨纸纹、山水远舟及额度笔触由确定性的静态 Canvas 绘制，装饰不接收点击，也不进入辅助功能树；额度条长度来自实际剩余额度，水墨山水装饰与数据无关，在额度区下方使用独立高度布局，与重置行分离；印章作为画面右下角落款，右侧统计统一使用 `CodexVistaMetricSurface` 平面分组，在提高对比度时恢复清晰轮廓；水墨另外去除图标底块。皮肤预览卡采用三列紧凑网格并沿用既有偏好键；扩展枚举值 `celadon`、`dusk`、`cyber`、`xianxia`，已移除的 `midnight` 按未知值回退经典。涟漪、落日、电路是静态 Canvas 装饰；仙侠使用独立的 `CodexVistaXianxiaQuota` 左景右数布局，`CodexVistaXianxiaScene` 将月轮、长剑、剑穗与远山绘制在有明确尺寸的左栏，不与额度文字、重置时间重叠；未来科技分段额度条和仙侠细额度条均按实际剩余比例绘制；热力图透明度由皮肤提供并覆盖文字对比度回归测试。
+- `appearance.skin` 独立持久化经典／水墨／青瓷／暮霞／未来科技／仙侠皮肤，未知值回退经典；`appearance.colorScheme` 保存支持切换的皮肤的跟随系统、浅色和深色偏好；`fixedColorScheme` 将水墨、仙侠固定浅色，未来科技固定深色，不覆盖保存值，切回经典、青瓷或暮霞时恢复此前偏好。`AgentVistaPalette` 集中定义六款皮肤的九组色板，经典、青瓷、暮霞按外观解析，水墨、仙侠始终解析为浅色色板，未来科技始终解析为深色色板，切换皮肤时重建窗口的临时展示状态，共享数据与统计状态保持不变。经典额度环刻度、水墨纸纹、山水远舟及额度笔触由确定性的静态 Canvas 绘制，装饰不接收点击，也不进入辅助功能树；额度条长度来自实际剩余额度，水墨山水装饰与数据无关，在额度区下方使用独立高度布局，与重置行分离；印章作为画面右下角落款，右侧统计统一使用 `AgentVistaMetricSurface` 平面分组，在提高对比度时恢复清晰轮廓；水墨另外去除图标底块。皮肤预览卡采用三列紧凑网格并沿用既有偏好键；扩展枚举值 `celadon`、`dusk`、`cyber`、`xianxia`，已移除的 `midnight` 按未知值回退经典。涟漪、落日、电路是静态 Canvas 装饰；仙侠使用独立的 `AgentVistaXianxiaQuota` 左景右数布局，`AgentVistaXianxiaScene` 将月轮、长剑、剑穗与远山绘制在有明确尺寸的左栏，不与额度文字、重置时间重叠；未来科技分段额度条和仙侠细额度条均按实际剩余比例绘制；热力图透明度由皮肤提供并覆盖文字对比度回归测试。
 - 皮肤预览卡显示对应字体、额度图形与 Token 分类色，统一使用 68% 示例额度；三列按钮提供选中轮廓、悬浮反馈、独立键盘焦点环和可换行说明。
 - 看板置顶及关闭按钮行为（关闭看板／退出应用）。
 - 状态栏或刘海下方的摘要展示位置、实时预览、额度口径与倒计时。
 - 自动刷新和手动刷新。
-- 清空 CodexVista 派生数据并从 Codex 重抓。
+- 清空 AgentVista 派生数据并从 Codex 重抓。
 - 20%、10%、5% 提醒开关；提醒额度固定为 7 天窗口。
 - 来源健康状态。
 - 第一次订阅时间；保存于本机偏好设置，用于逐月计算当前订阅周期 Token。
@@ -538,9 +538,9 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 
 更新规则：
 
-- 从 `https://github.com/ychp-ai/CodexVista/releases/latest` 获取最新版本。
+- 从 `https://github.com/ychp-ai/AgentVista/releases/latest` 获取最新版本。
 - 比较语义化版本，包括预发布标识。
-- 下载 `CodexVista-macOS-unsigned.dmg`。
+- 下载 `AgentVista-macOS-unsigned.dmg`。
 - 使用 Release 提供的 SHA-256 校验信息验证下载文件。
 - 安装仍由用户确认，不在后台替换正在运行的应用。
 
@@ -562,7 +562,7 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 
 ## 17. 测试策略
 
-测试只使用手写或生成的匿名化最小数据，不复制真实对话。XCTest App Host 会注入不可用的测试 Store，并跳过刷新、提醒和更新启动逻辑，禁止连接或迁移用户正式的 CodexVista 数据库。
+测试只使用手写或生成的匿名化最小数据，不复制真实对话。XCTest App Host 会注入不可用的测试 Store，并跳过刷新、提醒和更新启动逻辑，禁止连接或迁移用户正式的 AgentVista 数据库。
 
 覆盖范围：
 
@@ -586,21 +586,21 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 
 ```bash
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  xcodebuild -project CodexVista.xcodeproj \
-  -scheme CodexVista \
+  xcodebuild -project AgentVista.xcodeproj \
+  -scheme AgentVista \
   -configuration Debug \
   -destination "platform=macOS,arch=arm64" \
-  -derivedDataPath /private/tmp/CodexVista-Tests \
+  -derivedDataPath /private/tmp/AgentVista-Tests \
   test
 
 ./script/build_and_run.sh --verify
 ```
 
-发布前运行 `bash script/verify_release_app.sh <CodexVista.app>`，验证 Release Universal Binary 同时含有 `arm64` 和 `x86_64`，且完整 App 在所有架构上通过严格签名验证，代码签名标识与 Bundle ID 均为 `com.ychp.CodexVista`。
+发布前运行 `bash script/verify_release_app.sh <AgentVista.app>`，验证 Release Universal Binary 同时含有 `arm64` 和 `x86_64`，且完整 App 在所有架构上通过严格签名验证，代码签名标识与 Bundle ID 均为 `com.ychp.AgentVista`。
 
 ## 18. 构建与发布
 
-本地开发入口为 `script/build_and_run.sh`，支持运行、LLDB、日志、Telemetry 和启动验证。脚本会在构建前以及打开 App 前各停止一次旧进程，并通过 LaunchServices 的默认单实例语义启动，避免重叠的验证流程使用 `open -n` 留下多个 CodexVista 实例。
+本地开发入口为 `script/build_and_run.sh`，支持运行、LLDB、日志、Telemetry 和启动验证。脚本会在构建前以及打开 App 前各停止一次旧进程，并通过 LaunchServices 的默认单实例语义启动，避免重叠的验证流程使用 `open -n` 留下多个 AgentVista 实例。
 
 GitHub Actions 手动发布流程：
 
@@ -609,15 +609,15 @@ GitHub Actions 手动发布流程：
 3. 校验运行分支、语义化版本、正整数构建号以及 Xcode 的实际构建设置，并默认拒绝覆盖已有同版本 Release。
 4. 在 macOS 26 runner 上运行测试。
 5. 使用 `ARCHS='arm64 x86_64'`、`ONLY_ACTIVE_ARCH=NO`、`CODE_SIGNING_ALLOWED=YES` 和 `CODE_SIGN_IDENTITY='-'` 构建 Release。通过 `script/verify_release_app.sh` 校验两种架构及完整 App 的临时签名；复制到 DMG 暂存目录后再次验证。
-6. 创建包含 `CodexVista.app` 与 Applications 快捷方式的压缩 DMG。
+6. 创建包含 `AgentVista.app` 与 Applications 快捷方式的压缩 DMG。
 7. 为 DMG 生成独立 SHA-256 校验文件，文件内容只引用 DMG 文件名，便于下载后直接校验。
 8. 根据手动输入的版本亮点生成结构化中文版本说明，包含安装、芯片支持、未签名打开方式、附件、已知限制和完整变更链接。
-9. 创建 GitHub Release，正式标题固定为 `CodexVista v<版本号>`，Tag 指向工作流触发时的源码提交。
+9. 创建 GitHub Release，正式标题固定为 `AgentVista v<版本号>`，Tag 指向工作流触发时的源码提交。
 
 当前产物：
 
-- `CodexVista-macOS-unsigned.dmg`
-- `CodexVista-macOS-unsigned.dmg.sha256`
+- `AgentVista-macOS-unsigned.dmg`
+- `AgentVista-macOS-unsigned.dmg.sha256`
 - GitHub 自动生成的 `Source code (zip)`
 - GitHub 自动生成的 `Source code (tar.gz)`
 
@@ -633,6 +633,7 @@ GitHub 已为每个 Release 标签自动提供 ZIP 和 tar.gz 源码快照，因
 
 | 日期 | 决策 |
 | --- | --- |
+| 2026-12-21 | CodexVista 更名为 AgentVista，更新工程、发布源和应用标识，兼容两代旧版统计和偏好设置 |
 | 2026-10-23 | 调用链第二批：子代理身份与独立配置、协作状态、上下文容量与压缩区间并集、执行会话关联、插件和 MCP 只读声明；保持内存白名单边界 |
 | 2026-10-23 | 调用链命令节点显示具体工具名，保留显式调用名称与命名空间，区分执行启动、会话交互和用户 Shell，未知工具明确标记 |
 | 2026-10-23 | 主概览支持展开与收起，按用户偏好默认展开；任务/回复优先，设置五分类，图例与表格优化，菜单摘要展开、完整阅读窗口及调用链缩放 |
@@ -699,9 +700,9 @@ GitHub 已为每个 Release 标签自动提供 ZIP 和 tar.gz 源码快照，因
 python3 script/export_screenshots.py
 ```
 
-脚本使用 Python 3 和当前 Xcode 编译器，在临时目录构建独立 `CodexVistaDocs.app`，并编译项目内置的 Zstandard 解码器。它复用当前组件，在临时源码副本中开放私有视图和状态入口，并固定组件使用的当前时间；不修改生产源码，不加入正式 App Target。`script/screenshots/DocumentationFixture.swift` 提供手写的匿名双来源快照；数据、通知和更新服务分别注入测试替身，不连接任何来源的原始目录或正式数据库，不发送通知或发起下载。
+脚本使用 Python 3 和当前 Xcode 编译器，在临时目录构建独立 `AgentVistaDocs.app`，并编译项目内置的 Zstandard 解码器。它复用当前组件，在临时源码副本中开放私有视图和状态入口，并固定组件使用的当前时间；不修改生产源码，不加入正式 App Target。`script/screenshots/DocumentationFixture.swift` 提供手写的匿名双来源快照；数据、通知和更新服务分别注入测试替身，不连接任何来源的原始目录或正式数据库，不发送通知或发起下载。
 
-截图应用使用独立 Bundle ID 与进程内易失偏好，不改变 CodexVista 的皮肤、订阅时间或刷新设置。通过 `NSHostingView` 与 AppKit 以 2× 导出当前视图。设置截图直接导出各分类的生产内容，原生工具栏因离屏材质渲染限制另行交互检查；悬浮组件单独导出；不再导出无法可靠捕获的原生重建确认图。文档页头用于标注场景和示例数据，不能当作真实系统标题栏。
+截图应用使用独立 Bundle ID 与进程内易失偏好，不改变 AgentVista 的皮肤、订阅时间或刷新设置。通过 `NSHostingView` 与 AppKit 以 2× 导出当前视图。设置截图直接导出各分类的生产内容，原生工具栏因离屏材质渲染限制另行交互检查；悬浮组件单独导出；不再导出无法可靠捕获的原生重建确认图。文档页头用于标注场景和示例数据，不能当作真实系统标题栏。
 
 所有图片成功生成后才复制到 `docs/images/`；`manifest.json` 记录源码提交、源码、资源与导出脚本的联合 SHA-256、固定示例时间、图片尺寸和文件哈希。六款皮肤九组配色放在 `docs/images/themes/`。这条流程验证组件能渲染，不替代真实窗口定位、鼠标悬浮、键盘焦点和系统通知测试；运行最新产品仍使用 `script/build_and_run.sh --verify`。
 
@@ -717,4 +718,4 @@ python3 script/export_screenshots.py
 
 ## 22. 应用更名与本地数据迁移
 
-应用、Target、Scheme、模块和 Bundle ID 已统一为 CodexVista（`com.ychp.CodexVista`），更新源为 `ychp-ai/CodexVista`。`AppIdentityMigration` 仅为升级兼容保留旧名 SpendScope：启动时将旧偏好域中明确支持的设置合并到新域，保留新域已有值并记录一次性标记；新版数据库不存在时，以 SQLite backup 从旧数据库读取完整快照（包含已提交的 WAL），关闭后原子移入 `~/Library/Application Support/CodexVista/CodexVista.sqlite`。旧数据库保留，不迁移下载缓存、不修改原始 Codex 记录、不改变数据库 schema；失败时不发布半成品，下次启动可重试。通知授权归属新的 Bundle ID，由 macOS 重新管理。
+应用、Target、Scheme、模块和 Bundle ID 已统一为 AgentVista（`com.ychp.AgentVista`），更新源为 `ychp-ai/AgentVista`。`AppIdentityMigration` 分别为偏好和数据库选择迁移来源。优先使用 CodexVista，缺少对应来源时回退到 SpendScope。启动时只从一个旧偏好域导入支持的设置，保留新域已有值并记录一次性标记。新版数据库不存在时，以 SQLite backup 从旧数据库读取完整快照（包含已提交的 WAL），关闭后原子移入 `~/Library/Application Support/AgentVista/AgentVista.sqlite`。旧数据库保留，不迁移下载缓存、不修改原始 Codex 记录、不改变数据库 schema；失败时不发布半成品，下次启动可重试。通知授权归属新的 Bundle ID，由 macOS 重新管理。

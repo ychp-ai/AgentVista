@@ -34,8 +34,8 @@ fi
 mkdir -p "$(dirname "$OUTPUT_FILE")"
 
 {
-  printf '## 关于 CodexVista\n\n'
-  printf 'CodexVista（原 SpendScope）是一款原生 macOS 菜单栏应用，将本机 Codex CLI 与 Desktop 的使用记录整理为额度摘要和详细看板，无需额外登录，不上传使用数据。\n\n'
+  printf '## 关于 AgentVista\n\n'
+  printf 'AgentVista（原 CodexVista）是一款原生 macOS 菜单栏应用，将本机 Codex 和 Antigravity 的使用记录整理为额度摘要和详细看板，无需额外登录，不上传使用数据。\n\n'
   printf '## 本版本更新\n\n'
 
   normalized_highlights="${HIGHLIGHTS//|/$'\n'}"
@@ -62,15 +62,15 @@ mkdir -p "$(dirname "$OUTPUT_FILE")"
 
 ## 下载与安装
 
-1. 在下方 **Assets** 下载 \`CodexVista-macOS-unsigned.dmg\`。
-2. 打开 DMG，将 CodexVista 拖入“应用程序”文件夹。
-3. 在“应用程序”中打开 CodexVista。如果系统提示无法验证开发者，请参照下方的首次打开说明。
+1. 在下方 **Assets** 下载 \`AgentVista-macOS-unsigned.dmg\`。
+2. 打开 DMG，将 AgentVista 拖入“应用程序”文件夹。
+3. 在“应用程序”中打开 AgentVista。如果系统提示无法验证开发者，请参照下方的首次打开说明。
 
-## 从 SpendScope 升级
+## 从 CodexVista 或 SpendScope 升级
 
-- 旧版内置下载器使用旧安装包文件名，请从本页手动下载一次 CodexVista 安装包，并先退出旧版应用。
+- 旧版内置下载器使用旧安装包文件名，请从本页手动下载一次 AgentVista 安装包，并先退出旧版应用。
 - 首次启动在新版数据库不存在时接续旧版统计，合并支持的偏好且保留新版已有设置；旧数据库保留，不修改 Codex 原始记录。
-- 确认新版正常后可移除旧的 SpendScope.app，避免同时运行；不要删除旧数据目录作为安装步骤。通知权限需为新应用重新授权。
+- 确认新版正常后可移除旧版应用，保留旧数据目录。通知权限需为新应用重新授权。
 
 ## 系统与芯片支持
 
@@ -85,23 +85,23 @@ mkdir -p "$(dirname "$OUTPUT_FILE")"
 
 ## 附件说明
 
-- \`CodexVista-macOS-unsigned.dmg\`：macOS 安装包。
-- \`CodexVista-macOS-unsigned.dmg.sha256\`：安装包 SHA-256 校验文件。
+- \`AgentVista-macOS-unsigned.dmg\`：macOS 安装包。
+- \`AgentVista-macOS-unsigned.dmg.sha256\`：安装包 SHA-256 校验文件。
 - \`Source code (zip)\` / \`Source code (tar.gz)\`：GitHub 根据本版本标签自动生成的源码包。
 
 下载 DMG 和校验文件后，可在同一目录执行：
 
 \`\`\`bash
-shasum -a 256 -c CodexVista-macOS-unsigned.dmg.sha256
+shasum -a 256 -c AgentVista-macOS-unsigned.dmg.sha256
 \`\`\`
 
 ## 已知限制
 
 - 当前安装包未签名、未公证，首次启动需要手动确认。
-- CodexVista 仅统计本机 Codex 记录，不同步其他设备或服务端历史。
+- AgentVista 仅统计本机 Codex 和 Antigravity 记录，不同步其他设备或服务端历史。
 - 模型费用仅为 API 标准价下的等值估算，不代表 Codex 实际账单；暂不提供账单对账或 API Key 实际消费分析。
 - 输出速率是包含等待和工具执行的整轮回复平均值，不代表模型纯生成速度；缺少完整用量或有效耗时时显示“—”。
-- 本地统计库使用结构 v17，不支持直接降级到仅支持结构 v16 的旧版应用。
+- 本地统计库使用结构 v19，不支持直接降级到仅支持结构 v18 或更早版本的应用。
 
 ## 完整变更
 

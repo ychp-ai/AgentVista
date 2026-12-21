@@ -1,4 +1,4 @@
-# CodexVista 逐页布局检查与优化方案
+# AgentVista 逐页布局检查与优化方案
 
 检查与实施日期：2026-10-23。状态：**逐页布局优化已实施**。下方先记录实际结果；第 1–9 节保留最初审计依据与候选方案，其中“现状”均指优化前。实际实现和验证范围以本节为准。
 
@@ -13,10 +13,10 @@
 | 项目详情 | 固定标题与标签；五项统计仅在概览展示；回复改为两行，顶部动作改为“查看回复明细” | 760 × 560 pt 首屏完整显示 **4 条回复**；[项目回复](../images/layout/project-replies.png) |
 | 今日任务详情 | 默认回复明细，用量与调用、关联目录分标签；固定上下文摘要 | 760 × 560 pt 首屏完整显示 **3 条回复**；[任务回复](../images/layout/task-回复明细.png) |
 | 回复调用链 | 可缩放原生窗口；可隐藏节点详情；支持方向键选择和展开；关闭时清理加载视图 | [880 pt 宽](../images/layout/reply-trace-880.png)、[1040 pt 宽](../images/layout/reply-trace-1040.png)；原生打开、方向键选择和 Escape 返回已核验 |
-| 设置 | 五类原生工具栏导航；主题 3 × 2 紧凑排列；说明换行；提醒阈值复选；默认当前套餐，全部套餐可展开 | [外观](../images/codexvista-settings-appearance.png)、[看板与摘要](../images/codexvista-settings-dashboard.png)、[提醒](../images/codexvista-settings-reminders.png)、[数据与更新](../images/codexvista-settings-data.png)、[订阅与关于](../images/codexvista-settings-plans.png) |
-| 菜单弹窗 | 默认关键摘要，趋势与构成可展开；中间区域限高滚动，页头与底部操作固定 | [紧凑弹窗](../images/codexvista-popover.png) |
+| 设置 | 五类原生工具栏导航；主题 3 × 2 紧凑排列；说明换行；提醒阈值复选；默认当前套餐，全部套餐可展开 | [外观](../images/agentvista-settings-appearance.png)、[看板与摘要](../images/agentvista-settings-dashboard.png)、[提醒](../images/agentvista-settings-reminders.png)、[数据与更新](../images/agentvista-settings-data.png)、[订阅与关于](../images/agentvista-settings-plans.png) |
+| 菜单弹窗 | 默认关键摘要，趋势与构成可展开；中间区域限高滚动，页头与底部操作固定 | [紧凑弹窗](../images/agentvista-popover.png) |
 | 日期与价格明细 | 日期卡保留固定预览尺寸，提供完整明细窗口；模型价格说明可在窗口阅读；速率说明点击区域增至 24 pt | [每日用量阅读窗口](../images/layout/daily-reading.png) |
-| 加载与空态 | 紧凑概览骨架；空态增加刷新与设置入口 | [加载](../images/codexvista-loading.png)、[空态](../images/codexvista-empty.png) |
+| 加载与空态 | 紧凑概览骨架；空态增加刷新与设置入口 | [加载](../images/agentvista-loading.png)、[空态](../images/agentvista-empty.png) |
 
 本轮调整展示层、窗口和截图工具；统计口径、数据库和已有偏好值保持原逻辑。展开状态仅在当前视图内保存。既有模型排行、状态栏与刘海摘要继续保留原结构，已随主题截图回归。
 
@@ -62,7 +62,7 @@
 
 ### 3.1 额度与周期概览
 
-当前 [`DashboardWindowLayout`](../../Sources/CodexVista/Features/Dashboard/DashboardView.swift) 将概览固定为 310 pt，左侧额度宽 280 pt；四个主标签都复用这一布局。视觉重心集中在额度环和 Token 构成，用户切换到任务或项目后，可浏览的数据仍然很少。
+当前 [`DashboardWindowLayout`](../../Sources/AgentVista/Features/Dashboard/DashboardView.swift) 将概览固定为 310 pt，左侧额度宽 280 pt；四个主标签都复用这一布局。视觉重心集中在额度环和 Token 构成，用户切换到任务或项目后，可浏览的数据仍然很少。
 
 ![920 × 690 pt 的今日任务页面，顶部概览占据大量高度，列表显示约四个完整任务行](../images/layout-audit-20261023/audit-main-todayTasks.png)
 
@@ -99,7 +99,7 @@
 - 行点击、末尾详情按钮与键盘确认进入同一详情；对可交互区域提供焦点和选中态。
 - 新回复调用链入口继续出现在任务详情的回复列表中，顶部“最新回复”快捷入口保留。
 
-相关实现：[TodayTaskPanel.swift](../../Sources/CodexVista/Features/Dashboard/TodayTaskPanel.swift)。
+相关实现：[TodayTaskPanel.swift](../../Sources/AgentVista/Features/Dashboard/TodayTaskPanel.swift)。
 
 ### 3.3 用量趋势
 
@@ -114,7 +114,7 @@
 - 日期范围与聚合粒度放在图表标题附近，当前选择持续可见；展开某一天的明细不改变图表区域尺寸。
 - 日历与趋势共同选中的日期保持一致；具体联动行为需在实施时检查当前状态流，不能仅凭截图假设已支持。
 
-相关实现：[DashboardView.swift](../../Sources/CodexVista/Features/Dashboard/DashboardView.swift)、[UsageTrendChart.swift](../../Sources/CodexVista/Features/Dashboard/UsageTrendChart.swift)、[UsageCalendarPanel.swift](../../Sources/CodexVista/Features/Dashboard/UsageCalendarPanel.swift)。
+相关实现：[DashboardView.swift](../../Sources/AgentVista/Features/Dashboard/DashboardView.swift)、[UsageTrendChart.swift](../../Sources/AgentVista/Features/Dashboard/UsageTrendChart.swift)、[UsageCalendarPanel.swift](../../Sources/AgentVista/Features/Dashboard/UsageCalendarPanel.swift)。
 
 ### 3.4 Skills / Tools
 
@@ -122,7 +122,7 @@
 
 **方案**：两列继续保留，但名称优先使用每列约 40% 的宽度并设合理上下限，数量右对齐，条形占剩余空间。长名称允许第二行或点击固定明细；细分入口增加可见展开标记及键盘操作。数据少时内容从顶部排列，不将行距拉大填满面板。
 
-证据：[当前页面](../images/layout-audit-20261023/audit-main-activity.png)。实现：[ActivityRankingPanel.swift](../../Sources/CodexVista/Features/Dashboard/ActivityRankingPanel.swift)。长名称溢出属于源码推断风险，需补合成样本验证。
+证据：[当前页面](../images/layout-audit-20261023/audit-main-activity.png)。实现：[ActivityRankingPanel.swift](../../Sources/AgentVista/Features/Dashboard/ActivityRankingPanel.swift)。长名称溢出属于源码推断风险，需补合成样本验证。
 
 ### 3.5 项目用量
 
@@ -130,7 +130,7 @@
 
 **方案**：标题行保留标题与摘要，第二行放搜索、排序和显示控制。默认列围绕项目、Token、占比、耗时及活动量；窄窗口把低频辅助指标收进项目详情，宽窗口再展开。项目名弹性伸展，数值列按单位和位数确定最小宽度；完整值可读取，排序状态不只靠颜色表达。
 
-证据：[当前页面](../images/layout-audit-20261023/audit-main-project.png)。实现：[ProjectUsagePanel.swift](../../Sources/CodexVista/Features/Dashboard/ProjectUsagePanel.swift)。
+证据：[当前页面](../images/layout-audit-20261023/audit-main-project.png)。实现：[ProjectUsagePanel.swift](../../Sources/AgentVista/Features/Dashboard/ProjectUsagePanel.swift)。
 
 ## 4. 详情窗口：让回复与任务先出现
 
@@ -144,7 +144,7 @@
 
 ### 4.2 项目任务明细与回复明细
 
-**现状**：[`ProjectDetailView`](../../Sources/CodexVista/Features/Dashboard/ProjectDetailView.swift) 在切换标签前无条件放置 `summaryCards`，两个列表标签因此重复承担约两行统计卡的高度。行右侧指标区固定 210 pt，回复还包含调用链按钮；标题和模型较长时左侧可读空间有风险。
+**现状**：[`ProjectDetailView`](../../Sources/AgentVista/Features/Dashboard/ProjectDetailView.swift) 在切换标签前无条件放置 `summaryCards`，两个列表标签因此重复承担约两行统计卡的高度。行右侧指标区固定 210 pt，回复还包含调用链按钮；标题和模型较长时左侧可读空间有风险。
 
 ![820 pt 项目任务明细，列表上方重复显示五张统计卡](../images/layout-audit-20261023/audit-project-conversations-820.png)
 
@@ -156,7 +156,7 @@
 - 项目顶部目前“回复调用链”快捷动作实际切换到回复列表。建议文案明确为“查看回复明细”，每条回复保留“查看调用链”，让动作结果可预期。
 - 从详情进入调用链后返回，应保留标签、滚动位置和选中行。
 
-回复页宽窗口证据：[当前回复明细](../images/layout-audit-20261023/codexvista-reply-details.png)。760 × 560 pt 验收目标：至少显示 4 条包含主要指标及调用链入口的完整回复行。
+回复页宽窗口证据：[当前回复明细](../images/layout-audit-20261023/agentvista-reply-details.png)。760 × 560 pt 验收目标：至少显示 4 条包含主要指标及调用链入口的完整回复行。
 
 ### 4.3 今日任务详情
 
@@ -186,11 +186,11 @@
 - 让树行支持键盘上下选择、左右展开收起；搜索、筛选、选中节点保持稳定。底部“估算时间 / 单点记录”解释可以换行，不挤压关键操作。
 - 保留刷新、失败重试、空结果和完成关闭；不通过增加正文、工具参数等采集内容来填充检查器。
 
-证据：[匿名调用链组件示例](../images/layout-audit-20261023/audit-reply-trace.png)。实现：[ReplyTraceView.swift](../../Sources/CodexVista/Features/Dashboard/ReplyTraceView.swift)。
+证据：[匿名调用链组件示例](../images/layout-audit-20261023/audit-reply-trace.png)。实现：[ReplyTraceView.swift](../../Sources/AgentVista/Features/Dashboard/ReplyTraceView.swift)。
 
 ## 5. 设置：使用可直接定位的分类
 
-当前 [`SettingsView`](../../Sources/CodexVista/Features/Settings/SettingsView.swift) 将八个分区依次放在一个固定 640 × 700 pt 的滚动视图。六张大主题预览卡占据首屏，提醒、刷新、更新和订阅需要向下寻找；说明文字的 `lineLimit(1)` 还截断了有用信息。
+当前 [`SettingsView`](../../Sources/AgentVista/Features/Settings/SettingsView.swift) 将八个分区依次放在一个固定 640 × 700 pt 的滚动视图。六张大主题预览卡占据首屏，提醒、刷新、更新和订阅需要向下寻找；说明文字的 `lineLimit(1)` 还截断了有用信息。
 
 ![640 × 700 pt 设置首屏，主题选择占据几乎全部空间](../images/layout-audit-20261023/audit-settings-window.png)
 
@@ -206,7 +206,7 @@
 
 统一表单布局规则：标签区按内容分配，不再把所有说明固定在 205 pt、控件固定在 248 pt；短开关可横排，长说明允许两行，复杂日期与价格说明采用独立整行。对于有重要日期的行，不使用省略号隐藏核心内容。
 
-订阅区域证据：[当前套餐与周期设置](../images/layout-audit-20261023/codexvista-settings-plans.png)。本方案只调整布局，不变更套餐、价格数据或费用计算。当前 API 等值估算与实际账单的区分应继续可见。
+订阅区域证据：[当前套餐与周期设置](../images/layout-audit-20261023/agentvista-settings-plans.png)。本方案只调整布局，不变更套餐、价格数据或费用计算。当前 API 等值估算与实际账单的区分应继续可见。
 
 ## 6. 菜单栏、刘海与二级明细
 
@@ -216,7 +216,7 @@
 
 **方案**：默认目标高度约 420–480 pt，首屏优先额度/重置、今日用量和最近回复速率；趋势、Token 构成通过展开显示。实际最大高度按 `visibleFrame` 限制，中间内容可滚动，底部“打开看板 / 设置 / 退出”保持可达。“已是最新版本”放到设置，仅在有更新、下载中或失败时突出更新状态。
 
-证据：[当前弹窗](../images/layout-audit-20261023/codexvista-popover.png)。实现：[MenuBarPopoverView.swift](../../Sources/CodexVista/Features/MenuBar/MenuBarPopoverView.swift)。
+证据：[当前弹窗](../images/layout-audit-20261023/agentvista-popover.png)。实现：[MenuBarPopoverView.swift](../../Sources/AgentVista/Features/MenuBar/MenuBarPopoverView.swift)。
 
 ### 6.2 状态栏与刘海摘要
 
@@ -235,7 +235,7 @@
 | Skill 命名空间细分 | 少量子项清楚，依赖悬浮的发现性有限 | 增加可见展开标记，点击与键盘可打开相同内容 |
 | Token 速率说明 | 16 pt 图标作为点击入口，说明宽约 300 pt | 保留图形尺寸，增加至约 22–24 pt 的桌面点击区域和明确辅助功能名称 |
 
-实现参考：[DailyUsageHoverCard.swift](../../Sources/CodexVista/Features/Dashboard/DailyUsageHoverCard.swift)、[ModelUsagePanel.swift](../../Sources/CodexVista/Features/Dashboard/ModelUsagePanel.swift)、[ProjectConversationHoverCard.swift](../../Sources/CodexVista/Features/Dashboard/ProjectConversationHoverCard.swift)、[TokenRateInfoButton.swift](../../Sources/CodexVista/Features/Shared/TokenRateInfoButton.swift)。日期卡固定尺寸有规避 AppKit 布局问题的明确代码注释，调整内容时应保留这一约束。
+实现参考：[DailyUsageHoverCard.swift](../../Sources/AgentVista/Features/Dashboard/DailyUsageHoverCard.swift)、[ModelUsagePanel.swift](../../Sources/AgentVista/Features/Dashboard/ModelUsagePanel.swift)、[ProjectConversationHoverCard.swift](../../Sources/AgentVista/Features/Dashboard/ProjectConversationHoverCard.swift)、[TokenRateInfoButton.swift](../../Sources/AgentVista/Features/Shared/TokenRateInfoButton.swift)。日期卡固定尺寸有规避 AppKit 布局问题的明确代码注释，调整内容时应保留这一约束。
 
 ## 7. 加载、空数据、错误与统一样式
 

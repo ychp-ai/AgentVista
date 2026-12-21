@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="Sources/CodexVista/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-128@2x.png" width="128" alt="CodexVista 图标">
+  <img src="Sources/AgentVista/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-128@2x.png" width="128" alt="AgentVista 图标">
 </p>
 
-<h1 align="center">CodexVista</h1>
+<h1 align="center">AgentVista</h1>
 
 <p align="center">在 macOS 菜单栏查看 Codex 与 Antigravity 用量和趋势。</p>
 
 <p align="center">仅在本机运行 · 无需额外登录 · 不上传使用数据</p>
 
-CodexVista 是一款原生 macOS 菜单栏应用。它读取 Codex 和 Antigravity 保存在本机的使用记录，将分散的 Token、额度、项目和调用数据整理成菜单栏摘要与详细看板。
+AgentVista 是一款原生 macOS 菜单栏应用。它读取 Codex 和 Antigravity 保存在本机的使用记录，将分散的 Token、额度、项目和调用数据整理成菜单栏摘要与详细看板。
 
-CodexVista 是第三方本地工具，并非 OpenAI 官方产品。
+AgentVista 是第三方本地工具，并非 OpenAI 官方产品。
 
 支持本机 Codex 与 Antigravity IDE / CLI / Orca 托管会话。额度显示官方百分比；API 等值费用仅用于用量估算，不换算为额度。
 
@@ -43,17 +43,17 @@ CodexVista 是第三方本地工具，并非 OpenAI 官方产品。
 
 ## 软件界面
 
-以下图片于 2026-10-23 从 SwiftUI / AppKit 组件导出，统一使用匿名示例数据。截图覆盖六款皮肤、模型费用、日 / 周日历、额度与 Token 变化和任务详情；双来源界面与设置以当前应用为准。顶部“示例数据”是文档标识，独立悬浮卡展示组件内容，窗口位置和系统标题栏以实际运行为准。生成方法和完整清单见[截图说明](docs/images/README.md)。
+以下图片于 2026-12-21 从 SwiftUI / AppKit 组件导出，统一使用匿名示例数据。截图覆盖六款皮肤、模型费用、日 / 周日历、额度与 Token 变化和任务详情；双来源界面与设置以当前应用为准。顶部“示例数据”是文档标识，独立悬浮卡展示组件内容，窗口位置和系统标题栏以实际运行为准。生成方法和完整清单见[截图说明](docs/images/README.md)。
 
 ### 今日任务与用量趋势
 
-![今日任务看板：7 天额度、订阅周期、四个统计周期及任务状态、项目、耗时和 Token](docs/images/codexvista-today-tasks.png)
+![今日任务看板：7 天额度、订阅周期、四个统计周期及任务状态、项目、耗时和 Token](docs/images/agentvista-today-tasks.png)
 
 顶部展示所选渠道的额度、今日、7 日、30 日、累计及可选的当前订阅周期用量，每个周期的 Token 下方显示对应回复累计耗时。概览默认展开，额度按 Codex 和 Antigravity 分块，空间不足时可点击“更多”在悬浮窗查看全部所选渠道额度；点击“收起概览”可切换为紧凑显示。切换皮肤会保留已经放大的看板尺寸。
 
 下方提供今日任务、用量趋势、Skills / Tools 和项目用量四个分析页。今日任务优先显示进行中的任务，再按最后更新时间排序；点击任务行直接打开详情，默认展示回复明细；“用量与调用”和“关联目录”分开展示统计与目录；点击详情外的主窗口可关闭弹窗，鼠标移出不会关闭。
 
-![用量趋势：月度热力日历、时间范围切换与每日 Token 趋势](docs/images/codexvista-dashboard.png)
+![用量趋势：月度热力日历、时间范围切换与每日 Token 趋势](docs/images/agentvista-dashboard.png)
 
 「今日任务」顶部显示今天消耗了多少 7 天额度。「用量趋势」随所选范围汇总额度消耗，日历切换到「周」即可查看本周截至今日的消耗。百分比按本机观测到的额度下降累计，跨额度周期可超过 100%。缺少可比观测时显示「—」。
 
@@ -61,25 +61,25 @@ CodexVista 是第三方本地工具，并非 OpenAI 官方产品。
 
 | 经典浅色 | 经典深色 |
 | --- | --- |
-| ![经典浅色：铝灰与钴蓝](docs/images/themes/codexvista-light.png) | ![经典深色：石墨与钴蓝](docs/images/themes/codexvista-dark.png) |
+| ![经典浅色：铝灰与钴蓝](docs/images/themes/agentvista-light.png) | ![经典深色：石墨与钴蓝](docs/images/themes/agentvista-dark.png) |
 
 | 水墨 | 青瓷 |
 | --- | --- |
-| ![水墨：雾白纸面、朱砂与山水](docs/images/themes/codexvista-ink-light.png) | ![青瓷浅色：瓷白、青绿与涟漪](docs/images/themes/codexvista-celadon-light.png) |
+| ![水墨：雾白纸面、朱砂与山水](docs/images/themes/agentvista-ink-light.png) | ![青瓷浅色：瓷白、青绿与涟漪](docs/images/themes/agentvista-celadon-light.png) |
 
 | 暮霞 | 未来科技 |
 | --- | --- |
-| ![暮霞浅色：暖灰、胭脂与落日](docs/images/themes/codexvista-dusk-light.png) | ![未来科技：电光青与分段额度条](docs/images/themes/codexvista-cyber-dark.png) |
+| ![暮霞浅色：暖灰、胭脂与落日](docs/images/themes/agentvista-dusk-light.png) | ![未来科技：电光青与分段额度条](docs/images/themes/agentvista-cyber-dark.png) |
 
-![仙侠：月白青玉、长剑与远山，额度读数与重置时间独立布局](docs/images/themes/codexvista-xianxia-light.png)
+![仙侠：月白青玉、长剑与远山，额度读数与重置时间独立布局](docs/images/themes/agentvista-xianxia-light.png)
 
 在“设置 → 外观”通过三列紧凑预览卡切换皮肤。经典、青瓷、暮霞支持跟随系统、浅色和深色；水墨与仙侠固定浅色，未来科技固定深色。状态栏、刘海、弹窗、设置与详情同步跟随外观。全部九组配色及交互规范见[外观设计说明](docs/design/README.md)。
 
 ### 菜单栏与刘海摘要
 
-![状态栏摘要：剩余额度与重置倒计时](docs/images/codexvista-status-bar.png)
+![状态栏摘要：剩余额度与重置倒计时](docs/images/agentvista-status-bar.png)
 
-![菜单栏弹窗：套餐、今日或 7 日额度与 Token 变化、今日 Token、刷新状态与操作入口](docs/images/codexvista-popover.png)
+![菜单栏弹窗：套餐、今日或 7 日额度与 Token 变化、今日 Token、刷新状态与操作入口](docs/images/agentvista-popover.png)
 
 默认在状态栏展示摘要，也可在“设置 → 看板与摘要 → 状态栏与刘海 → 展示位置”选择“刘海下方”。摘要显示在摄像头遮挡区域下方，菜单栏保留图标入口；无刘海屏幕自动回退状态栏。设置预览与实际摘要共用绘制组件。
 
@@ -87,33 +87,33 @@ CodexVista 是第三方本地工具，并非 OpenAI 官方产品。
 
 两处的额度重置倒计时均在剩余时间小于 1 小时时按分钟显示（如 `30m`），小于 1 天时按小时显示，其余按天显示；数值向上取整。
 
-![刘海下方摘要组件：额度和倒计时跟随当前皮肤](docs/images/codexvista-notch-summary.png)
+![刘海下方摘要组件：额度和倒计时跟随当前皮肤](docs/images/agentvista-notch-summary.png)
 
 ### 模型与调用分析
 
-![Skills / Tools 排行：按命名空间汇总 Skill，按名称统计工具](docs/images/codexvista-activity-usage.png)
+![Skills / Tools 排行：按命名空间汇总 Skill，按名称统计工具](docs/images/agentvista-activity-usage.png)
 
 每个周期用量卡均提供模型数量入口：悬浮预览前 5 名，点击可固定并展开全部。表头费用始终包含该周期的全部模型，未收录独立价格的模型以 `≈` 标记参考估算。
 
-![固定展开的模型排行：Token、占比与 API 等值费用](docs/images/codexvista-model-hover-details.png)
+![固定展开的模型排行：Token、占比与 API 等值费用](docs/images/agentvista-model-hover-details.png)
 
 ### 项目、任务与回复详情
 
-![项目用量排行：目录数、任务数、回复数、AI 耗时与 Token](docs/images/codexvista-project-usage.png)
+![项目用量排行：目录数、任务数、回复数、AI 耗时与 Token](docs/images/agentvista-project-usage.png)
 
-![项目概览：关联目录、Token 构成与近 7 日趋势](docs/images/codexvista-project-overview.png)
+![项目概览：关联目录、Token 构成与近 7 日趋势](docs/images/agentvista-project-overview.png)
 
 项目名与关联目录随 Codex 项目配置刷新；明确的项目身份会保留改名或目录变更前的历史归属。目录只展示安全名称，Token 统计位于项目、任务和回复层级。
 
-![今日任务详情：任务摘要、四类 Token、项目相关目录与回复](docs/images/codexvista-today-task-detail.png)
+![今日任务详情：任务摘要、四类 Token、项目相关目录与回复](docs/images/agentvista-today-task-detail.png)
 
-![回复明细：状态、耗时、模型调用次数及 Skills / Tools](docs/images/codexvista-reply-details.png)
+![回复明细：状态、耗时、模型调用次数及 Skills / Tools](docs/images/agentvista-reply-details.png)
 
 任务和回复行均可悬浮查看完整模型、Skills / Tools、Token 和 API 等值费用。项目详情的任务明细在各主任务下方缩进展示所属子 agent，支持搜索、排序、悬浮查看调用与 Token 明细，并可点击查看其独立回复。子 agent 用量仍并入对应主任务与创建它的主回复，独立列表不会重复计入项目总量；子 agent 完成不会提前结束仍在运行的主任务。兼容新版 Codex 为历史权限检查补填名称的情况，内部检查不进入任务和回复明细，Token 总量仍完整保留。更多明细见[完整功能说明](docs/FEATURES.md)。
 
 ### 设置
 
-![外观、看板与状态栏设置：六款皮肤预览、色系、关闭行为和刘海选项](docs/images/codexvista-settings-appearance.png)
+![外观、看板与状态栏设置：六款皮肤预览、色系、关闭行为和刘海选项](docs/images/agentvista-settings-appearance.png)
 
 套餐列表展示个人档位、团队席位和组织套餐的当前名称，以及公开美元月费。Pro 100、Pro 200 和 Pro 500 分别为每月 $100、$200 和 $500；Pro 200 的 GPT-6.2 Sol 支持 Ultrafast，Pro 500 的 GPT-6.2 Sol 和 Astra 均支持 Ultrafast。Business Premium 的价格见工作区结算页。[OpenAI 官方套餐与价格](https://learn.chatgpt.com/docs/pricing#pricing-options) · [GPT-6.2 套餐权益](https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol)
 
@@ -142,21 +142,21 @@ Antigravity 套餐默认根据 AGY CLI 的 Gemini 额度窗口和可用模型做
 - macOS 14 或更高版本。
 - 已在这台 Mac 上使用过 Codex CLI / macOS 应用或 Antigravity IDE / CLI / Orca 托管会话中的任一种。
 
-CodexVista 依赖这些应用保存在本机的使用记录；本机没有可识别的记录时，暂时不会有可统计的数据。
+AgentVista 依赖这些应用保存在本机的使用记录；本机没有可识别的记录时，暂时不会有可统计的数据。
 
 ## 安装
 
-1. 前往 [CodexVista Releases](https://github.com/ychp-ai/CodexVista/releases)。
-2. 下载 `CodexVista-macOS-unsigned.dmg`。
-3. 打开 DMG，将 CodexVista 拖入“应用程序”文件夹。
+1. 前往 [AgentVista Releases](https://github.com/ychp-ai/AgentVista/releases)。
+2. 下载 `AgentVista-macOS-unsigned.dmg`。如果最新版本只有 `CodexVista-macOS-unsigned.dmg`，该版本仍使用旧名，可按下文的开发步骤从源码运行 AgentVista。
+3. 打开 DMG，将 AgentVista 拖入“应用程序”文件夹。
 
 发布包是同时支持 Apple 芯片（arm64）和 Intel 芯片（x86_64）的 Universal Binary。
 
-### 从 SpendScope 升级
+### 从 CodexVista 或 SpendScope 升级
 
-应用已更名为 CodexVista，安装包名和 Bundle ID 同步变更。旧版内置下载器仍使用旧附件名，因此请从上述 Releases 页面手动下载一次新安装包。
+应用已更名为 AgentVista，安装包名和 Bundle ID 同步变更。旧版内置下载器仍使用旧附件名，因此请从上述 Releases 页面手动下载一次新安装包。
 
-安装前先退出 SpendScope，启动 CodexVista 后会接续旧版数据库与支持的偏好设置，保留旧数据库且不覆盖已存在的 CodexVista 数据。确认统计和设置正常后，可移除旧的 SpendScope.app，避免同时运行两个应用；不要删除旧数据目录作为安装步骤。通知权限需按新应用重新授权。
+请先退出旧版应用，再启动 AgentVista。确认统计和设置正常后，可移除旧版应用，保留旧数据目录。使用额度提醒时，需要为 AgentVista 重新授权通知。
 
 ### 首次打开
 
@@ -168,7 +168,7 @@ CodexVista 依赖这些应用保存在本机的使用记录；本机没有可识
 
 ## 开始使用
 
-1. 启动 CodexVista，默认在状态栏显示额度摘要；可在“设置 → 看板与摘要 → 状态栏与刘海 → 展示位置”选择“刘海下方”。
+1. 启动 AgentVista，默认在状态栏显示额度摘要；可在“设置 → 看板与摘要 → 状态栏与刘海 → 展示位置”选择“刘海下方”。
 2. 点击刘海摘要或菜单栏图标，查看今日 Token、额度状态与 Token 构成；在今日 / 7 日额度图中查看剩余额度与本机周期累计 Token，悬停查看观测时间及节点增量。
 3. 点击“打开看板”，查看趋势、日历和多维排行；从项目排行继续进入任务与回复详情。
 4. 打开“设置”，按需调整色系、状态栏、额度提醒、自动刷新、更新检查和看板置顶。
@@ -177,7 +177,7 @@ CodexVista 依赖这些应用保存在本机的使用记录；本机没有可识
 
 ## 数据与隐私
 
-CodexVista 的后台统计导入只读取统计所需的最小字段，包括 Token 计数、额度窗口、模型、套餐、会话状态、工作目录、项目根目录组合、Codex 项目名称，以及 Skills / Tools 调用标识。Antigravity 文件/目录类工具只读取路径字段，在内存中识别 Skill 和项目，不保存完整工具路径或其他参数。
+AgentVista 的后台统计导入只读取统计所需的最小字段，包括 Token 计数、额度窗口、模型、套餐、会话状态、工作目录、项目根目录组合、Codex 项目名称，以及 Skills / Tools 调用标识。Antigravity 文件/目录类工具只读取路径字段，在内存中识别 Skill 和项目，不保存完整工具路径或其他参数。
 
 调用链中选择模型、推理、回复或 Antigravity 工具节点，再打开“输入 / 输出”，会按需读取该回复在本地记录中的文本：用户消息、模型回复、推理正文或摘要，以及工具调用参数与返回。文本只在当前详情内存中保留，不写入统计数据库或日志，不上传；点击复制时才写入系统剪贴板。内容中可能包含记录已保存的代码片段或路径。
 
@@ -190,12 +190,12 @@ CodexVista 的后台统计导入只读取统计所需的最小字段，包括 To
 整理后的统计与导入进度只保存在：
 
 ```text
-~/Library/Application Support/CodexVista/CodexVista.sqlite
+~/Library/Application Support/AgentVista/AgentVista.sqlite
 ```
 
-首次启动新版时，会自动接续旧版 SpendScope 的本地统计数据和偏好设置。迁移保留旧数据库，且不会覆盖已经存在的 CodexVista 数据；通知权限由 macOS 按新应用标识重新管理。
+首次启动时，AgentVista 优先从 CodexVista 迁移本地统计和偏好设置。找不到对应数据时，会尝试从 SpendScope 迁移。应用会保留旧数据库和已有的 AgentVista 数据。macOS 会按新应用标识管理通知权限。
 
-CodexVista 不会修改或删除 Codex、Antigravity 或 Orca 的原始记录。Codex 7 天额度来自本机 Codex 记录；Antigravity 额度通过本机 CLI 向官方服务请求，不直接读取认证文件。启用更新检查时会访问本项目的 GitHub Releases，并且不会上传 CodexVista 的统计数据库。详细说明见 [完整功能说明：数据与隐私](docs/FEATURES.md#数据与隐私边界)。
+AgentVista 不会修改或删除 Codex、Antigravity 或 Orca 的原始记录。Codex 7 天额度来自本机 Codex 记录；Antigravity 额度通过本机 CLI 向官方服务请求，不直接读取认证文件。启用更新检查时会访问本项目的 GitHub Releases，并且不会上传 AgentVista 的统计数据库。详细说明见 [完整功能说明：数据与隐私](docs/FEATURES.md#数据与隐私边界)。
 
 ## 当前限制
 
@@ -219,11 +219,11 @@ CodexVista 不会修改或删除 Codex、Antigravity 或 Orca 的原始记录。
 
 ```bash
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  xcodebuild -project CodexVista.xcodeproj \
-  -scheme CodexVista \
+  xcodebuild -project AgentVista.xcodeproj \
+  -scheme AgentVista \
   -configuration Debug \
   -destination "platform=macOS,arch=arm64" \
-  -derivedDataPath /private/tmp/CodexVista-Tests \
+  -derivedDataPath /private/tmp/AgentVista-Tests \
   test
 ```
 
@@ -245,4 +245,4 @@ python3 script/export_screenshots.py
 
 ## 反馈问题
 
-如遇到数据异常、无法启动或有功能建议，请在 [GitHub Issues](https://github.com/ychp-ai/CodexVista/issues) 中反馈。为了保护隐私，请不要上传包含提示词、回复内容、认证信息或项目代码的原始 Codex 记录。
+如遇到数据异常、无法启动或有功能建议，请在 [GitHub Issues](https://github.com/ychp-ai/AgentVista/issues) 中反馈。为了保护隐私，请不要上传包含提示词、回复内容、认证信息或项目代码的原始 Codex 记录。

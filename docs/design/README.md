@@ -1,4 +1,4 @@
-# CodexVista 外观与交互
+# AgentVista 外观与交互
 
 逐页布局调整已实施，目标、截图与验证结果见 [2026-10-23 布局优化记录](2026-10-23-layout-optimization.md)。
 
@@ -20,7 +20,7 @@
 ## 统计层级与可读性
 
 - 看板、菜单栏弹窗、设置与项目详情共用色板、字体、数值格式和 Token 分类颜色。
-- 周期统计与订阅周期汇总使用 `CodexVistaMetricSurface` 平面分组，保留必要的主题细分隔线，减少内层重复边框与阴影；系统开启提高对比度时增加清晰轮廓。
+- 周期统计与订阅周期汇总使用 `AgentVistaMetricSurface` 平面分组，保留必要的主题细分隔线，减少内层重复边框与阴影；系统开启提高对比度时增加清晰轮廓。
 - 统计标题统一使用主题标题字体。水墨与仙侠使用宋体；水墨另去除统计图标底块。
 - 四类 Token 分别是未缓存输入、缓存输入、可见输出与推理；浅色分类文字使用加深的色板，分类名称和数值不依赖颜色单独传达含义。
 - 日历最高等级使用完整强调色及对应高对比文字，其余有效日期使用主要文字色。
@@ -54,7 +54,7 @@
 - 首次加载骨架与正常布局保持一致，减少动态效果时停止循环动画。
 - 额度条提供剩余比例的辅助功能标签；装饰不会覆盖数据或阻挡控件。
 
-![外观设置中的六款皮肤预览卡](../images/codexvista-settings-appearance.png)
+![外观设置中的六款皮肤预览卡](../images/agentvista-settings-appearance.png)
 
 ## 全部九组配色
 
@@ -62,21 +62,21 @@
 
 | 经典浅色 | 经典深色 |
 | --- | --- |
-| ![经典浅色](../images/themes/codexvista-light.png) | ![经典深色](../images/themes/codexvista-dark.png) |
+| ![经典浅色](../images/themes/agentvista-light.png) | ![经典深色](../images/themes/agentvista-dark.png) |
 
-![水墨浅色](../images/themes/codexvista-ink-light.png)
+![水墨浅色](../images/themes/agentvista-ink-light.png)
 
 | 青瓷浅色 | 青瓷深色 |
 | --- | --- |
-| ![青瓷浅色](../images/themes/codexvista-celadon-light.png) | ![青瓷深色](../images/themes/codexvista-celadon-dark.png) |
+| ![青瓷浅色](../images/themes/agentvista-celadon-light.png) | ![青瓷深色](../images/themes/agentvista-celadon-dark.png) |
 
 | 暮霞浅色 | 暮霞深色 |
 | --- | --- |
-| ![暮霞浅色](../images/themes/codexvista-dusk-light.png) | ![暮霞深色](../images/themes/codexvista-dusk-dark.png) |
+| ![暮霞浅色](../images/themes/agentvista-dusk-light.png) | ![暮霞深色](../images/themes/agentvista-dusk-dark.png) |
 
 | 未来科技 | 仙侠 |
 | --- | --- |
-| ![未来科技深色](../images/themes/codexvista-cyber-dark.png) | ![仙侠浅色](../images/themes/codexvista-xianxia-light.png) |
+| ![未来科技深色](../images/themes/agentvista-cyber-dark.png) | ![仙侠浅色](../images/themes/agentvista-xianxia-light.png) |
 
 ## 状态栏、刘海与弹窗
 
@@ -86,6 +86,6 @@
 
 下图每行依次展示皮肤、状态栏摘要及刘海摘要组件；周围底色仅用于对照，不是桌面截图。
 
-![状态栏与刘海全部配色对照](../images/themes/codexvista-summary-themes.png)
+![状态栏与刘海全部配色对照](../images/themes/agentvista-summary-themes.png)
 
-![菜单栏用量弹窗](../images/codexvista-popover.png)
+![菜单栏用量弹窗](../images/agentvista-popover.png)

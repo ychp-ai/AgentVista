@@ -1,6 +1,6 @@
 # 文档截图与复现
 
-更新日期：2026-12-21。README、功能说明和外观说明共用本目录的图片；图片于 2026-10-23 从 SwiftUI / AppKit 组件导出，使用固定日期的匿名示例数据，不包含真实任务、项目路径、会话内容或本机用量。双来源界面与设置以当前应用为准。
+更新日期：2026-12-21。README、功能说明和外观说明共用本目录的图片；图片于 2026-12-21 从 SwiftUI / AppKit 组件导出，使用固定日期的匿名示例数据，不包含真实任务、项目路径、会话内容或本机用量。双来源界面与设置以当前应用为准。
 
 ## 一次性导出
 
@@ -12,7 +12,7 @@ python3 script/export_screenshots.py
 
 需要 Python 3、完整 Xcode 和已登录的 macOS 图形会话。默认使用 `/Applications/Xcode.app/Contents/Developer`；其他安装位置可通过 `DEVELOPER_DIR` 指定。脚本使用系统库，不安装第三方依赖。
 
-脚本在临时目录构建独立的 `CodexVistaDocs.app`，通过 LaunchServices 启动，完成后退出并清理临时产物。首次编译可能需要几分钟。若受限执行环境禁止 Swift 宏进程或 WindowServer / LaunchServices，需由运行环境授权这次本地编译与导出。
+脚本在临时目录构建独立的 `AgentVistaDocs.app`，通过 LaunchServices 启动，完成后退出并清理临时产物。首次编译可能需要几分钟。若受限执行环境禁止 Swift 宏进程或 WindowServer / LaunchServices，需由运行环境授权这次本地编译与导出。
 
 所有截图生成成功后才更新本目录及 [manifest.json](manifest.json)。生成失败时不会用半套图片覆盖现有文档。
 
@@ -30,21 +30,21 @@ python3 script/export_screenshots.py
 
 | 场景 | 图片 |
 | --- | --- |
-| 菜单栏与刘海 | [状态栏](codexvista-status-bar.png)、[刘海摘要](codexvista-notch-summary.png)、[用量弹窗](codexvista-popover.png) |
-| 看板四个分析页 | [今日任务](codexvista-today-tasks.png)、[用量趋势](codexvista-dashboard.png)、[Skills / Tools](codexvista-activity-usage.png)、[项目用量](codexvista-project-usage.png) |
-| 看板状态 | [加载骨架](codexvista-loading.png)、[空数据](codexvista-empty.png) |
-| 项目详情 | [概览](codexvista-project-overview.png)、[任务与子 agent 明细](codexvista-task-details.png)、[回复明细](codexvista-reply-details.png)、[趋势节点](codexvista-project-trend-hover.png) |
-| 任务与回复调用 | [任务调用](codexvista-task-activity-detail.png)、[回复调用](codexvista-reply-activity-detail.png)、[今日任务详情](codexvista-today-task-detail.png)、[今日任务回复调用](codexvista-today-task-reply-hover.png) |
-| 趋势和日历 | [趋势节点与额度估算](codexvista-trend-hover.png)、[展开模型明细](codexvista-trend-hover-details.png)、[日期明细](codexvista-calendar-day-hover.png)、[图例明细](codexvista-calendar-legend-hover.png) |
-| Skill 细分 | [命名空间调用构成](codexvista-skill-breakdown-hover.png) |
-| 模型 | [前五名预览](codexvista-model-preview.png)、[完整排行](codexvista-model-hover-details.png)、[Token 明细](codexvista-model-token-hover-details.png)、[费用明细](codexvista-model-cost-hover-details.png)、[价格目录](codexvista-model-pricing-popover.png) |
-| 设置分区 | [外观](codexvista-settings-appearance.png)、[看板与摘要](codexvista-settings-dashboard.png)、[额度提醒](codexvista-settings-reminders.png)、[数据与更新](codexvista-settings-data.png)、[订阅与套餐](codexvista-settings-plans.png) |
-| 设置入口 | [外观分类内容](codexvista-settings.png) |
+| 菜单栏与刘海 | [状态栏](agentvista-status-bar.png)、[刘海摘要](agentvista-notch-summary.png)、[用量弹窗](agentvista-popover.png) |
+| 看板四个分析页 | [今日任务](agentvista-today-tasks.png)、[用量趋势](agentvista-dashboard.png)、[Skills / Tools](agentvista-activity-usage.png)、[项目用量](agentvista-project-usage.png) |
+| 看板状态 | [加载骨架](agentvista-loading.png)、[空数据](agentvista-empty.png) |
+| 项目详情 | [概览](agentvista-project-overview.png)、[任务与子 agent 明细](agentvista-task-details.png)、[回复明细](agentvista-reply-details.png)、[趋势节点](agentvista-project-trend-hover.png) |
+| 任务与回复调用 | [任务调用](agentvista-task-activity-detail.png)、[回复调用](agentvista-reply-activity-detail.png)、[今日任务详情](agentvista-today-task-detail.png)、[今日任务回复调用](agentvista-today-task-reply-hover.png) |
+| 趋势和日历 | [趋势节点与额度估算](agentvista-trend-hover.png)、[展开模型明细](agentvista-trend-hover-details.png)、[日期明细](agentvista-calendar-day-hover.png)、[图例明细](agentvista-calendar-legend-hover.png) |
+| Skill 细分 | [命名空间调用构成](agentvista-skill-breakdown-hover.png) |
+| 模型 | [前五名预览](agentvista-model-preview.png)、[完整排行](agentvista-model-hover-details.png)、[Token 明细](agentvista-model-token-hover-details.png)、[费用明细](agentvista-model-cost-hover-details.png)、[价格目录](agentvista-model-pricing-popover.png) |
+| 设置分区 | [外观](agentvista-settings-appearance.png)、[看板与摘要](agentvista-settings-dashboard.png)、[额度提醒](agentvista-settings-reminders.png)、[数据与更新](agentvista-settings-data.png)、[订阅与套餐](agentvista-settings-plans.png) |
+| 设置入口 | [外观分类内容](agentvista-settings.png) |
 | 最小窗口与密集数据 | [30 条任务](layout/main-dense.png)、[项目回复](layout/project-replies.png)、[任务回复](layout/task-回复明细.png)、[长工具名称](layout/activity-long-name.png) |
 | 调用链与阅读窗口 | [窄调用链](layout/reply-trace-880.png)、[宽调用链](layout/reply-trace-1040.png)、[慢工具排行](layout/reply-trace-slow-tools.png)、[上下文压缩](layout/reply-trace-context.png)、[执行会话](layout/reply-trace-execution.png)、[子代理详情](layout/reply-trace-agent.png)、[MCP 元数据](layout/reply-trace-mcp.png)、[模型输入输出](layout/reply-trace-model-content.png)、[推理输入输出](layout/reply-trace-reasoning-content.png)、[完整每日用量](layout/daily-reading.png) |
-| 经典与水墨 | [经典浅色](themes/codexvista-light.png)、[经典深色](themes/codexvista-dark.png)、[水墨浅色](themes/codexvista-ink-light.png) |
-| 青瓷与暮霞 | [青瓷浅色](themes/codexvista-celadon-light.png)、[青瓷深色](themes/codexvista-celadon-dark.png)、[暮霞浅色](themes/codexvista-dusk-light.png)、[暮霞深色](themes/codexvista-dusk-dark.png) |
-| 固定色系与摘要 | [未来科技](themes/codexvista-cyber-dark.png)、[仙侠](themes/codexvista-xianxia-light.png)、[全部摘要配色](themes/codexvista-summary-themes.png) |
+| 经典与水墨 | [经典浅色](themes/agentvista-light.png)、[经典深色](themes/agentvista-dark.png)、[水墨浅色](themes/agentvista-ink-light.png) |
+| 青瓷与暮霞 | [青瓷浅色](themes/agentvista-celadon-light.png)、[青瓷深色](themes/agentvista-celadon-dark.png)、[暮霞浅色](themes/agentvista-dusk-light.png)、[暮霞深色](themes/agentvista-dusk-dark.png) |
+| 固定色系与摘要 | [未来科技](themes/agentvista-cyber-dark.png)、[仙侠](themes/agentvista-xianxia-light.png)、[全部摘要配色](themes/agentvista-summary-themes.png) |
 
 ## 来源核验与维护
 
