@@ -1,6 +1,6 @@
 import Foundation
 
-// Handwritten examples: no local Codex files, database, task names or paths.
+// Handwritten examples only. No local sessions, account queries, task names or paths.
 enum DocumentationFixture {
     static let now = ISO8601DateFormatter().date(from: "2026-09-04T08:00:00Z")!
     static let milliseconds = Int64(now.timeIntervalSince1970 * 1_000)
@@ -170,7 +170,10 @@ enum DocumentationFixture {
             modelContextWindow: 200_000, contextWindowNumber: index == 0 ? 2 : nil)
     }
 
-    static let snapshot: DashboardSnapshot = {
+    static let snapshot = makeSnapshot(channel: .all)
+    static let codexSnapshot = makeSnapshot(channel: .codex)
+
+    private static func makeSnapshot(channel: UsageChannel) -> DashboardSnapshot {
         let monthly = daily.reduce(0) { $0 + $1.total }
         let totals = [("today", "今日", 1_200_000, 8_400_000),
                       ("sevenDays", "7 日", 1_200_000, 8_400_000),
@@ -180,13 +183,23 @@ enum DocumentationFixture {
         let periods = totals.map { id, title, total, worktime in
             PeriodUsage(id: id, title: title, total: total, uncachedInput: total / 5,
                         cachedInput: total * 3 / 5, output: total / 5, reasoning: total / 10,
-                        aiWorktimeMilliseconds: Int64(worktime))
+                        aiWorktimeMilliseconds: Int64(worktime),
+                        quotaConsumption: .init(id == "today" ? 8 : 24))
         }
-        return DashboardSnapshot(planName: "Pro 5x", updatedText: "刚刚刷新", periods: periods,
+        let quotas: [QuotaSnapshot] = [
+            .init(id: "7d", title: "7 天额度", remaining: 0.68, resetText: "2 天后",
+                  resetsAt: now.addingTimeInterval(2 * 86_400), observedAt: now),
+            .init(id: "agy-gemini-5h", title: "5 小时", remaining: 0.84, resetText: "3 小时后",
+                  resetsAt: now.addingTimeInterval(3 * 3_600), observedAt: now,
+                  provider: .antigravity, window: .fiveHour, group: "Gemini", observationSource: "AGY CLI 最近观测"),
+            .init(id: "agy-gemini-7d", title: "7 天", remaining: 0.53, resetText: "4 天后",
+                  resetsAt: now.addingTimeInterval(4 * 86_400), observedAt: now,
+                  provider: .antigravity, window: .weekly, group: "Gemini", observationSource: "AGY CLI 最近观测")
+        ]
+        return DashboardSnapshot(planName: PlanKind.proLite.displayName, updatedText: "刚刚刷新", periods: periods,
             subscriptionCycle: SubscriptionCycle(start: now.addingTimeInterval(-29 * 86_400),
                                                   end: now.addingTimeInterval(2 * 86_400)),
-            quotas: [.init(id: "7d", title: "7 天额度", remaining: 0.68, resetText: "2 天后",
-                           resetsAt: now.addingTimeInterval(2 * 86_400), observedAt: now)],
+            quotas: quotas.filter { channel.includes($0.provider) },
             quotaHistory: QuotaHistorySnapshot(
                 start: now.addingTimeInterval(-7 * 86_400),
                 end: now,
@@ -207,6 +220,7 @@ enum DocumentationFixture {
                           remaining: 0.68, segment: 0, tokens: 1_200_000)
                 ]
             ),
+            rollingSevenDayQuotaConsumption: .init(24),
             outputTokenRate: .init(outputTokens: 3_000, durationMilliseconds: 60_000, measuredAt: now),
             models: [], dailyUsage: daily,
             activityRankings: .init(today: activity, sevenDays: activity, thirtyDays: activity, allTime: activity),
@@ -214,8 +228,9 @@ enum DocumentationFixture {
                                   thirtyDays: workspaceRanking, allTime: workspaceRanking),
             modelUsage: .init(today: ranking(total: 1_200_000), sevenDays: ranking(total: 1_200_000),
                               thirtyDays: ranking(total: monthly), subscriptionCycle: ranking(total: monthly),
-                              allTime: ranking(total: monthly)))
-    }()
+                              allTime: ranking(total: monthly)),
+            channel: channel)
+    }
 }
 
 struct DocumentationDataClient: DashboardDataClient {

@@ -35,7 +35,7 @@ mkdir -p "$(dirname "$OUTPUT_FILE")"
 
 {
   printf '## 关于 AgentVista\n\n'
-  printf 'AgentVista（原 CodexVista）是一款原生 macOS 菜单栏应用，将本机 Codex 和 Antigravity 的使用记录整理为额度摘要和详细看板，无需额外登录，不上传使用数据。\n\n'
+  printf 'AgentVista 是一款第三方原生 macOS 菜单栏应用。你可以查看 Codex 与 Antigravity 的额度和 Token 用量，按项目、任务和回复分析模型与工具调用。统计保存在这台 Mac 上，无需注册 AgentVista 账户。\n\n'
   printf '## 本版本更新\n\n'
 
   normalized_highlights="${HIGHLIGHTS//|/$'\n'}"
@@ -47,29 +47,37 @@ mkdir -p "$(dirname "$OUTPUT_FILE")"
     fi
   done < <(printf '%s' "$normalized_highlights")
 
-  cat <<EOF
+  cat <<'EOF'
 
 ## 功能全览
 
-- **额度与提醒**：状态栏或刘海下方展示 7 天额度和重置倒计时；菜单栏弹窗支持今日 / 7 日额度趋势、周期累计 Token 和节点增量，并提供剩余额度 20%、10%、5% 本机提醒。
-- **Token 与趋势**：今日、7 日、30 日、累计及可选订阅周期统计，包含四类 Token、用量趋势，以及可按日 / 完整周查看的月度日历。
-- **输出速率**：状态栏弹窗显示最近一次有效已完成回复的输出速率，任务与回复详情按所选范围汇总；以可见输出与推理输出之和除以回复累计耗时，排除输入与缓存输入，耗时包含等待和工具执行。
-- **项目与调用**：项目、任务、回复下钻，查看 AI 工作时长、模型、Skills / Tools 与回复调用链；节点详情覆盖首 Token 延迟、推理阶段、慢工具、缓存命中、子代理和上下文压缩等本机记录。
-- **模型费用**：按公开 API 标准价格展示等值估算，参考价模型明确标记，不冒充 Codex 订阅账单。
-- **六款皮肤**：经典、水墨、青瓷、暮霞、未来科技和仙侠，统一覆盖看板、状态栏、刘海摘要、弹窗与设置。
-- **可靠统计**：支持普通 JSONL 与 Zstandard 压缩历史，文件压缩、移动和重复扫描不会重复累计；依据明确的分叉关系核对继承历史，自动移除已确认的重复用量并保留新增消耗。
-- **本地优先**：增量导入、手动刷新与全量重建；后台统计只读取最小字段，节点输入输出仅在用户打开详情时按需读取并短暂驻留内存，不入库、不写日志、不上传，也不主动读取附件、项目文件或认证文件。
+- **渠道筛选**支持 Codex CLI 和 macOS 桌面应用，以及 Antigravity IDE、CLI 和 Orca 托管会话。菜单栏弹窗与看板共用筛选条件，默认汇总两个渠道的用量。
+- **额度摘要**在状态栏或刘海下方分别显示 Codex 的 7 天额度与 Antigravity 各额度池可用的 5 小时和 7 天额度。可切换已用或剩余比例、重置倒计时及窗口显隐。
+- **Codex 周额度**来自本机记录。展开弹窗可查看今日或最近 168 小时的额度与周期累计 Token。可在剩余 20%、10% 或 5% 时接收通知，提醒不受渠道筛选影响。
+- **Antigravity 采集**默认开启。应用读取本机会话，通过本机 `agy` 查询官方额度和可用模型。额度查询失败时尝试显示 Orca 默认记录，标明来源和观测时间。套餐默认由 CLI 信息推测，手动选择优先。关闭采集会保留已导入统计。
+- **用量分析**提供今日、7 日、30 日、累计和可选订阅周期统计，支持四类 Token 构成、模型趋势、日历、项目排行和 Skills / Tools 排行。
+- **回复调用链**按时间线展示模型、工具和子代理。Codex 记录还可提供首 Token 延迟、慢工具和上下文压缩详情。节点输入输出仅在打开详情时按需读取，不入库、不写日志、不上传。
+- **输出速率**按可见输出和推理输出之和除以回复耗时计算。弹窗显示最近一次有效的已完成回复，任务与回复详情按所选范围汇总。
+- **模型费用**按内置的 OpenAI 和 Gemini 模型单价估算 API 等值费用，参考价以 ≈ 标记。
+- **外观**可选经典、水墨、青瓷、暮霞、未来科技和仙侠六款皮肤。
+- **本地统计**支持增量刷新和重建。Codex 支持压缩历史和分叉去重，Antigravity 按会话标识去重。应用不主动打开附件、项目文件或认证文件。
 
 ## 下载与安装
 
-1. 在下方 **Assets** 下载 \`AgentVista-macOS-unsigned.dmg\`。
-2. 打开 DMG，将 AgentVista 拖入“应用程序”文件夹。
-3. 在“应用程序”中打开 AgentVista。如果系统提示无法验证开发者，请参照下方的首次打开说明。
+1. 在下方 **Assets** 下载 `AgentVista-macOS-unsigned.dmg` 和 `AgentVista-macOS-unsigned.dmg.sha256`。
+2. 在下载目录执行下面的命令，确认输出为 `AgentVista-macOS-unsigned.dmg: OK`。
+
+   ```bash
+   shasum -a 256 -c AgentVista-macOS-unsigned.dmg.sha256
+   ```
+
+3. 打开 DMG，将 AgentVista 拖入「应用程序」文件夹。
+4. 从「应用程序」启动 AgentVista，点击菜单栏图标查看额度和用量。
 
 ## 从 CodexVista 或 SpendScope 升级
 
 - 旧版内置下载器使用旧安装包文件名，请从本页手动下载一次 AgentVista 安装包，并先退出旧版应用。
-- 首次启动在新版数据库不存在时接续旧版统计，合并支持的偏好且保留新版已有设置；旧数据库保留，不修改 Codex 原始记录。
+- 统计库与偏好分别优先从 CodexVista 迁移，缺少对应来源时再查找 SpendScope。保留旧数据库及 AgentVista 已有数据和设置。
 - 确认新版正常后可移除旧版应用，保留旧数据目录。通知权限需为新应用重新授权。
 
 ## 系统与芯片支持
@@ -77,34 +85,28 @@ mkdir -p "$(dirname "$OUTPUT_FILE")"
 - macOS 14 或更高版本。
 - Universal Binary，同时支持 Apple 芯片（arm64）和 Intel 芯片（x86_64）。
 
-## 未签名版本首次打开
+## 首次打开
 
-当前安装包尚未使用 Apple Developer ID 签名和公证。如果 macOS 提示无法验证开发者，请先确认 DMG 来自本仓库的 GitHub Releases 并通过下方的 SHA-256 校验，再前往“系统设置 → 隐私与安全性”，选择“仍要打开”。[Apple 官方说明](https://support.apple.com/zh-cn/102445)
+应用使用临时签名，尚未使用 Apple Developer ID 签名或通过公证。如果 macOS 提示无法验证开发者，请先确认 DMG 来自本仓库的 GitHub Releases 并已通过 SHA-256 校验，再前往“系统设置 → 隐私与安全性”，选择“仍要打开”。[Apple 官方说明](https://support.apple.com/zh-cn/102445)
 
-若系统提示应用已损坏或不安全，请勿强行打开。重新下载并校验；若仍有警告，请停止安装。
+若系统提示应用已损坏或不安全，请勿强行打开。请重新下载并校验。如果仍有警告，请停止安装。
 
 ## 附件说明
 
-- \`AgentVista-macOS-unsigned.dmg\`：macOS 安装包。
-- \`AgentVista-macOS-unsigned.dmg.sha256\`：安装包 SHA-256 校验文件。
-- \`Source code (zip)\` / \`Source code (tar.gz)\`：GitHub 根据本版本标签自动生成的源码包。
-
-下载 DMG 和校验文件后，可在同一目录执行：
-
-\`\`\`bash
-shasum -a 256 -c AgentVista-macOS-unsigned.dmg.sha256
-\`\`\`
+- `AgentVista-macOS-unsigned.dmg`：macOS 安装包。
+- `AgentVista-macOS-unsigned.dmg.sha256`：安装包 SHA-256 校验文件。
+- `Source code (zip)` / `Source code (tar.gz)`：GitHub 根据本版本标签自动生成的源码包。
 
 ## 已知限制
 
-- 当前安装包未签名、未公证，首次启动需要手动确认。
 - AgentVista 仅统计本机 Codex 和 Antigravity 记录，不同步其他设备或服务端历史。
-- 模型费用仅为 API 标准价下的等值估算，不代表 Codex 实际账单；暂不提供账单对账或 API Key 实际消费分析。
-- 输出速率是包含等待和工具执行的整轮回复平均值，不代表模型纯生成速度；缺少完整用量或有效耗时时显示“—”。
+- Antigravity 套餐推测无法可靠区分 Pro 与 Ultra。Orca 默认记录可能来自不同账户，不与 CLI 额度合并。
+- API 等值费用仅供比较用量规模，实际账单以服务商为准。暂不提供账单对账或 API Key 实际消费分析。
+- 输出速率是包含等待和工具执行的整轮回复平均值，不代表模型纯生成速度。缺少完整用量或有效耗时时显示“—”。
 - 本地统计库使用结构 v19，不支持直接降级到仅支持结构 v18 或更早版本的应用。
 
 ## 完整变更
 
-[$changelog_label]($changelog_url)
 EOF
+  printf '[%s](%s)\n' "$changelog_label" "$changelog_url"
 } > "$OUTPUT_FILE"

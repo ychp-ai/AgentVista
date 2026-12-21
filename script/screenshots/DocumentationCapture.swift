@@ -16,6 +16,7 @@ enum DocumentationCapture {
         UserDefaults.standard.setVolatileDomain([
             AppPreferenceKeys.skin: "standard", AppPreferenceKeys.colorScheme: "light",
             AppPreferenceKeys.firstSubscriptionDate: DocumentationFixture.snapshot.subscriptionCycle!.start.timeIntervalSince1970,
+            AppPreferenceKeys.antigravityPlan: AntigravityPlanPreference.pro.rawValue,
             AppPreferenceKeys.automaticRefreshEnabled: false,
             AppPreferenceKeys.automaticallyChecksForUpdates: false,
             AppPreferenceKeys.usageRemindersEnabled: true,
@@ -169,7 +170,9 @@ enum DocumentationCapture {
                         ScrollView { ReplyTraceContentDetails(content: content).padding(16) })
         }
 
-        let presentation = StatusItemPresentation(snapshot: snapshot, configuration: .standard, now: DocumentationFixture.now)
+        // Keep the same single-quota example across the skin and summary comparisons.
+        let codex = DocumentationFixture.codexSnapshot
+        let presentation = StatusItemPresentation(snapshot: codex, configuration: .standard, now: DocumentationFixture.now)
         try capture("agentvista-status-bar.png", title: "状态栏摘要", width: 350,
                     summary(presentation, skin: .standard, dark: false).padding(24))
         try capture("agentvista-notch-summary.png", title: "刘海下方摘要", width: 350,
@@ -194,7 +197,7 @@ enum DocumentationCapture {
                         }.padding(24))
             try capture("themes/agentvista-\(suffix).png", title: "\(skin.title) · \(dark ? "深色" : "浅色")",
                         width: 1060, height: 840,
-                        DashboardContentView(snapshot: snapshot, selectedAnalyticsTab: .todayTasks))
+                        DashboardContentView(snapshot: codex, selectedAnalyticsTab: .todayTasks))
         }
         setTheme(.standard, dark: false)
         try capture("themes/agentvista-summary-themes.png", title: "状态栏与刘海 · 全部配色", width: 850,

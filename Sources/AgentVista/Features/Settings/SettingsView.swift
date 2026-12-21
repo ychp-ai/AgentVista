@@ -500,7 +500,7 @@ struct SettingsView: View {
                     health: store.sourceSummary?.index
                 )
                 settingsDivider
-                preferenceRow("Antigravity 采集", detail: "读取本机会话并通过 agy 请求官方额度；关闭后保留已采集统计") {
+                preferenceRow("Antigravity 采集", detail: "读取本机会话，通过 agy 联网查询额度和可用模型。关闭后保留已有统计") {
                     Toggle("", isOn: $antigravityCollectionEnabled)
                         .labelsHidden()
                         .toggleStyle(.switch)
@@ -1060,7 +1060,12 @@ struct SettingsView: View {
 
     private var privacyNotice: some View {
         Label {
-            Text("统计导入只读取本机 Codex 的必要字段。节点输入输出仅在打开详情时读取，不入库、不写日志、不上传。聚合统计保存在应用支持目录中。")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("AgentVista 从本机 Codex 记录读取用量、周额度等必要字段。统计数据仅保存在本机。")
+                Text("启用 Antigravity 采集后，还会读取该渠道的本机会话，并通过 agy 联网查询额度和可用模型。")
+                Text("仅在打开「输入 / 输出」时读取节点正文。正文只在内存中保留，不入库、不写日志、不上传。")
+            }
+            .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: "lock.shield")
         }

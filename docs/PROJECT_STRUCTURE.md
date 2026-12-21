@@ -1,6 +1,6 @@
 # AgentVista 项目文件结构
 
-更新日期：2026-09-04
+更新于 2026-12-21。应用、Target 和共享 Scheme 均为 `AgentVista`，Bundle ID 为 `com.ychp.AgentVista`。参见[本地开发](../README.md#本地开发)与[技术档案](TECHNICAL_ARCHIVE.md)。
 
 本文档说明仓库中每个目录的职责、重要程度和清理边界。重要程度分为三类：
 
@@ -31,44 +31,43 @@
 
 ## 2. 生产源码 `Sources/AgentVista/`
 
-整个 `Sources/AgentVista/` 都属于核心代码。它按“应用组合、数据、功能界面、共享模型、资源、基础支持”分层。
+`Sources/AgentVista/` 包含两个渠道的导入器、共享的查询和展示层，以及读取压缩历史所需的解码器。
 
 | 目录 | 级别 | 主要职责 | 修改注意事项 |
 | --- | --- | --- | --- |
 | `App/` | 核心 | App 入口、生命周期、全局状态、刷新协调和额度提醒 | 避免创建第二套全局状态 |
-| `Data/Codex/` | 核心 | 发现 Codex 数据、解析 JSONL 中的用量与额度、计算 Token 增量、归约会话状态并协调导入 | 必须保持隐私白名单和幂等性 |
+| `Data/Codex/` | 核心 | 发现普通和压缩的 rollout，计算累计快照增量，提取周额度观测，按需读取调用链 | 维护事件白名单、分叉去重和检查点 |
+| `Data/Antigravity/` | 核心 | 发现 IDE、CLI 和 Orca 会话，按步骤导入用量，查询额度及模型，读取调用链 | CLI 与 Orca 额度不可合并，关闭采集保留已有统计 |
 | `Data/Dashboard/` | 核心 | 从本地数据库生成看板和会话查询结果 | 统计口径应与存储层一致 |
 | `Data/Storage/` | 核心 | SQLite 连接、迁移、事务、事件、聚合和文件检查点 | 表结构变化必须提供迁移 |
 | `Features/Dashboard/` | 核心 | Token 看板、趋势、日历、活动/项目/模型排行、项目详情窗口、回复调用悬浮面板和费用明细 | 不在 UI 中重复计算业务口径 |
 | `Features/MenuBar/` | 核心 | 菜单栏状态项、刘海摘要及共用弹窗 | 与 `DashboardStore` 共享状态，不新增采集路径 |
-| `Features/Settings/` | 核心 | 设置窗口、刷新、提醒、数据来源和更新选项 | 新设置需补默认值与持久化 |
+| `Features/Settings/` | 核心 | 外观、看板与摘要、提醒、数据与更新、订阅与关于 | 新设置需补默认值与持久化 |
+| `Features/Shared/` | 核心 | 跨界面复用的输出速率说明按钮 | 保持各入口的公式与缺失值说明一致 |
 | `Models/` | 核心 | 查询层与界面层共享的数据模型 | 避免放入数据库或 UI 专属逻辑 |
 | `Resources/` | 核心 | App 图标、菜单栏图标和 Codex 图标资源 | 删除会造成资源缺失或构建异常 |
-| `Support/` | 核心 | 偏好设置、软件更新、模型价格、设计系统、格式化和提醒模型 | 优先复用，避免各界面自行实现 |
+| `Support/` | 核心 | 应用身份迁移、偏好设置、软件更新、模型价格、设计系统、格式化和提醒模型 | 优先复用，避免各界面自行实现 |
+| `Vendor/Zstd/` | 核心 | 内置精简 C 解码器、模块映射和许可证 | 见[解码器来源与维护步骤](../Sources/AgentVista/Vendor/Zstd/README.md) |
 
-核心数据路径如下：
+### 数据流与入口
 
-```text
-Codex 本机文件 / 只读索引 ─→ Data/Codex：发现、读取、解码、增量计算
-                                      ↓
-                         Data/Storage：幂等用量与额度事件
-                                      ↓
-Data/Dashboard：周期、活动、工作区、模型和费用聚合查询
-        ↓
-App/DashboardStore：发布共享状态
-        ↓
-Features：菜单栏、看板和设置
-```
-
-最需要谨慎修改的入口：
+1. `CodexImporter` 处理本地累计快照和周额度。`AntigravityImporter` 读取会话日志中的单步用量。二者通过 `UsageStore` 保存事件、聚合和检查点。
+2. `LiveDashboardDataClient` 协调刷新，将 AGY CLI 额度及套餐推测或 Orca 默认额度记录传入 `DashboardQueryService`。这些额度记录只在内存中使用。
+3. `DashboardStore` 为菜单栏、看板与设置提供共享状态。渠道选择只改变查询范围，Codex 周额度提醒始终读取汇总快照。
+4. 用户打开调用链时，`ReplyTraceService` 按线程标识选择来源。节点正文在用户打开「输入 / 输出」后单独读取，不写入统计库。
 
 | 领域 | 文件 |
 | --- | --- |
-| 数据源发现 | `Sources/AgentVista/Data/Codex/CodexSourceDiscovery.swift` |
+| Codex 来源发现 | `Sources/AgentVista/Data/Codex/CodexSourceDiscovery.swift` |
 | 增量文件读取 | `Sources/AgentVista/Data/Codex/IncrementalJSONLReader.swift` |
 | 隐私白名单解码 | `Sources/AgentVista/Data/Codex/CodexEventDecoder.swift` |
 | Token 增量口径 | `Sources/AgentVista/Data/Codex/UsageAccumulator.swift` |
-| 幂等导入 | `Sources/AgentVista/Data/Codex/CodexImporter.swift` |
+| Codex 导入与分叉去重 | `Sources/AgentVista/Data/Codex/CodexImporter.swift`、`ForkUsageDeduplicator.swift` |
+| Antigravity 来源与索引 | `Sources/AgentVista/Data/Antigravity/AntigravitySourceDiscovery.swift`、`AntigravityIndexReader.swift` |
+| Antigravity 解码与导入 | `Sources/AgentVista/Data/Antigravity/AntigravityEventDecoder.swift`、`AntigravityImporter.swift` |
+| Antigravity 额度与模型 | `Sources/AgentVista/Data/Antigravity/AntigravityCLIQuotaReader.swift`、`OrcaQuotaReader.swift` |
+| 调用链与按需正文 | `Sources/AgentVista/Data/Codex/ReplyTraceService.swift`、`ReplyTraceContentReader.swift`、`Sources/AgentVista/Data/Antigravity/AntigravityReplyTraceReader.swift` |
+| 更名与旧版迁移 | `Sources/AgentVista/Support/AppIdentityMigration.swift` |
 | 数据库与迁移 | `Sources/AgentVista/Data/Storage/UsageStore.swift` |
 | 看板统计 | `Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift` |
 | 模型价格规则 | `Sources/AgentVista/Support/ModelPricing.swift` |
@@ -76,11 +75,12 @@ Features：菜单栏、看板和设置
 | 项目详情界面 | `Sources/AgentVista/Features/Dashboard/ProjectDetailView.swift` |
 | 项目详情与外置悬浮窗口 | `Sources/AgentVista/Features/Dashboard/ProjectDetailWindowController.swift` |
 | 今日任务列表与详情 | `Sources/AgentVista/Features/Dashboard/TodayTaskPanel.swift` |
-| 全局状态 | `Sources/AgentVista/App/DashboardStore.swift` |
+| 调用链窗口与节点检查器 | `Sources/AgentVista/Features/Dashboard/ReplyTraceView.swift`、`ReplyTraceDetails.swift`、`ReplyTraceContentDetails.swift` |
+| 共享状态与刷新调度 | `Sources/AgentVista/App/DashboardStore.swift` |
 
 ## 3. 测试 `Tests/AgentVistaTests/`
 
-`Tests/` 不会被打进 DMG，因此从“运行 App”的角度可以缺少；但它保护 Token 口径、隐私边界、数据库迁移和重复导入，属于工程必备内容，不建议删除。XCTest App Host 使用隔离 Store，不会读取或迁移用户正式数据库。
+测试位于 `Tests/AgentVistaTests/`，不打入 DMG。XCTest App Host 使用隔离 Store，不会读取或迁移用户正式数据库。
 
 测试大致对应：
 
@@ -89,7 +89,11 @@ Features：菜单栏、看板和设置
 - `UsageAccumulatorTests`：累计值转增量、回退分段和 Token 分类。
 - `CodexImporterTests`、`UsageStoreTests`：导入幂等、事务、检查点、重建进度、数据库迁移、项目配置同步及历史根集合绑定修复。
 - `DashboardQueryServiceTests`、`SessionQueryServiceTests`：周期统计、额度、活动/工作区/模型排行、同目录跨工作区归属、归档工作区名称、Git worktree 合并、推测工作区回退、Guardian 指标过滤、任务排序、回复 Token 与 Skill / 工具归属、费用估算和会话查询。
-- `DashboardStoreTests`：加载、本地增量刷新、自动调度、错误和全局状态协调。
+- `AntigravityImporterTests` 覆盖三类来源发现、索引只读访问、单步计数、文件替换和项目归属修复。
+- `DashboardStoreTests` 覆盖双渠道筛选、缓存、自动刷新、数据发布顺序和错误状态。
+- `QuotaDisplayPreferencesTests` 覆盖 CLI 额度及模型解析、Orca 默认记录、套餐推测与手动选择、窗口显隐。
+- `ReplyTraceTests` 和 `ReplyTraceContentTests` 覆盖调用链重建和按需正文读取。
+- `AppIdentityMigrationTests` 验证旧数据库及偏好迁移不会覆盖 AgentVista 已有数据。
 - `UsageReminderTests`、`AppUpdateServiceTests`：提醒阈值和软件更新校验。
 - `TokenFormatterTests`、`SessionStateReducerTests`：展示格式、摘要位置偏好、刘海屏坐标与无刘海回退，以及会话事实归约。
 
@@ -115,6 +119,7 @@ Features：菜单栏、看板和设置
 ### `script/` — 工程必备
 
 - `build_and_run.sh`：按工作区隔离 DerivedData，在构建输入变化时自动 clean；构建前和启动前都会停止旧实例，并以单实例语义启动 Debug App、验证本次生成的精确二进制；同时支持调试和日志模式。
+- `verify_release_app.sh` 检查 Release App 的架构、Bundle ID 和各架构签名。工作流在制作 DMG 前对构建产物与暂存副本分别验证。
 - `generate_release_notes.sh`：将版本亮点整理成结构化 GitHub Release 说明。
 - `export_screenshots.py`：编译隔离的文档应用，从当前 SwiftUI / AppKit 组件批量导出截图及来源清单。
 - `screenshots/DocumentationFixture.swift`：固定日期的匿名数据和数据、通知、更新服务替身。
@@ -124,13 +129,13 @@ Features：菜单栏、看板和设置
 
 ### `.github/workflows/` — 发布必备
 
-`unsigned-release.yml` 负责：
+[unsigned-release.yml](../.github/workflows/unsigned-release.yml) 在默认分支手动触发，负责以下步骤。
 
 - 从 `Config/Version.xcconfig` 读取版本号和构建号并生成 Tag，无需发布者填写。
 - 校验 Xcode 实际构建版本与统一配置一致，并默认阻止覆盖已有版本。
 - 运行测试。
 - 构建并验证 `arm64 + x86_64` Universal App。
-- 生成未签名 DMG 和 SHA-256 校验文件。
+- 对 App 使用 ad-hoc 签名，打包生成 `AgentVista-macOS-unsigned.dmg` 和对应的 `.sha256`，尚未使用 Developer ID 签名或公证。
 - 生成版本说明并创建或更新 GitHub Release。
 
 本地用 Xcode 运行时可以没有 `.github/`，但通过 GitHub 发布正式附件时必须保留。
@@ -143,6 +148,9 @@ Features：菜单栏、看板和设置
 - `TECHNICAL_ARCHIVE.md`：架构、统计口径、迁移、兼容和演进决策。
 - `PROJECT_STRUCTURE.md`：本文档，说明文件分级和清理边界。
 - `design/README.md`：六款皮肤、九组配色、字体、统计层级和交互规范。
+- [日历与趋势优化记录](macos/feature-optimization.md)和[逐页布局检查](design/2026-10-23-layout-optimization.md)保留历史设计与验证结果。
+- `TOKEN_COLORS.md` 对照九组配色下的 Token 分类色。
+- `images/layout/` 存放最小窗口、密集数据、调用链及阅读窗口示例。`images/layout-audit-20261023/` 保留历史审计截图。
 - `images/README.md`：截图生成方法、匿名边界、覆盖清单和人工检查要求。
 - `images/manifest.json`：源码来源、联合指纹、图片尺寸及 SHA-256。
 - `images/agentvista-*.png`：当前组件导出的页面、设置、详情及悬浮卡示例。
@@ -186,5 +194,3 @@ Features：菜单栏、看板和设置
 4. 用户文档保留在 README，维护细节放入 `docs/`。
 5. 本机生成物交给 `.gitignore` 管理，不通过提交“保存”构建结果。
 6. 发布附件由 GitHub Actions 生成，不在仓库中新增 `releases/`、DMG 或源码压缩包。
-
-应用更名升级由 `Sources/AgentVista/Support/AppIdentityMigration.swift` 处理，兼容测试位于 `Tests/AgentVistaTests/AppIdentityMigrationTests.swift`。
