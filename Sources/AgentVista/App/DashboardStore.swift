@@ -28,9 +28,7 @@ final class DashboardStore {
     private let client: any DashboardDataClient
     private let usageRefreshInterval: Duration
     private let sleeper: Sleeper
-    private var hasLoadedCached = false
-    private var loadingInitial = false
-    private var startupChannelTasks: [UsageChannel: Task<Void, Never>] = [:]
+    private let channelCache = DashboardChannelCache()
     private var hasStarted = false
     private var publicationRevision: UInt64 = 0
     private var foregroundRevision: UInt64 = 0
@@ -44,22 +42,6 @@ final class DashboardStore {
     private var quotaRefreshTask: Task<Void, Never>?
     private var channelRefreshPending = false
     private var allChannelResult: DashboardDataResult?
-    private var channelResults: [UsageChannel: CachedChannelResult] = [:]
-
-    private struct CachedChannelResult {
-        let result: DashboardDataResult
-        let publicationRevision: UInt64
-        let cachedAt: Date
-
-        func hasExpiredQuota(at now: Date) -> Bool {
-            let snapshot: DashboardSnapshot
-            switch result {
-            case .loaded(let value, _), .stale(let value, _, _): snapshot = value
-            case .empty, .unsupported: return false
-            }
-            return snapshot.quotas.contains { $0.resetsAt.map { $0 <= now } ?? false }
-        }
-    }
 
     init(
         client: any DashboardDataClient,
@@ -129,10 +111,14 @@ final class DashboardStore {
     func selectChannel(_ channel: UsageChannel) {
         guard selectedChannel != channel else { return }
         selectedChannel = channel
+        cancelChannelQuery()
+        showSelectedChannel()
+    }
+
+    private func cancelChannelQuery() {
         channelTask?.cancel()
         channelTask = nil
         channelRefreshPending = false
-        showSelectedChannel()
     }
 
     private func showSelectedChannel() {
@@ -145,16 +131,17 @@ final class DashboardStore {
         } else if channel == .all, let allChannelResult {
             isChannelLoading = false
             apply(allChannelResult)
-        } else if let cached = channelResults[channel], !cached.hasExpiredQuota(at: Date()) {
-            apply(cached.result)
-            let age = Date().timeIntervalSince(cached.cachedAt)
-            if cached.publicationRevision == publicationRevision && age >= 0 && age < 60 {
-                isChannelLoading = false
-            } else {
-                refreshSelectedChannel(clearCurrent: false)
-            }
         } else {
-            refreshSelectedChannel(clearCurrent: true)
+            switch channelCache.lookup(channel, revision: publicationRevision) {
+            case .current(let result):
+                isChannelLoading = false
+                apply(result)
+            case .needsRefresh(let result):
+                apply(result)
+                refreshSelectedChannel(clearCurrent: false)
+            case .miss:
+                refreshSelectedChannel(clearCurrent: true)
+            }
         }
     }
 
@@ -164,7 +151,7 @@ final class DashboardStore {
 
     private func refreshSelectedChannel(clearCurrent: Bool) {
         let channel = selectedChannel
-        if channel.providers.count == 1, loadingInitial || startupChannelTasks[channel] != nil {
+        if channelCache.isPrewarming(channel) {
             // The startup read can satisfy the first switch without waiting for the importer.
             if clearCurrent { state = .loading }
             isChannelLoading = true
@@ -189,13 +176,7 @@ final class DashboardStore {
                 if channel == .all {
                     self.publish(result)
                 } else {
-                    if case .unsupported = result {
-                        self.channelResults[channel] = nil
-                    } else {
-                        self.channelResults[channel] = CachedChannelResult(
-                            result: result, publicationRevision: queryRevision, cachedAt: Date()
-                        )
-                    }
+                    self.channelCache.store(result, for: channel, revision: queryRevision)
                     self.apply(result)
                 }
                 self.runPendingChannelRefresh()
@@ -242,65 +223,21 @@ final class DashboardStore {
     }
 
     func loadCached() async {
-        guard !hasLoadedCached else { return }
-        hasLoadedCached = true
-        loadingInitial = true
-        let startedAt = Date()
+        guard channelCache.beginInitialLoad() else { return }
         do {
             let initial = try await client.loadInitial()
-            guard loadingInitial else {
-                for task in initial.channels.values { task.cancel() }
-                return
+            // Bind warmups to the aggregate published in this same MainActor turn.
+            let accepted = channelCache.acceptInitial(initial, revision: publicationRevision &+ 1) { [weak self] channel in
+                guard let self, self.selectedChannel == channel, self.channelTask == nil else { return }
+                self.showSelectedChannel()
             }
-            loadingInitial = false
-            for (channel, calculation) in initial.channels {
-                receiveStartupChannel(channel, calculation: calculation, aggregate: initial.aggregate, cachedAt: startedAt)
-            }
-            publish(initial.aggregate)
+            if accepted { publish(initial.aggregate) }
         } catch {
-            guard loadingInitial else { return }
-            loadingInitial = false
+            guard channelCache.failInitialLoad() else { return }
             if selectedChannel.providers.count == 1 {
                 refreshSelectedChannel(clearCurrent: true)
             } else {
                 state = .failed("无法读取已保存的 AgentVista 数据。")
-            }
-        }
-    }
-
-    private func receiveStartupChannel(
-        _ channel: UsageChannel, calculation: Task<DashboardSnapshot?, Never>,
-        aggregate: DashboardDataResult, cachedAt: Date
-    ) {
-        // Bind to the initial aggregate published in this same MainActor turn.
-        // A later refresh can reuse the snapshot for display, then update it.
-        let revision = publicationRevision &+ 1
-        startupChannelTasks[channel] = Task { @MainActor [weak self] in
-            let snapshot = await withTaskCancellationHandler {
-                await calculation.value
-            } onCancel: {
-                calculation.cancel()
-            }
-            guard !Task.isCancelled, let self else { return }
-            self.startupChannelTasks[channel] = nil
-            if let snapshot, snapshot.channel == channel, self.channelResults[channel] == nil {
-                let result: DashboardDataResult?
-                switch aggregate {
-                case .loaded(_, let summary):
-                    result = .loaded(snapshot, summary)
-                case .stale(_, let summary, let message):
-                    result = .stale(snapshot, summary, message)
-                case .empty, .unsupported:
-                    result = nil
-                }
-                if let result {
-                    self.channelResults[channel] = CachedChannelResult(
-                        result: result, publicationRevision: revision, cachedAt: cachedAt
-                    )
-                }
-            }
-            if self.selectedChannel == channel, self.channelTask == nil {
-                self.showSelectedChannel()
             }
         }
     }
@@ -405,10 +342,7 @@ final class DashboardStore {
         publicationRevision &+= 1
         isRebuildingData = true
         rebuildProgress = .resetting
-        channelTask?.cancel()
         quotaRefreshTask?.cancel()
-        channelTask = nil
-        channelRefreshPending = false
         isChannelLoading = false
         aggregateSnapshot = nil
         allChannelResult = nil
@@ -457,10 +391,8 @@ final class DashboardStore {
     }
 
     private func invalidateChannelCache() {
-        loadingInitial = false
-        for task in startupChannelTasks.values { task.cancel() }
-        startupChannelTasks.removeAll()
-        channelResults.removeAll()
+        cancelChannelQuery()
+        channelCache.invalidate()
     }
 
     func subscriptionPreferenceDidChange() async {
@@ -604,7 +536,7 @@ final class DashboardStore {
 
     private func publishRefreshFailure() {
         publicationRevision &+= 1
-        if channelTask == nil && startupChannelTasks[selectedChannel] == nil && !loadingInitial {
+        if channelTask == nil && !channelCache.isPrewarming(selectedChannel) {
             isChannelLoading = false
         }
         if let snapshot, let summary = sourceSummary {
@@ -616,7 +548,6 @@ final class DashboardStore {
 
     isolated deinit {
         startTask?.cancel()
-        for task in startupChannelTasks.values { task.cancel() }
         inFlightManualRefresh?.cancel()
         inFlightRefresh?.cancel()
         inFlightRebuild?.cancel()

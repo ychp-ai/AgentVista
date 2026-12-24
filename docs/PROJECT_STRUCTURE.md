@@ -87,6 +87,7 @@
 | 今日任务列表与详情 | `Sources/AgentVista/Features/Dashboard/TodayTaskPanel.swift` |
 | 调用链窗口与节点检查器 | `Sources/AgentVista/Features/Dashboard/ReplyTraceView.swift`、`ReplyTraceDetails.swift`、`ReplyTraceContentDetails.swift` |
 | 共享状态与刷新调度 | `Sources/AgentVista/App/DashboardStore.swift` |
+| 单渠道缓存与启动预热 | `Sources/AgentVista/App/DashboardChannelCache.swift` 管理时效、版本、额度过期与预热任务。`Data/Providers/DashboardReader.swift` 负责启动计算 |
 
 ## 3. 测试 `Tests/AgentVistaTests/`
 
@@ -101,7 +102,7 @@
 - `DashboardQueryBenchmark` 使用临时 SQLite 合成数据按需测量[全量查询](TECHNICAL_ARCHIVE.md#171-全量查询基准)、[重启后首次切换渠道](TECHNICAL_ARCHIVE.md#172-重启后首次切换渠道)和[导入期间的无缓存查询](TECHNICAL_ARCHIVE.md#173-导入期间的无缓存查询)。
 - `DashboardQueryServiceTests`、`SessionQueryServiceTests`：周期统计、额度、活动/工作区/模型排行、同目录跨工作区归属、归档工作区名称、Git worktree 合并、推测工作区回退、Guardian 指标过滤、任务排序、回复 Token 与 Skill / 工具归属、费用估算和会话查询。
 - `AntigravityImporterTests` 覆盖三类来源发现、索引只读访问、单步计数、文件替换和项目归属修复。
-- `DashboardStoreTests` 覆盖双渠道筛选、缓存、自动刷新、数据发布顺序和错误状态。
+- `DashboardStoreTests.swift` 中的 `DashboardChannelCacheTests` 覆盖缓存时间边界与首次读取失效，`DashboardStoreTests` 覆盖双渠道筛选、预热取消、自动刷新、数据发布顺序和错误状态。
 - `QuotaDisplayPreferencesTests` 覆盖 CLI 额度及模型解析、Orca 默认记录、套餐推测与手动选择、窗口显隐。
 - `ReplyTraceTests` 和 `ReplyTraceContentTests` 覆盖调用链重建和按需正文读取。
 - `AppIdentityMigrationTests` 验证旧数据库及偏好迁移不会覆盖 AgentVista 已有数据。

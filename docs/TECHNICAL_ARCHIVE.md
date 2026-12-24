@@ -76,7 +76,7 @@ flowchart TB
 | 入口 | 协作方式 | 需要保持的约束 |
 | --- | --- | --- |
 | 刷新、历史补齐、重建 | `DashboardStore` 通过 [DashboardDataClient](../Sources/AgentVista/Data/Providers/DashboardDataClient.swift) 发起请求。[LiveDashboardDataClient](../Sources/AgentVista/Data/Providers/LiveDashboardDataClient.swift) 调度已启用的来源，导入完成后查询并返回汇总结果 | 重叠的前台刷新共享任务。若补齐期间仅偏好或额度查询发布了结果，按最新设置再读一次。若前台刷新版本已变化，丢弃旧结果 |
-| 选择渠道 | `DashboardStore.selectChannel` 优先使用内存结果。需要重查时，客户端按渠道读取已入库的数据 | 选择范围与采集开关独立。切换不会启动导入或 CLI 请求。空选择直接显示空状态 |
+| 选择渠道 | `DashboardStore.selectChannel` 处理全选与空选择，单渠道向 [DashboardChannelCache](../Sources/AgentVista/App/DashboardChannelCache.swift) 查询缓存和预热状态。需要重查时，客户端按渠道读取已入库的数据 | 选择范围与采集开关独立。切换不会启动导入或 CLI 请求。空选择直接显示空状态 |
 | 接收结果 | [DashboardSourceStatus](../Sources/AgentVista/Data/Providers/DashboardSourceStatus.swift) 结合 Codex 持久化的来源状态与 Antigravity 最近一次扫描情况生成结果。`DashboardStore` 在主线程更新可观察状态 | `snapshot` 跟随当前选择，`aggregateSnapshot` 保留汇总。局部失败时尽量保留可用数据并标记过期 |
 | 查看回复 | 详情界面直接调用独立的 [ReplyTraceService](../Sources/AgentVista/Data/Providers/ReplyTraceService.swift)，按线程选择读取器 | 打开调用链先取元数据，用户查看节点输入或输出时才读取正文。正文仅留在当前详情的内存中 |
 
@@ -96,9 +96,11 @@ flowchart TB
 ```mermaid
 sequenceDiagram
     participant S as DashboardStore
+    participant K as DashboardChannelCache
     participant C as LiveDashboardDataClient
     participant D as DashboardReader
     participant W as 单渠道后台任务
+    S->>K: 登记首次读取时间
     S->>C: loadInitial()
     C->>D: 按全部渠道准备查询
     D->>D: 在同一事务内读取数据
@@ -106,14 +108,17 @@ sequenceDiagram
     D->>D: 计算汇总，结合来源状态
     D-->>C: 汇总结果和两个任务句柄
     C-->>S: 返回首次加载结果
-    S->>S: 发布汇总，监听各渠道结果
+    S->>K: 交接预热任务和汇总版本
+    S->>S: 发布汇总
     S->>C: 启动后续刷新
     Note over C,D: 增量导入和查询可并行
     opt 用户选择单渠道
+        S->>K: 查询该渠道的缓存与预热状态
         alt 已有可用的同渠道快照
-            S->>S: 立即展示，按需后台更新
+            K-->>S: 立即展示，按需后台更新
         else 对应的预热仍在计算
-            W-->>S: 仅等待所选渠道的结果
+            W-->>K: 返回该渠道的计算结果
+            K-->>S: 通知完成，仍选中时重新检查缓存
         else 无可用结果
             S->>C: loadCached(channel:)
             C->>D: 读取已提交的渠道数据
@@ -123,7 +128,9 @@ sequenceDiagram
 
 [PreparedDashboardQuery](../Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift) 保存时间窗口、线程元数据及各类查询结果。每个预热任务按渠道筛选用量、活动、会话、生命周期和子代理创建事件，独立计算归属和排行。任务不持有数据库连接，汇总也无需等待预热完成。代价是启动时增加 CPU 和内存开销。具体测量范围见[全量查询基准](#171-全量查询基准)和[首次切换基准](#172-重启后首次切换渠道)。
 
-单渠道缓存绑定生成时的汇总版本。额度未过期、版本一致且缓存不足 60 秒时直接复用。版本落后或缓存变旧时先展示同渠道数据，再后台重查。额度已过期或预热失败时走常规查询。快速切换时，其他渠道的预热结果只能进入对应缓存。订阅时间、Antigravity 采集开关变化或重建会取消预热并清空单渠道缓存。
+`DashboardChannelCache` 在主线程管理单渠道结果与启动预热任务。预热快照绑定首次汇总的发布版本，从首次读取开始计时。版本一致、缓存不足 60 秒且额度未过期时直接复用。版本落后、缓存变旧或时钟回拨时先展示同渠道数据，再后台重查。额度已过期或预热失败时走常规查询。
+
+`DashboardStore` 保留汇总、当前选择和普通渠道查询的调度权。切换时只取消旧选择的查询，其他渠道的预热可继续填充缓存。订阅时间、Antigravity 采集开关变化或重建时，同时取消旧查询、取消预热并清空单渠道缓存。若首次读取在失效后才返回，丢弃该汇总并取消随结果返回的预热任务。普通刷新保留进行中的渠道查询，将更新合并为一次后续重查。
 
 ### 渠道与采集
 
@@ -197,6 +204,7 @@ Sources/AgentVista/
 | --- | --- |
 | `AgentVistaApp` | 组合菜单栏、看板与设置 Scene，注入共享服务 |
 | `DashboardStore` | Main Actor 上发布加载、正常、空、过期、失败和不兼容状态 |
+| `DashboardChannelCache` | 判断单渠道快照能否复用，管理首次加载、预热结果接收和取消 |
 | `CodexSourceDiscovery` | 合并文件系统与线程索引，生成 rollout 清单和来源健康状态 |
 | `IncrementalJSONLReader` | 按字节偏移分块读取完整 JSONL 行，不加载整文件 |
 | `CodexEventDecoder` | 只解码统计白名单事件和字段，忽略消息正文 |

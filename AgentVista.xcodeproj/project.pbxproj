@@ -96,6 +96,7 @@
 		A000000000000000000000D8 /* DashboardQueryBenchmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D8 /* DashboardQueryBenchmark.swift */; };
 		A00000000000000000000030 /* SessionQueryServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000030 /* SessionQueryServiceTests.swift */; };
 		A00000000000000000000031 /* DashboardStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000031 /* DashboardStore.swift */; };
+		A000000000000000000000D9 /* DashboardChannelCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D9 /* DashboardChannelCache.swift */; };
 		A00000000000000000000032 /* DashboardStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000032 /* DashboardStoreTests.swift */; };
 		A000000000000000000000D6 /* UsageSourcesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D6 /* UsageSourcesTests.swift */; };
 		A00000000000000000000033 /* AppPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000033 /* AppPreferences.swift */; };
@@ -222,6 +223,7 @@
 		B000000000000000000000D8 /* DashboardQueryBenchmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/DashboardQueryBenchmark.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000030 /* SessionQueryServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/SessionQueryServiceTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000031 /* DashboardStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/App/DashboardStore.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D9 /* DashboardChannelCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/App/DashboardChannelCache.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000032 /* DashboardStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/DashboardStoreTests.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000D6 /* UsageSourcesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/UsageSourcesTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000033 /* AppPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/AppPreferences.swift; sourceTree = SOURCE_ROOT; };
@@ -370,6 +372,7 @@
 				B000000000000000000000D4 /* WorkspaceIdentity.swift */,
 				B00000000000000000000028 /* SessionQueryService.swift */,
 				B00000000000000000000031 /* DashboardStore.swift */,
+				B000000000000000000000D9 /* DashboardChannelCache.swift */,
 				B00000000000000000000033 /* AppPreferences.swift */,
 				B00000000000000000000053 /* AppIdentityMigration.swift */,
 				B00000000000000000000034 /* Assets.xcassets */,
@@ -600,6 +603,7 @@
 				A000000000000000000000D4 /* WorkspaceIdentity.swift in Sources */,
 				A00000000000000000000028 /* SessionQueryService.swift in Sources */,
 				A00000000000000000000031 /* DashboardStore.swift in Sources */,
+				A000000000000000000000D9 /* DashboardChannelCache.swift in Sources */,
 				A00000000000000000000033 /* AppPreferences.swift in Sources */,
 				A00000000000000000000053 /* AppIdentityMigration.swift in Sources */,
 				A00000000000000000000035 /* StatusItemController.swift in Sources */,

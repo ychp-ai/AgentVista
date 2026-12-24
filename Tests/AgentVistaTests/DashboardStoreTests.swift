@@ -5,7 +5,68 @@ import XCTest
 @testable import AgentVista
 
 @MainActor
+final class DashboardChannelCacheTests: XCTestCase {
+    func testOlderSnapshotCanBeDisplayedUntilItsQuotaResets() {
+        let cache = DashboardChannelCache()
+        let start = Date(timeIntervalSince1970: 10_000)
+        let quota = QuotaSnapshot(
+            id: "7d", title: "7d", remaining: 0.5, resetText: "", resetsAt: start.addingTimeInterval(90)
+        )
+        let snapshot = DashboardSnapshot.fixture(todayTokens: 370, quotas: [quota], channel: .codex)
+        cache.store(.stale(snapshot, .fixture, "Partial"), for: .codex, revision: 5, at: start)
+
+        guard case .current(.stale(let current, _, _)) = cache.lookup(
+            .codex, revision: 5, at: start.addingTimeInterval(59)
+        ) else { return XCTFail("Keep the source warning on a current cache hit") }
+        XCTAssertEqual(current.todayTokens, 370)
+        for seconds in [-1.0, 60, 89] {
+            guard case .needsRefresh(.stale(let previous, _, _)) = cache.lookup(
+                .codex, revision: 5, at: start.addingTimeInterval(seconds)
+            ) else { return XCTFail("Expected a visible snapshot and revalidation at \(seconds)s") }
+            XCTAssertEqual(previous.todayTokens, 370)
+        }
+        guard case .miss = cache.lookup(.codex, revision: 5, at: start.addingTimeInterval(90)) else {
+            return XCTFail("A reset quota must not be shown even while refreshing")
+        }
+    }
+
+    func testInvalidatingDuringInitialReadRejectsLateAggregateAndCancelsItsWarmup() {
+        let cache = DashboardChannelCache()
+        let (waiting, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let task = Task<DashboardSnapshot?, Never> {
+            for await _ in waiting { break }
+            return .fixture(todayTokens: 123, channel: .codex)
+        }
+        let initial = InitialDashboardData(
+            aggregate: .loaded(.fixture(todayTokens: 500), .fixture), channels: [.codex: task]
+        )
+        XCTAssertTrue(cache.beginInitialLoad())
+        XCTAssertTrue(cache.isPrewarming(.codex))
+        cache.invalidate()
+        XCTAssertFalse(cache.acceptInitial(initial, revision: 1) { _ in XCTFail("Invalidated warmup published") })
+        XCTAssertTrue(task.isCancelled)
+        XCTAssertFalse(cache.isPrewarming(.codex))
+    }
+}
+
+@MainActor
 final class DashboardStoreTests: XCTestCase {
+    func testReleasingStoreCancelsPendingStartupCalculation() async {
+        let (waiting, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let task = Task<DashboardSnapshot?, Never> {
+            for await _ in waiting { break }
+            return .fixture(todayTokens: 123, channel: .antigravity)
+        }
+        let client = CachingChannelDashboardDataClient(initialChannels: [.antigravity: task])
+        var store: DashboardStore? = DashboardStore(client: client, automaticRefreshEnabled: false)
+        weak let owner = store
+        await store?.loadCached()
+        store = nil
+        await eventually { owner == nil && task.isCancelled }
+    }
+
     func testWarmChannelsFinishIndependentlyAndRespectRapidSwitches() async {
         let (codexWait, codexReady) = AsyncStream<Void>.makeStream()
         let (agyWait, agyReady) = AsyncStream<Void>.makeStream()
@@ -183,6 +244,25 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(store.selectedChannel, .all)
         XCTAssertEqual(store.snapshot?.todayTokens, 1_100)
         XCTAssertEqual(UsageChannel.noneSelected.toggling(.codex), .codex)
+    }
+
+    func testSubscriptionChangeReplacesObsoleteChannelReadWithoutWaitingForItsResult() async {
+        let client = ContendedChannelDashboardDataClient()
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        store.selectChannel(.codex)
+        await eventually { await client.isFirstChannelWaiting }
+        await store.refresh()
+
+        // The previous query captured 400 tokens with the old settings and ignores cancellation.
+        await store.subscriptionPreferenceDidChange()
+        await eventually { store.snapshot?.todayTokens == 410 && !store.isChannelLoading }
+        await client.resumeFirstChannel()
+        await Task.yield()
+        store.selectChannel(.all)
+        store.selectChannel(.codex)
+        XCTAssertEqual(store.snapshot?.todayTokens, 410)
+        XCTAssertFalse(store.isChannelLoading)
     }
 
     func testRepeatedRefreshDoesNotStarveChannelSelection() async {
