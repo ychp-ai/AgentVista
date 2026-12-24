@@ -138,7 +138,7 @@ python3 script/export_screenshots.py
 ## 项目文档
 
 - [完整功能说明](docs/FEATURES.md)：所有用户可见功能、设置、数据口径、刷新机制和限制。
-- [技术档案](docs/TECHNICAL_ARCHIVE.md)：架构、事件白名单、Token 口径、存储迁移和兼容策略。
+- [技术档案](docs/TECHNICAL_ARCHIVE.md)涵盖统计口径、隐私边界和存储迁移。了解代码可从[总体架构](docs/TECHNICAL_ARCHIVE.md#3-总体架构)和[首次切换渠道时序图](docs/TECHNICAL_ARCHIVE.md#重启后首次切换渠道)开始。
 - [项目文件结构](docs/PROJECT_STRUCTURE.md)：目录职责、核心入口和可清理的生成物。
 - [外观设计说明](docs/design/README.md)：六款皮肤、九组配色和共享交互规范。
 - [截图维护说明](docs/images/README.md)：导出方法、匿名数据和图片覆盖清单。

@@ -2,17 +2,14 @@ import Foundation
 
 /// Combines persisted Codex file health with the last Antigravity scan.
 /// The dashboard client serializes mutations with the corresponding import.
-struct DashboardSourceStatus {
-    let store: UsageStore
+struct DashboardSourceStatus: Sendable {
     private var antigravityIssues: [ImportIssue] = []
     private var antigravityLastSuccessfulRefresh: Date?
 
-    init(store: UsageStore) {
-        self.store = store
-    }
-
     // The persisted source status table describes Codex files only.
-    mutating func record(_ results: [UsageProvider: ImportResult], refreshedAt: Date?) throws {
+    mutating func record(
+        _ results: [UsageProvider: ImportResult], refreshedAt: Date?, in store: UsageStore
+    ) throws {
         if let result = results[.antigravity] {
             antigravityIssues = result.issues
             if result.isSuccessful, let refreshedAt { antigravityLastSuccessfulRefresh = refreshedAt }
@@ -30,12 +27,11 @@ struct DashboardSourceStatus {
 
     func result(
         for snapshot: DashboardSnapshot,
+        facts: StoredSourceFacts,
+        agyKinds: Set<UsageSourceKind>,
         importResults: [UsageProvider: ImportResult],
         antigravityEnabled: Bool
     ) throws -> DashboardDataResult {
-        let facts = try store.sourceFacts()
-        let sessions = try store.sessions()
-        let agyKinds = Set(sessions.map(\.sourceKind).filter { $0.provider == .antigravity })
         let agyHealth: SourceHealth = !antigravityEnabled ? .missing
             : !antigravityIssues.isEmpty ? .degraded : agyKinds.isEmpty ? .missing : .connected
         let summary = SourceSummary(

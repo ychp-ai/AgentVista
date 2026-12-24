@@ -3,6 +3,53 @@ import XCTest
 @testable import AgentVista
 
 final class UsageStoreTests: XCTestCase {
+    func testWriterCanCommitWithoutInvalidatingAnActiveReadSnapshot() throws {
+        let url = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try UsageStore(databaseURL: url)
+        try writer.commit(providerBatch(.codex, id: "first", total: 100))
+        let reader = try UsageReader(readOnlyURL: url)
+        try reader.inReadSnapshot {
+            XCTAssertEqual(try reader.totalUsage(), 100)
+            try writer.commit(providerBatch(.antigravity, id: "second", total: 200))
+            XCTAssertEqual(try reader.totalUsage(), 100)
+            XCTAssertEqual(try reader.sessions().count, 1)
+            XCTAssertNil(try reader.fileCheckpoint(fileID: "second"))
+        }
+        XCTAssertEqual(try reader.totalUsage(), 300)
+        XCTAssertEqual(try reader.sessions().count, 2)
+        XCTAssertEqual(try reader.fileCheckpoint(fileID: "second")?.committedOffset, 80)
+    }
+
+    func testReadOnlyConnectionCannotCreateOrMutateAndRecoversAfterFailure() throws {
+        let url = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertThrowsError(try UsageReader(readOnlyURL: url))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        let writer = try UsageStore(databaseURL: url)
+        let reader = try UsageReader(readOnlyURL: url)
+        try writer.commit(providerBatch(.codex, id: "first", total: 100))
+        XCTAssertThrowsError(try reader.inReadSnapshot {
+            _ = try reader.totalUsage()
+            try reader.database.execute(sql: "DELETE FROM usage_events")
+        })
+        try writer.commit(providerBatch(.antigravity, id: "second", total: 200))
+        XCTAssertEqual(try reader.inReadSnapshot { try reader.totalUsage() }, 300)
+    }
+
+    func testReaderSkipsUncommittedRowsAndSeesOnlyTheNextCommit() throws {
+        let url = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try UsageStore(databaseURL: url)
+        try writer.commit(providerBatch(.codex, id: "first", total: 100))
+        let reader = try UsageReader(readOnlyURL: url)
+        try writer.database.inTransaction {
+            try writer.database.execute(sql: "DELETE FROM usage_events")
+            XCTAssertEqual(try reader.inReadSnapshot { try reader.totalUsage() }, 100)
+        }
+        XCTAssertEqual(try reader.inReadSnapshot { try reader.totalUsage() }, 0)
+    }
+
     func testRetainedRowsKeepValuesWhenColumnTypesChange() throws {
         let database = try SQLiteDatabase(url: temporaryDatabaseURL())
         let sql = """

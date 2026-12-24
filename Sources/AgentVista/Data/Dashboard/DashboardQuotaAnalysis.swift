@@ -1,7 +1,7 @@
 import Foundation
 
 struct DashboardQuotaQuery {
-    let store: UsageStore
+    let store: UsageReader
 
     func analyze(rows: DashboardUsageRows, window: DashboardQueryWindow,
                  channel: UsageChannel, antigravityQuotas: [QuotaSnapshot]) throws -> DashboardQuotaAnalysis {

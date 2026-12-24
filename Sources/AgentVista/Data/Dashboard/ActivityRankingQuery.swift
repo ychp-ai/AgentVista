@@ -7,7 +7,7 @@ struct ActivityRankingQuery: Sendable {
         self.counts = counts
     }
 
-    init(store: UsageStore, window: DashboardQueryWindow, channel: UsageChannel) throws {
+    init(store: UsageReader, window: DashboardQueryWindow, channel: UsageChannel) throws {
         counts = try store.dashboardActivityCounts(
             todayStart: window.todayStartMilliseconds,
             sevenDayStart: window.sevenDayStartMilliseconds,

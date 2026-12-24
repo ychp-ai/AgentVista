@@ -76,7 +76,7 @@ private struct TestUsageSource: UsageDataSource {
     func run(_ request: UsageImportRequest) async -> ImportResult {
         let scope: ImportScope
         switch request {
-        case .refresh(let requestedScope):
+        case .refresh(let requestedScope, _):
             scope = requestedScope
             await log.record(.refresh(provider, scope))
         case .rebuild:

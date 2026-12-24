@@ -34,9 +34,10 @@ struct SQLiteDatabaseError: Error, CustomStringConvertible, Equatable {
 final class SQLiteDatabase {
     private let handle: OpaquePointer
 
-    init(url: URL) throws {
+    init(url: URL, readOnly: Bool = false) throws {
         var database: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let access = readOnly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
+        let flags = access | SQLITE_OPEN_FULLMUTEX
         let result = sqlite3_open_v2(url.path, &database, flags, nil)
 
         guard result == SQLITE_OK, let database else {
@@ -143,8 +144,23 @@ final class SQLiteDatabase {
         }
     }
 
+    func enableWriteAheadLogging() throws {
+        let mode = try query(sql: "PRAGMA journal_mode=WAL").first?["journal_mode"]?.string
+        guard mode?.lowercased() == "wal" else {
+            throw SQLiteDatabaseError(code: SQLITE_ERROR, message: "WAL unavailable", sql: nil)
+        }
+    }
+
+    func inReadSnapshot<T>(_ operation: () throws -> T) throws -> T {
+        try transaction(begin: "BEGIN DEFERRED", operation)
+    }
+
     func inTransaction<T>(_ operation: () throws -> T) throws -> T {
-        try execute(sql: "BEGIN IMMEDIATE")
+        try transaction(begin: "BEGIN IMMEDIATE", operation)
+    }
+
+    private func transaction<T>(begin: String, _ operation: () throws -> T) throws -> T {
+        try execute(sql: begin)
         do {
             let result = try operation()
             try execute(sql: "COMMIT")

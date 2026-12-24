@@ -1,9 +1,9 @@
 import Foundation
 
-struct DashboardQueryService: Sendable {
-    private let store: UsageStore
+struct DashboardQueryService {
+    private let store: UsageReader
 
-    init(store: UsageStore) {
+    init(store: UsageReader) {
         self.store = store
     }
 

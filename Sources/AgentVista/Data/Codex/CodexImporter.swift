@@ -61,7 +61,8 @@ actor CodexImporter {
 
     func refresh(
         scope: ImportScope,
-        progress: ImportProgressHandler? = nil
+        progress: ImportProgressHandler? = nil,
+        beforeReset: (@Sendable () async throws -> Void)? = nil
     ) async -> ImportResult {
         await progress?(.discovering)
         let inventory: CodexSourceInventory
@@ -137,6 +138,8 @@ actor CodexImporter {
         do {
             retryFileIDs = try store.degradedCodexFileIDs()
             if try importedDataRequiresRebuild(for: inventory.rollouts) {
+                try await beforeReset?()
+                try Task.checkCancellation()
                 try store.resetImportedData(provider: .codex)
                 selected = selectedRollouts(from: inventory.rollouts, scope: .history, retryFileIDs: retryFileIDs)
             } else {

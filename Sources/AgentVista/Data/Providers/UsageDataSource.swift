@@ -1,7 +1,7 @@
 import Foundation
 
 enum UsageImportRequest: Sendable {
-    case refresh(ImportScope)
+    case refresh(ImportScope, beforeReset: (@Sendable () async throws -> Void)? = nil)
     case rebuild(ImportProgressHandler)
 }
 
@@ -16,8 +16,7 @@ protocol UsageDataSource: Sendable {
     func threadMetadata(reuseCached: Bool) async -> UsageThreadMetadata
 }
 
-/// Called inside the dashboard client's exclusive database operation.
-/// Never run importers sharing a UsageStore concurrently.
+/// Importers share one writer and run serially. Metadata reads can overlap a scan.
 struct UsageSources: Sendable {
     private let early: [any UsageDataSource]
     private let regular: [any UsageDataSource]

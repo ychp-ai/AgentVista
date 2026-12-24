@@ -12,7 +12,7 @@ struct WorkspaceUsageQuery: Sendable {
     private let lifecycle: [StoredTurnLifecycleQueryRow]
     private let spawns: [StoredSpawnActivity]
 
-    init(store: UsageStore, window: DashboardQueryWindow, channel: UsageChannel) throws {
+    init(store: UsageReader, window: DashboardQueryWindow, channel: UsageChannel) throws {
         scope = channel
         configurations = try store.workspaceConfigurations()
         aliases = try store.workspaceAliases()

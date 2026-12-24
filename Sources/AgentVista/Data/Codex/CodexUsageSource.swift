@@ -20,10 +20,10 @@ actor CodexUsageSource: UsageDataSource {
 
     func run(_ request: UsageImportRequest) async throws -> ImportResult {
         switch request {
-        case .refresh(let scope):
+        case .refresh(let scope, let beforeReset):
             await beforeImport(scope)
             try Task.checkCancellation()
-            return await importer.refresh(scope: scope)
+            return await importer.refresh(scope: scope, beforeReset: beforeReset)
         case .rebuild(let progress):
             await beforeImport(.history)
             try Task.checkCancellation()

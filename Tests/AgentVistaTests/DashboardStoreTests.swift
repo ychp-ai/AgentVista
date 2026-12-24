@@ -1005,7 +1005,6 @@ final class DashboardStoreTests: XCTestCase {
     func testStartPublishesAntigravityBeforeSlowCodexImportFinishes() async throws {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("AGY-startup-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: home) }
         let roots = AntigravitySourceRoots(home: home)
         let logDirectory = roots.orca.appendingPathComponent(
             "synthetic/brain/11111111-1111-4111-8111-111111111111/.system_generated/logs"
@@ -1033,6 +1032,14 @@ final class DashboardStoreTests: XCTestCase {
             antigravityPreferences: { .init(isCollectionEnabled: true) },
             beforeImport: { scope in await probe.pauseForegroundImport(scope) }
         )
+        // start() schedules history work that can briefly outlive the UI.
+        addTeardownBlock { [weak client] in
+            for _ in 0..<200 where client != nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            guard client == nil else { return XCTFail("Backfill still owns the database") }
+            try FileManager.default.removeItem(at: home)
+        }
         let store = DashboardStore(client: client, automaticRefreshEnabled: false)
         let start = Task { await store.start() }
         for _ in 0..<200 {
@@ -1178,7 +1185,7 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.weeklyQuota?.remaining ?? -1, 0.75, accuracy: 0.000_001)
     }
 
-    func testLiveClientDoesNotEnterCachedQueryWhileImporterAwaitOwnsSharedConnection() async throws {
+    func testCachedAndChannelQueriesFinishWhileImportIsPaused() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("DashboardStoreGateTests-\(UUID().uuidString)", isDirectory: true)
         let codexRoot = directory.appendingPathComponent("synthetic-codex", isDirectory: true)
@@ -1197,18 +1204,51 @@ final class DashboardStoreTests: XCTestCase {
 
         async let refreshResult = client.refreshUsage()
         await eventually { await probe.foregroundImportIsPaused }
-        async let cachedResult = client.loadCached()
-        for _ in 0..<100 { await Task.yield() }
-
-        let queriesBeforeRelease = await probe.queryEntryCount
-        XCTAssertEqual(queriesBeforeRelease, 0)
+        let completed = expectation(description: "both reads finish before the import resumes")
+        let reads = Task {
+            defer { completed.fulfill() }
+            _ = try await client.loadCached()
+            return try await client.loadCached(channel: .codex)
+        }
+        await fulfillment(of: [completed], timeout: 1)
         await probe.resumeForegroundImport()
-        _ = try await (refreshResult, cachedResult)
+        _ = try await refreshResult
+        guard case .loaded(let snapshot, _) = try await reads.value else {
+            return XCTFail("Expected a Codex snapshot")
+        }
+        XCTAssertEqual(snapshot.channel, .codex)
         let finalQueryCount = await probe.queryEntryCount
-        XCTAssertEqual(finalQueryCount, 2)
+        XCTAssertEqual(finalQueryCount, 3)
     }
 
-    func testCancellingQueuedCachedLoadFinishesBeforeForegroundHolderIsReleased() async throws {
+    func testRebuildDoesNotExposePartiallyReplayedHistory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let probe = LiveSerializationProbe()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: directory, databaseURL: directory.appendingPathComponent("usage.sqlite"),
+            beforeQuery: { await probe.recordQueryEntry() }
+        )
+        let rebuild = Task {
+            try await client.rebuildFromLocalData { progress in
+                if progress.stage == .discovering { await probe.pause() }
+            }
+        }
+        for _ in 0..<200 {
+            if await probe.foregroundImportIsPaused { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let paused = await probe.foregroundImportIsPaused
+        XCTAssertTrue(paused)
+        let read = Task { try await client.loadCached(channel: .codex) }
+        for _ in 0..<100 { await Task.yield() }
+        let entries = await probe.queryEntryCount
+        XCTAssertEqual(entries, 0)
+        await probe.resumeForegroundImport()
+        _ = try await (rebuild.value, read.value)
+    }
+
+    func testCancellingQueuedCachedLoadFinishesBeforeActiveReaderIsReleased() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("DashboardStoreGateCancellation-\(UUID().uuidString)", isDirectory: true)
         let codexRoot = directory.appendingPathComponent("synthetic-codex", isDirectory: true)
@@ -1221,10 +1261,12 @@ final class DashboardStoreTests: XCTestCase {
             databaseURL: databaseURL,
             now: { Date(timeIntervalSince1970: 1_000) },
             calendar: .fixture,
-            beforeImport: { scope in await probe.pauseForegroundImport(scope) },
-            beforeQuery: { await probe.recordQueryEntry() }
+            beforeQuery: {
+                await probe.recordQueryEntry()
+                await probe.pause()
+            }
         )
-        let holder = Task { try await client.refreshUsage() }
+        let holder = Task { try await client.loadCached() }
         await eventually { await probe.foregroundImportIsPaused }
         let queued = Task { () -> Error? in
             do {
@@ -1247,7 +1289,7 @@ final class DashboardStoreTests: XCTestCase {
         let cancellationError = await queued.value
         XCTAssertTrue(cancellationError is CancellationError)
         let queryEntryCount = await probe.queryEntryCount
-        XCTAssertEqual(queryEntryCount, 0)
+        XCTAssertEqual(queryEntryCount, 1)
         await probe.resumeForegroundImport()
         _ = try await holder.value
     }
@@ -1263,14 +1305,13 @@ final class DashboardStoreTests: XCTestCase {
         let client = try LiveDashboardDataClient(
             codexRootURL: codexRoot,
             databaseURL: databaseURL,
-            beforeImport: { scope in await probe.pauseForegroundImport(scope) },
-            beforeQuery: { await probe.recordQuery(DashboardQueryTaskContext.label) }
+            beforeQuery: { await probe.enterQuery(DashboardQueryTaskContext.label) }
         )
 
         let holder = Task {
-            try await DashboardQueryTaskContext.$label.withValue("holder") { try await client.refreshUsage() }
+            try await DashboardQueryTaskContext.$label.withValue("holder") { try await client.loadCached() }
         }
-        await eventually { await probe.foregroundImportIsPaused }
+        await eventually { await probe.holderIsPaused }
         let background = Task {
             await probe.markStarted("background")
             return try await DashboardQueryTaskContext.$label.withValue("background") { try await client.loadCached() }
@@ -1285,7 +1326,7 @@ final class DashboardStoreTests: XCTestCase {
         }
         await eventually { await probe.hasStarted("interactive") }
         for _ in 0..<200 { await Task.yield() }
-        await probe.resumeForegroundImport()
+        await probe.resumeHolder()
 
         _ = try await (holder.value, background.value, interactive.value)
         let queryOrder = await probe.queryOrder
@@ -1715,23 +1756,23 @@ private enum DashboardQueryTaskContext {
 }
 
 private actor ChannelPriorityProbe {
-    private var foregroundContinuation: CheckedContinuation<Void, Never>?
+    private var holderContinuation: CheckedContinuation<Void, Never>?
     private var started: Set<String> = []
-    private(set) var foregroundImportIsPaused = false
+    private(set) var holderIsPaused = false
     private(set) var queryOrder: [String] = []
 
-    func pauseForegroundImport(_ scope: ImportScope) async {
-        guard scope == .foreground else { return }
-        foregroundImportIsPaused = true
-        await withCheckedContinuation { foregroundContinuation = $0 }
+    func enterQuery(_ label: String) async {
+        queryOrder.append(label)
+        guard label == "holder" else { return }
+        holderIsPaused = true
+        await withCheckedContinuation { holderContinuation = $0 }
     }
 
     func markStarted(_ label: String) { started.insert(label) }
     func hasStarted(_ label: String) -> Bool { started.contains(label) }
-    func recordQuery(_ label: String) { queryOrder.append(label) }
-    func resumeForegroundImport() {
-        foregroundContinuation?.resume()
-        foregroundContinuation = nil
+    func resumeHolder() {
+        holderContinuation?.resume()
+        holderContinuation = nil
     }
 }
 
@@ -1742,7 +1783,12 @@ private actor LiveSerializationProbe {
     private(set) var queryEntryCount = 0
 
     func pauseForegroundImport(_ scope: ImportScope) async {
-        guard scope == .foreground, !foregroundReleased else { return }
+        guard scope == .foreground else { return }
+        await pause()
+    }
+
+    func pause() async {
+        guard !foregroundReleased else { return }
         foregroundImportIsPaused = true
         await withCheckedContinuation { foregroundContinuation = $0 }
     }

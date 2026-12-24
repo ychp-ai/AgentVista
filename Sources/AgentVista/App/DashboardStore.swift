@@ -171,7 +171,7 @@ final class DashboardStore {
             return
         }
         if channelTask != nil {
-            // A refresh may finish while a channel query is waiting for the importer.
+            // A refresh may finish while a channel query is reading an older snapshot.
             // Let that query finish before scheduling one follow-up with newer data.
             channelRefreshPending = true
             return
@@ -490,10 +490,10 @@ final class DashboardStore {
         let capturedPublicationRevision = publicationRevision
         let capturedForegroundRevision = foregroundRevision
         do {
-            guard let result = try await client.refreshEarlySources(scope: scope), !Task.isCancelled,
-                  publicationRevision == capturedPublicationRevision,
-                  foregroundRevision == capturedForegroundRevision else { return }
-            publish(result)
+            guard let result = try await client.refreshEarlySources(scope: scope) else { return }
+            try await publishBackgroundImport(
+                result, publication: capturedPublicationRevision, foreground: capturedForegroundRevision
+            )
         } catch {
             // The normal refresh reports source failures and still tries Codex.
         }
@@ -507,17 +507,29 @@ final class DashboardStore {
         backfillTask = Task { @MainActor [weak self, client] in
             do {
                 let result = try await client.backfillHistory()
-                guard !Task.isCancelled,
-                      let self,
-                      self.publicationRevision == capturedPublicationRevision,
-                      self.foregroundRevision == capturedForegroundRevision else {
-                    return
-                }
-                self.publish(result)
+                try await self?.publishBackgroundImport(
+                    result, publication: capturedPublicationRevision, foreground: capturedForegroundRevision
+                )
             } catch {
                 // Foreground state remains authoritative when optional history work fails.
             }
         }
+    }
+
+    private func publishBackgroundImport(
+        _ result: DashboardDataResult, publication: UInt64, foreground: UInt64
+    ) async throws {
+        guard !Task.isCancelled, foregroundRevision == foreground else { return }
+        guard publicationRevision != publication else {
+            publish(result)
+            return
+        }
+        // A quota or preference read can now finish during import. Keep its
+        // settings and pick up the commits that arrived after its snapshot.
+        let revision = publicationRevision
+        let latest = try await client.loadCached()
+        guard !Task.isCancelled, foregroundRevision == foreground, publicationRevision == revision else { return }
+        publish(latest)
     }
 
     private func launchAutomaticRefresh() {

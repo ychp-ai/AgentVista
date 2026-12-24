@@ -1,27 +1,40 @@
 import Foundation
 
-struct AntigravityUsageSource: UsageDataSource {
+actor AntigravityUsageSource: UsageDataSource {
     let provider = UsageProvider.antigravity
     let publishesEarly = true
-    let importer: AntigravityImporter
-    let preferences: @Sendable () -> AntigravityPreferences
-    let now: @Sendable () -> Date
+    private let importer: AntigravityImporter
+    private let preferences: @Sendable () -> AntigravityPreferences
+    private let now: @Sendable () -> Date
 
-    var isEnabled: Bool { preferences().isCollectionEnabled }
+    private var metadata = UsageThreadMetadata()
 
-    func run(_ request: UsageImportRequest) async -> ImportResult {
-        switch request {
-        case .refresh(let scope): await importer.refresh(scope: scope, now: now())
-        case .rebuild: await importer.rebuildFromLocalData(now: now())
-        }
+    init(importer: AntigravityImporter, preferences: @escaping @Sendable () -> AntigravityPreferences,
+         now: @escaping @Sendable () -> Date) {
+        self.importer = importer
+        self.preferences = preferences
+        self.now = now
     }
 
-    func threadMetadata(reuseCached: Bool) async -> UsageThreadMetadata {
+    nonisolated var isEnabled: Bool { preferences().isCollectionEnabled }
+
+    func run(_ request: UsageImportRequest) async -> ImportResult {
+        let imported = switch request {
+        case .refresh(let scope, _): await importer.refresh(scope: scope, now: now())
+        case .rebuild: await importer.rebuildFromLocalData(now: now())
+        }
+        // Publish a completed scan as one value. Readers must not wait on the
+        // importer actor while it is synchronously processing a transcript.
         var result = UsageThreadMetadata()
         for (id, metadata) in await importer.dashboardMetadata() {
             result.displayTitlesByThreadID[id] = metadata.title
             result.parentThreadIDsByChildThreadID[id] = metadata.parentThreadID
         }
-        return result
+        metadata = result
+        return imported
+    }
+
+    func threadMetadata(reuseCached: Bool) -> UsageThreadMetadata {
+        metadata
     }
 }

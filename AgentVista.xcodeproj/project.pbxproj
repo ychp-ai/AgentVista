@@ -43,6 +43,14 @@
 		A00000000000000000000018 /* SessionStateReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000018 /* SessionStateReducer.swift */; };
 		A00000000000000000000019 /* SQLiteDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000019 /* SQLiteDatabase.swift */; };
 		A00000000000000000000020 /* UsageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000020 /* UsageStore.swift */; };
+		AED100000000000000000000 /* UsageRecords.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED100000000000000000000 /* UsageRecords.swift */; };
+		AED100000000000000000001 /* SQLiteRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED100000000000000000001 /* SQLiteRow.swift */; };
+		AED100000000000000000002 /* UsageStore+Migrations.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED100000000000000000002 /* UsageStore+Migrations.swift */; };
+		AED100000000000000000003 /* UsageStore+Events.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED100000000000000000003 /* UsageStore+Events.swift */; };
+		AED100000000000000000004 /* UsageStore+Checkpoints.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED100000000000000000004 /* UsageStore+Checkpoints.swift */; };
+		AED100000000000000000005 /* UsageStore+Workspaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED100000000000000000005 /* UsageStore+Workspaces.swift */; };
+		AED100000000000000000006 /* UsageStore+SourceStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED100000000000000000006 /* UsageStore+SourceStatus.swift */; };
+		AED100000000000000000007 /* UsageReader+Queries.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED100000000000000000007 /* UsageReader+Queries.swift */; };
 		A00000000000000000000021 /* UsageStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000021 /* UsageStoreTests.swift */; };
 		A00000000000000000000022 /* IncrementalJSONLReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000022 /* IncrementalJSONLReaderTests.swift */; };
 		A000000000000000000000A0 /* AntigravitySourceDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A0 /* AntigravitySourceDiscovery.swift */; };
@@ -75,6 +83,7 @@
 		A000000000000000000000CD /* WorkspaceUsageQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000CD /* WorkspaceUsageQuery.swift */; };
 		A000000000000000000000CE /* ImportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000CE /* ImportModels.swift */; };
 		A000000000000000000000CF /* LiveDashboardDataClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000CF /* LiveDashboardDataClient.swift */; };
+		AED100000000000000000008 /* DashboardReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED100000000000000000008 /* DashboardReader.swift */; };
 		A000000000000000000000D7 /* DashboardDataClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D7 /* DashboardDataClient.swift */; };
 		A000000000000000000000D5 /* DashboardSourceStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D5 /* DashboardSourceStatus.swift */; };
 		A000000000000000000000D0 /* UsageDataSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D0 /* UsageDataSource.swift */; };
@@ -160,6 +169,14 @@
 		B00000000000000000000018 /* SessionStateReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/SessionStateReducer.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000019 /* SQLiteDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Storage/SQLiteDatabase.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000020 /* UsageStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Storage/UsageStore.swift; sourceTree = SOURCE_ROOT; };
+		BED100000000000000000000 /* UsageRecords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Storage/UsageRecords.swift; sourceTree = SOURCE_ROOT; };
+		BED100000000000000000001 /* SQLiteRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Storage/SQLiteRow.swift; sourceTree = SOURCE_ROOT; };
+		BED100000000000000000002 /* UsageStore+Migrations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/AgentVista/Data/Storage/UsageStore+Migrations.swift"; sourceTree = SOURCE_ROOT; };
+		BED100000000000000000003 /* UsageStore+Events.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/AgentVista/Data/Storage/UsageStore+Events.swift"; sourceTree = SOURCE_ROOT; };
+		BED100000000000000000004 /* UsageStore+Checkpoints.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/AgentVista/Data/Storage/UsageStore+Checkpoints.swift"; sourceTree = SOURCE_ROOT; };
+		BED100000000000000000005 /* UsageStore+Workspaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/AgentVista/Data/Storage/UsageStore+Workspaces.swift"; sourceTree = SOURCE_ROOT; };
+		BED100000000000000000006 /* UsageStore+SourceStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/AgentVista/Data/Storage/UsageStore+SourceStatus.swift"; sourceTree = SOURCE_ROOT; };
+		BED100000000000000000007 /* UsageReader+Queries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/AgentVista/Data/Storage/UsageReader+Queries.swift"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000021 /* UsageStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/UsageStoreTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000022 /* IncrementalJSONLReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/IncrementalJSONLReaderTests.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000A0 /* AntigravitySourceDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Antigravity/AntigravitySourceDiscovery.swift; sourceTree = SOURCE_ROOT; };
@@ -192,6 +209,7 @@
 		B000000000000000000000CD /* WorkspaceUsageQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/WorkspaceUsageQuery.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000CE /* ImportModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/ImportModels.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000CF /* LiveDashboardDataClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/LiveDashboardDataClient.swift; sourceTree = SOURCE_ROOT; };
+		BED100000000000000000008 /* DashboardReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/DashboardReader.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000D7 /* DashboardDataClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/DashboardDataClient.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000D5 /* DashboardSourceStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/DashboardSourceStatus.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000D0 /* UsageDataSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/UsageDataSource.swift; sourceTree = SOURCE_ROOT; };
@@ -304,6 +322,14 @@
 				B00000000000000000000018 /* SessionStateReducer.swift */,
 				B00000000000000000000019 /* SQLiteDatabase.swift */,
 				B00000000000000000000020 /* UsageStore.swift */,
+				BED100000000000000000000 /* UsageRecords.swift */,
+				BED100000000000000000001 /* SQLiteRow.swift */,
+				BED100000000000000000002 /* UsageStore+Migrations.swift */,
+				BED100000000000000000003 /* UsageStore+Events.swift */,
+				BED100000000000000000004 /* UsageStore+Checkpoints.swift */,
+				BED100000000000000000005 /* UsageStore+Workspaces.swift */,
+				BED100000000000000000006 /* UsageStore+SourceStatus.swift */,
+				BED100000000000000000007 /* UsageReader+Queries.swift */,
 				B000000000000000000000A0 /* AntigravitySourceDiscovery.swift */,
 				B000000000000000000000A8 /* OrcaQuotaReader.swift */,
 				B000000000000000000000A9 /* AntigravityCLIQuotaReader.swift */,
@@ -334,6 +360,7 @@
 				B000000000000000000000CD /* WorkspaceUsageQuery.swift */,
 				B000000000000000000000CE /* ImportModels.swift */,
 				B000000000000000000000CF /* LiveDashboardDataClient.swift */,
+				BED100000000000000000008 /* DashboardReader.swift */,
 				B000000000000000000000D7 /* DashboardDataClient.swift */,
 				B000000000000000000000D5 /* DashboardSourceStatus.swift */,
 				B000000000000000000000D0 /* UsageDataSource.swift */,
@@ -526,6 +553,14 @@
 				A00000000000000000000018 /* SessionStateReducer.swift in Sources */,
 				A00000000000000000000019 /* SQLiteDatabase.swift in Sources */,
 				A00000000000000000000020 /* UsageStore.swift in Sources */,
+				AED100000000000000000000 /* UsageRecords.swift in Sources */,
+				AED100000000000000000001 /* SQLiteRow.swift in Sources */,
+				AED100000000000000000002 /* UsageStore+Migrations.swift in Sources */,
+				AED100000000000000000003 /* UsageStore+Events.swift in Sources */,
+				AED100000000000000000004 /* UsageStore+Checkpoints.swift in Sources */,
+				AED100000000000000000005 /* UsageStore+Workspaces.swift in Sources */,
+				AED100000000000000000006 /* UsageStore+SourceStatus.swift in Sources */,
+				AED100000000000000000007 /* UsageReader+Queries.swift in Sources */,
 				A000000000000000000000A0 /* AntigravitySourceDiscovery.swift in Sources */,
 				A000000000000000000000A8 /* OrcaQuotaReader.swift in Sources */,
 				A000000000000000000000A9 /* AntigravityCLIQuotaReader.swift in Sources */,
@@ -555,6 +590,7 @@
 				A000000000000000000000CD /* WorkspaceUsageQuery.swift in Sources */,
 				A000000000000000000000CE /* ImportModels.swift in Sources */,
 				A000000000000000000000CF /* LiveDashboardDataClient.swift in Sources */,
+				AED100000000000000000008 /* DashboardReader.swift in Sources */,
 				A000000000000000000000D7 /* DashboardDataClient.swift in Sources */,
 				A000000000000000000000D5 /* DashboardSourceStatus.swift in Sources */,
 				A000000000000000000000D0 /* UsageDataSource.swift in Sources */,

@@ -1019,6 +1019,36 @@ final class CodexImporterTests: XCTestCase {
         XCTAssertEqual(try store.totalUsage(), 1_440)
     }
 
+    @MainActor
+    func testPreferenceReadDuringBackfillDoesNotHideLaterCommits() async throws {
+        let fixture = try CodexFixture.make(events: [
+            .sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 100, cached: 20, output: 10, reasoning: 1, plan: "plus")
+        ])
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let client = try LiveDashboardDataClient(
+            codexRootURL: fixture.codexRoot, databaseURL: fixture.databaseURL,
+            beforeImport: { scope in
+                guard scope == .history else { return }
+                signal.finish()
+                for await _ in blocked { break }
+            }
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.start()
+        for await _ in started { break }
+        await store.subscriptionPreferenceDidChange()
+        XCTAssertEqual(store.snapshot?.totalTokens, 110)
+        try fixture.append(.token(input: 200, cached: 20, output: 15, reasoning: 1, plan: "plus", second: 8))
+        release.finish()
+        for _ in 0..<200 where store.snapshot?.totalTokens != 215 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(store.snapshot?.totalTokens, 215)
+    }
+
     func testTruncationRebuildsDerivedUsageFromReplacement() async throws {
         let fixture = try CodexFixture.make(events: [
             .sessionCLI,
@@ -1035,6 +1065,10 @@ final class CodexImporterTests: XCTestCase {
             .turn(model: "gpt-synthetic"),
             .token(input: 10, cached: 4, output: 2, reasoning: 1, plan: nil, second: 8)
         ])
+        // A cancelled wait for the dashboard reader must leave history intact.
+        let interrupted = await importer.refresh(scope: .history, beforeReset: { throw CancellationError() })
+        XCTAssertFalse(interrupted.isSuccessful)
+        XCTAssertEqual(try store.totalUsage(), 1_100)
         _ = await importer.refresh(scope: .history)
 
         let reset = try XCTUnwrap(try store.fileCheckpoint(fileID: fileID))

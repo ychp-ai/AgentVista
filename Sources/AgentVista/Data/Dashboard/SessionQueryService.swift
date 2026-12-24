@@ -50,17 +50,17 @@ struct SessionSummary: Sendable {
     let totalTokens: Int64
 }
 
-final class SessionQueryService: @unchecked Sendable {
+final class SessionQueryService {
     private static let staleIntervalMilliseconds: Int64 = 5 * 60 * 1_000
-    private let store: UsageStore
+    private let store: UsageReader
 
-    init(store: UsageStore) {
+    init(store: UsageReader) {
         self.store = store
     }
 
     func sessions(filter: SessionFilter, now: Date) throws -> [SessionSummary] {
         let nowMilliseconds = Int64((now.timeIntervalSince1970 * 1_000).rounded(.towardZero))
-        return try store.sessionQueryRows()
+        return try store.inReadSnapshot { try store.sessionQueryRows() }
             .filter { matches($0, filter: filter) }
             .sorted { left, right in
                 let leftUpdated = left.session.updatedAtMilliseconds ?? Int64.min

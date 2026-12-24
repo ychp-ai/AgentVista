@@ -1,17 +1,21 @@
 import Foundation
 
 actor LiveDashboardDataClient: DashboardDataClient {
-    private var sourceStatus: DashboardSourceStatus
+    private var sourceStatus = DashboardSourceStatus()
+    private let writer: UsageStore
     private let sources: UsageSources
     private let quotaSource: AntigravityQuotaSource
-    private let queryService: DashboardQueryService
+    private let reader: DashboardReader
     private let now: @Sendable () -> Date
     private let calendar: Calendar
     private let usageCalendar: Calendar
     private let firstSubscriptionDate: @Sendable () -> Date?
     private let beforeQuery: @Sendable () async -> Void
-    private var operationIsRunning = false
-    private var operationWaiters: [OperationWaiter] = []
+    // An occupied connection has a queue, possibly empty. Always acquire
+    // writer before reader when both are needed, including during rebuild.
+    private enum Connection { case reader, writer }
+    private var writerHasReader = false
+    private var waiters: [Connection: [OperationWaiter]] = [:]
 
     init(
         codexRootURL: URL,
@@ -34,7 +38,8 @@ actor LiveDashboardDataClient: DashboardDataClient {
             withIntermediateDirectories: true
         )
         let store = try UsageStore(databaseURL: databaseURL)
-        sourceStatus = DashboardSourceStatus(store: store)
+        writer = store
+        reader = try DashboardReader(databaseURL: databaseURL)
         var registered: [any UsageDataSource] = []
         if let antigravityRoots {
             registered.append(AntigravityUsageSource(
@@ -52,7 +57,6 @@ actor LiveDashboardDataClient: DashboardDataClient {
             preferences: antigravityPreferences, quotaFetcher: antigravityQuotaFetcher,
             modelFetcher: antigravityModelFetcher
         )
-        queryService = DashboardQueryService(store: store)
         self.now = now
         self.calendar = calendar
         self.usageCalendar = usageCalendar
@@ -61,24 +65,9 @@ actor LiveDashboardDataClient: DashboardDataClient {
     }
 
     func loadInitial() async throws -> InitialDashboardData {
-        try await acquireOperation()
-        defer { releaseOperation() }
-        let query = try await prepareQuery(channel: .all)
-        // Only immutable query inputs cross the gate. Do not delay publication
-        // of the aggregate or queue another database operation behind import.
-        var channels: [UsageChannel: Task<DashboardSnapshot?, Never>] = [:]
-        for provider in UsageProvider.allCases {
-            channels[UsageChannel(providers: [provider])] = Task.detached(priority: .utility) {
-                try? query.startupSnapshot(for: provider)
-            }
-        }
-        do {
-            let aggregate = try result(for: query, importResults: [:])
-            return InitialDashboardData(aggregate: aggregate, channels: channels)
-        } catch {
-            for task in channels.values { task.cancel() }
-            throw error
-        }
+        try await acquire(.reader)
+        defer { release(.reader) }
+        return try await read(channel: .all, prewarm: true)
     }
 
     func loadCached() async throws -> DashboardDataResult {
@@ -86,19 +75,18 @@ actor LiveDashboardDataClient: DashboardDataClient {
     }
 
     func loadCached(channel: UsageChannel) async throws -> DashboardDataResult {
-        try await acquireOperation(interactive: channel != .all)
-        defer { releaseOperation() }
-        try Task.checkCancellation()
-        return try await makeResult(channel: channel)
+        try await acquire(.reader, interactive: channel != .all)
+        defer { release(.reader) }
+        return try await read(channel: channel).aggregate
     }
 
     func refreshEarlySources(scope: ImportScope) async throws -> DashboardDataResult? {
-        try await acquireOperation()
-        defer { releaseOperation() }
+        try await acquire(.writer)
+        defer { finishWrite() }
         let results = try await sources.run(.refresh(scope), earlyOnly: true)
         guard !results.isEmpty else { return nil }
-        try sourceStatus.record(results, refreshedAt: scope == .foreground ? now() : nil)
-        return try await makeResult(importResults: results)
+        try sourceStatus.record(results, refreshedAt: scope == .foreground ? now() : nil, in: writer)
+        return try await loadCachedAfterImport(results)
     }
 
     func refreshQuotas() async throws -> DashboardDataResult? {
@@ -115,34 +103,64 @@ actor LiveDashboardDataClient: DashboardDataClient {
     }
 
     private func refresh(scope: ImportScope) async throws -> DashboardDataResult {
-        try await acquireOperation()
-        defer { releaseOperation() }
+        try await acquire(.writer)
+        defer { finishWrite() }
         try Task.checkCancellation()
-        let results = try await sources.run(.refresh(scope))
-        try sourceStatus.record(results, refreshedAt: scope == .foreground ? now() : nil)
-        return try await makeResult(importResults: results)
+        let results = try await sources.run(.refresh(scope, beforeReset: {
+            try await self.reserveReaderForWrite()
+        }))
+        try sourceStatus.record(results, refreshedAt: scope == .foreground ? now() : nil, in: writer)
+        return try await loadCachedAfterImport(results)
     }
 
     func rebuildFromLocalData(
         progress: @escaping ImportProgressHandler
     ) async throws -> DashboardDataResult {
-        try await acquireOperation()
-        defer { releaseOperation() }
+        try await acquire(.writer)
+        defer { finishWrite() }
         try Task.checkCancellation()
+        // A reset and replay spans many transactions. Hide the intermediate
+        // committed batches until the replacement snapshot is ready.
+        try await reserveReaderForWrite()
         await progress(.resetting)
         let results = try await sources.run(.rebuild(progress))
         if let result = results[.codex] {
             let total = result.discoveredFileIDs?.count ?? result.processedFileCount + result.skippedFileCount
             await progress(.finalizing(total: total))
         }
-        try sourceStatus.record(results, refreshedAt: nil)
-        return try await makeResult(importResults: results)
+        try sourceStatus.record(results, refreshedAt: nil, in: writer)
+        return try await read(channel: .all, importResults: results).aggregate
     }
 
-    private func acquireOperation(interactive: Bool = false) async throws {
+    private func loadCachedAfterImport(
+        _ results: [UsageProvider: ImportResult]
+    ) async throws -> DashboardDataResult {
+        try await reserveReaderForWrite()
+        return try await read(channel: .all, importResults: results).aggregate
+    }
+
+    // Normal imports use the reader only to produce their final result.
+    // A manual rebuild or a detected truncation reserves it before deleting rows.
+    private func reserveReaderForWrite() async throws {
+        if !writerHasReader {
+            try await acquire(.reader)
+            writerHasReader = true
+        }
         try Task.checkCancellation()
-        guard operationIsRunning else {
-            operationIsRunning = true
+    }
+
+    private func finishWrite() {
+        if writerHasReader {
+            writerHasReader = false
+            release(.reader)
+        }
+        release(.writer)
+    }
+
+    private func acquire(_ connection: Connection, interactive: Bool = false) async throws {
+        try Task.checkCancellation()
+        guard waiters[connection] != nil else {
+            waiters[connection] = []
             return
         }
         let id = UUID()
@@ -154,63 +172,47 @@ actor LiveDashboardDataClient: DashboardDataClient {
                     return
                 }
                 let waiter = OperationWaiter(id: id, continuation: continuation, interactive: interactive)
-                if interactive, let index = operationWaiters.firstIndex(where: { !$0.interactive }) {
-                    operationWaiters.insert(waiter, at: index)
+                if interactive, let index = waiters[connection]?.firstIndex(where: { !$0.interactive }) {
+                    waiters[connection]?.insert(waiter, at: index)
                 } else {
-                    operationWaiters.append(waiter)
+                    waiters[connection]?.append(waiter)
                 }
             }
         } onCancel: {
-            Task { await self.cancelOperationWaiter(id: id) }
+            Task { await self.cancelWaiter(id: id, on: connection) }
         }
     }
 
-    private func releaseOperation() {
-        guard !operationWaiters.isEmpty else {
-            operationIsRunning = false
-            return
+    private func release(_ connection: Connection) {
+        if waiters[connection]?.isEmpty == false {
+            waiters[connection]?.removeFirst().continuation.resume()
+        } else {
+            waiters[connection] = nil
         }
-        operationWaiters.removeFirst().continuation.resume()
     }
 
-    private func cancelOperationWaiter(id: UUID) {
-        guard let index = operationWaiters.firstIndex(where: { $0.id == id }) else { return }
-        operationWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    private func cancelWaiter(id: UUID, on connection: Connection) {
+        guard let index = waiters[connection]?.firstIndex(where: { $0.id == id }) else { return }
+        waiters[connection]?.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
-    private func makeResult(
-        importResults: [UsageProvider: ImportResult] = [:],
-        channel: UsageChannel = .all
-    ) async throws -> DashboardDataResult {
-        let query = try await prepareQuery(channel: channel)
-        return try result(for: query, importResults: importResults)
-    }
-
-    private func prepareQuery(channel: UsageChannel) async throws -> PreparedDashboardQuery {
+    private func read(
+        channel: UsageChannel,
+        prewarm: Bool = false,
+        importResults: [UsageProvider: ImportResult] = [:]
+    ) async throws -> InitialDashboardData {
+        try Task.checkCancellation()
         await beforeQuery()
         try Task.checkCancellation()
         let currentDate = now()
-        let threadMetadata = try await sources.threadMetadata(reuseCached: channel != .all)
+        let metadata = try await sources.threadMetadata(reuseCached: channel != .all)
         let quota = await quotaSource.snapshot(at: currentDate, channel: channel)
         try Task.checkCancellation()
-        return try queryService.prepare(
-            now: currentDate,
-            calendar: calendar,
-            usageCalendar: usageCalendar,
-            firstSubscriptionDate: firstSubscriptionDate(),
-            channel: channel,
-            antigravityQuotas: quota.quotas,
-            antigravityPlanInference: quota.planInference,
-            metadata: threadMetadata
-        )
-    }
-
-    private func result(
-        for query: PreparedDashboardQuery, importResults: [UsageProvider: ImportResult]
-    ) throws -> DashboardDataResult {
-        let snapshot = try query.snapshot()
-        return try sourceStatus.result(
-            for: snapshot, importResults: importResults, antigravityEnabled: sources.isEnabled(.antigravity)
+        return try await reader.load(
+            now: currentDate, calendar: calendar, usageCalendar: usageCalendar,
+            firstSubscriptionDate: firstSubscriptionDate(), channel: channel, prewarm: prewarm,
+            quota: quota, metadata: metadata, status: sourceStatus, importResults: importResults,
+            antigravityEnabled: sources.isEnabled(.antigravity)
         )
     }
 }

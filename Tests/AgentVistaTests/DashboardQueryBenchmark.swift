@@ -5,7 +5,7 @@ import XCTest
 
 /// Opt-in query benchmarks. Keep the fixture and checks identical when comparing implementations.
 final class DashboardQueryBenchmark: XCTestCase {
-    // First selection after startup, while the importer owns the database queue.
+    // First selection after startup, while the importer owns the writer.
     @MainActor
     func testFirstCodexSelection() async throws {
         try await measureFirstSelection(.codex, expectedTokens: 7_500_000)
@@ -58,6 +58,49 @@ final class DashboardQueryBenchmark: XCTestCase {
         print("DASH_BENCH initial_ms=\(Int((firstPaint - start) * 1000)) first_\(provider.rawValue)_ms=\(Int((visible - click) * 1000))")
         refresh.cancel()
         _ = await refresh.result
+    }
+
+    /// Bypass DashboardStore and its startup tasks. A shared read/write queue
+    /// would add the entire simulated import to the first request.
+    @MainActor
+    func testUncachedQueriesDuringImport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("fixture.sqlite")
+        _ = try UsageStore(databaseURL: url)
+        try seed(SQLiteDatabase(url: url))
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: root.appendingPathComponent("codex"), databaseURL: url,
+            now: { Date(timeIntervalSince1970: 1_810_368_000) }, calendar: UsageCalendar.utc,
+            firstSubscriptionDate: { Date(timeIntervalSince1970: 1_800_000_030) },
+            beforeImport: { _ in
+                signal.finish()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        )
+        let refresh = Task { try await client.refreshUsage() }
+        defer { refresh.cancel() }
+        for await _ in entered { break }
+        let cases: [(UsageChannel, Int, String)] = [
+            (.codex, 7_500_000, "codex"), (.antigravity, 2_500_000, "antigravity"), (.all, 10_000_000, "all")
+        ]
+        for (channel, tokens, name) in cases {
+            let start = ProcessInfo.processInfo.systemUptime
+            guard case .loaded(let snapshot, _) = try await client.loadCached(channel: channel) else {
+                return XCTFail("Expected a snapshot")
+            }
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            XCTAssertEqual(snapshot.channel, channel)
+            XCTAssertEqual(snapshot.totalTokens, tokens)
+            XCTAssertEqual(snapshot.workspaceUsage.allTime.totalTokens, tokens)
+            print("DASH_BENCH uncached_\(name)_ms=\(Int(elapsed * 1000))")
+        }
+        refresh.cancel()
+        guard case .failure(let error) = await refresh.result, error is CancellationError else {
+            return XCTFail("Queries waited for the paused importer")
+        }
     }
 
     func testFullHistory() throws {
