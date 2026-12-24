@@ -75,7 +75,8 @@ flowchart TB
 
 | 入口 | 协作方式 | 需要保持的约束 |
 | --- | --- | --- |
-| 刷新、历史补齐、重建 | `DashboardStore` 通过 [DashboardDataClient](../Sources/AgentVista/Data/Providers/DashboardDataClient.swift) 发起请求。[LiveDashboardDataClient](../Sources/AgentVista/Data/Providers/LiveDashboardDataClient.swift) 调度已启用的来源，导入完成后查询并返回汇总结果 | 重叠的前台刷新共享任务。若补齐期间仅偏好或额度查询发布了结果，按最新设置再读一次。若前台刷新版本已变化，丢弃旧结果 |
+| 启动、刷新、重建 | [DashboardRefreshCoordinator](../Sources/AgentVista/App/DashboardRefreshCoordinator.swift) 合并重复请求，管理定时循环。`DashboardStore` 通过 [DashboardDataClient](../Sources/AgentVista/Data/Providers/DashboardDataClient.swift) 执行操作并发布结果 | 重建等待已有的前台刷新结束。重建一旦排队，后续刷新和重复重建都等待它完成 |
+| 导入与历史补齐 | `DashboardStore` 发起历史补齐。[LiveDashboardDataClient](../Sources/AgentVista/Data/Providers/LiveDashboardDataClient.swift) 串行调度已启用的来源，导入完成后查询并返回汇总结果 | 若补齐期间仅偏好或额度查询发布了结果，按最新设置再读一次。若前台刷新版本已变化，丢弃旧结果 |
 | 选择渠道 | `DashboardStore.selectChannel` 处理全选与空选择，单渠道向 [DashboardChannelCache](../Sources/AgentVista/App/DashboardChannelCache.swift) 查询缓存和预热状态。需要重查时，客户端按渠道读取已入库的数据 | 选择范围与采集开关独立。切换不会启动导入或 CLI 请求。空选择直接显示空状态 |
 | 接收结果 | [DashboardSourceStatus](../Sources/AgentVista/Data/Providers/DashboardSourceStatus.swift) 结合 Codex 持久化的来源状态与 Antigravity 最近一次扫描情况生成结果。`DashboardStore` 在主线程更新可观察状态 | `snapshot` 跟随当前选择，`aggregateSnapshot` 保留汇总。局部失败时尽量保留可用数据并标记过期 |
 | 查看回复 | 详情界面直接调用独立的 [ReplyTraceService](../Sources/AgentVista/Data/Providers/ReplyTraceService.swift)，按线程选择读取器 | 打开调用链先取元数据，用户查看节点输入或输出时才读取正文。正文仅留在当前详情的内存中 |
@@ -204,6 +205,7 @@ Sources/AgentVista/
 | --- | --- |
 | `AgentVistaApp` | 组合菜单栏、看板与设置 Scene，注入共享服务 |
 | `DashboardStore` | Main Actor 上发布加载、正常、空、过期、失败和不兼容状态 |
+| `DashboardRefreshCoordinator` | 合并并发启动与刷新，协调刷新和重建的先后顺序，管理自动刷新循环与菜单栏轮询间隔 |
 | `DashboardChannelCache` | 判断单渠道快照能否复用，管理首次加载、预热结果接收和取消 |
 | `CodexSourceDiscovery` | 合并文件系统与线程索引，生成 rollout 清单和来源健康状态 |
 | `IncrementalJSONLReader` | 按字节偏移分块读取完整 JSONL 行，不加载整文件 |
@@ -519,10 +521,14 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 1. 打开应用数据库并执行迁移，从已提交的事件和会话等数据生成汇总快照，同时[预热单渠道快照](#重启后首次切换渠道)。
 2. 如已启用 Antigravity，在后台发起额度和模型查询，同时先导入并发布前台数据，再导入并发布其历史数据。
 3. 执行一次前台刷新：先检查 Antigravity 增量，再导入 Codex 前台用量与 7 天额度并发布结果；该步骤不受自动刷新开关影响。
-4. 前台刷新结束后启动历史补齐和自动刷新；历史补齐分别处理 Antigravity 和 Codex，并再次发布结果。
-5. 自动刷新默认每 60 秒发起一次。打开菜单栏弹窗时，另以 5 秒间隔检查本机记录，关闭弹窗后停止这项检查。CLI 额度和模型查询仍受各自间隔限制。成功扫描后即使没有新增额度观测，也更新最近成功刷新时间并重新查询、发布快照。用户手动刷新采用同一增量流程。
+4. 前台刷新结束后启动历史补齐，分别处理 Antigravity 和 Codex 并再次发布结果。多个窗口并发调用 `start()` 时共享同一次启动。
+5. 若已开启自动刷新，启动流程完成后才开始计时，即使用户在首次刷新期间打开了开关。默认等待 60 秒后刷新，每轮结束后重新计时。菜单栏弹窗打开且自动刷新开启时，SwiftUI 另行启动间隔为 5 秒的轮询，弹窗关闭时取消。CLI 额度和模型查询仍受各自间隔限制。
 
-数据客户端串行调度导入，并发刷新会合并或排队，避免同时扫描同一来源。增量导入期间仍可查询已提交的数据。进程启动后的首次分叉去重仍需流式核对相关历史记录，自动刷新和历史补齐须等待前台刷新完成；60 秒是发起间隔而非最大完成延迟。缓存与先导入的 Antigravity 统计仍可提前展示。前台增量刷新首次返回 `stale` 时会在同一刷新任务内再确认一次，确认期间不发布中间状态；只有确认结果仍不完整时才向界面发布“部分更新”，避免本地索引或活跃 rollout 短暂不可读造成状态闪烁。手动刷新、自动刷新和全量重建共享同一统计口径。全量重建通过异步进度回调上报清理、发现、逐文件导入和最终查询阶段；文件发现完成后以所选 rollout 总数为分母，每处理一个文件更新一次确定进度，`DashboardStore` 作为全局状态所有者向设置页发布进度。
+`DashboardRefreshCoordinator` 在主线程合并手动、定时和菜单栏发起的并发刷新。关闭自动刷新会停止轮询，已经开始的共享刷新会继续执行。若刷新期间收到重建请求，调度器立即登记重建任务，等本次刷新结束后再执行。此后到达的刷新和重建请求都等待这次重建完成，避免返回重建前的快照或重复导入。
+
+数据客户端串行调度导入，增量导入期间仍可查询已提交的数据。进程启动后的首次分叉去重仍需流式核对相关历史记录，缓存与先导入的 Antigravity 统计可提前展示。成功扫描后即使没有新增额度观测，也更新最近成功刷新时间并重新查询、发布快照。前台增量刷新首次返回 `stale` 时会在同一任务内再确认一次，确认期间不发布中间状态。只有确认结果仍不完整时才向界面发布“部分更新”，避免本地索引或活跃 rollout 短暂不可读造成状态闪烁。
+
+手动刷新、自动刷新和全量重建共享同一统计口径。全量重建通过异步进度回调上报清理、发现、逐文件导入和最终查询阶段。文件发现完成后以所选 rollout 总数为分母，每处理一个文件更新一次确定进度，`DashboardStore` 向设置页发布进度。
 
 ## 12. SQLite 数据模型与迁移
 
@@ -736,7 +742,7 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 - 共享目录下的任务明确项目关联、子代理继承与自身关联优先级、任务移动后的缓存历史纠正及旧备份隔离。
 - 项目配置变更时的无新增用量刷新、当前配置优先级、历史根集合绑定、Git 身份变化后的安全修复、同名项目隔离，以及迁移、重启和重建后的数据保留。
 - 会话状态乱序、归档正交性、子代理和 stale 新鲜度。
-- `DashboardStore` 本地增量刷新、自动调度、并发合并与加载状态转换。
+- `DashboardStore` 本地增量刷新与加载状态转换，以及 `DashboardRefreshCoordinator` 的启动时序、自动刷新启停、并发合并和重建排队。
 - Codex 默认额度池筛选、周窗口识别、过期观测处理和 rollout 本地读取降级。
 - Antigravity 三类来源发现、同 UUID 去重、只读索引、半行与日志改写、项目归属修复。
 - CLI 额度及可用模型解析、Orca 默认记录隔离、套餐推测有效期与手动覆盖。

@@ -54,7 +54,7 @@
 
 1. `CodexImporter` 处理本地累计快照和周额度。`AntigravityImporter` 读取会话日志中的单步用量。二者通过 `UsageStore` 保存事件、聚合和检查点。
 2. `LiveDashboardDataClient` 通过 `UsageSources` 串行调度渠道导入。`DashboardReader` 使用独立的只读连接查询同一份已提交快照。`AntigravityQuotaSource` 独立获取 AGY CLI 观测，必要时读取 Orca 默认额度记录。这些额度记录只在内存中使用。
-3. `DashboardStore` 为菜单栏、看板与设置提供共享状态。渠道选择只改变查询范围，Codex 周额度提醒始终读取汇总快照。
+3. `DashboardRefreshCoordinator` 合并刷新请求并安排重建顺序。`DashboardStore` 调用数据客户端，向菜单栏、看板与设置发布共享状态。渠道选择只改变查询范围，Codex 周额度提醒始终读取汇总快照。
 4. 用户打开调用链时，`ReplyTraceService` 按线程标识选择来源。节点正文在用户打开「输入 / 输出」后单独读取，不写入统计库。
 
 | 领域 | 文件 |
@@ -86,7 +86,8 @@
 | 项目详情与外置悬浮窗口 | `Sources/AgentVista/Features/Dashboard/ProjectDetailWindowController.swift` |
 | 今日任务列表与详情 | `Sources/AgentVista/Features/Dashboard/TodayTaskPanel.swift` |
 | 调用链窗口与节点检查器 | `Sources/AgentVista/Features/Dashboard/ReplyTraceView.swift`、`ReplyTraceDetails.swift`、`ReplyTraceContentDetails.swift` |
-| 共享状态与刷新调度 | `Sources/AgentVista/App/DashboardStore.swift` |
+| 共享状态与结果发布 | `Sources/AgentVista/App/DashboardStore.swift` |
+| 启动、定时刷新与重建调度 | `Sources/AgentVista/App/DashboardRefreshCoordinator.swift` |
 | 单渠道缓存与启动预热 | `Sources/AgentVista/App/DashboardChannelCache.swift` 管理时效、版本、额度过期与预热任务。`Data/Providers/DashboardReader.swift` 负责启动计算 |
 
 ## 3. 测试 `Tests/AgentVistaTests/`
@@ -102,7 +103,7 @@
 - `DashboardQueryBenchmark` 使用临时 SQLite 合成数据按需测量[全量查询](TECHNICAL_ARCHIVE.md#171-全量查询基准)、[重启后首次切换渠道](TECHNICAL_ARCHIVE.md#172-重启后首次切换渠道)和[导入期间的无缓存查询](TECHNICAL_ARCHIVE.md#173-导入期间的无缓存查询)。
 - `DashboardQueryServiceTests`、`SessionQueryServiceTests`：周期统计、额度、活动/工作区/模型排行、同目录跨工作区归属、归档工作区名称、Git worktree 合并、推测工作区回退、Guardian 指标过滤、任务排序、回复 Token 与 Skill / 工具归属、费用估算和会话查询。
 - `AntigravityImporterTests` 覆盖三类来源发现、索引只读访问、单步计数、文件替换和项目归属修复。
-- `DashboardStoreTests.swift` 中的 `DashboardChannelCacheTests` 覆盖缓存时间边界与首次读取失效，`DashboardStoreTests` 覆盖双渠道筛选、预热取消、自动刷新、数据发布顺序和错误状态。
+- `DashboardStoreTests.swift` 中的 `DashboardChannelCacheTests` 覆盖缓存时间边界与首次读取失效，`DashboardStoreTests` 覆盖双渠道筛选、预热取消、自动刷新启停、并发刷新合并、重建等待顺序、数据发布和错误状态。
 - `QuotaDisplayPreferencesTests` 覆盖 CLI 额度及模型解析、Orca 默认记录、套餐推测与手动选择、窗口显隐。
 - `ReplyTraceTests` 和 `ReplyTraceContentTests` 覆盖调用链重建和按需正文读取。
 - `AppIdentityMigrationTests` 验证旧数据库及偏好迁移不会覆盖 AgentVista 已有数据。

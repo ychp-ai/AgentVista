@@ -671,6 +671,47 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertFalse(store.isRefreshing)
     }
 
+    func testRefreshRequestedAfterQueuedRebuildWaitsForRebuiltData() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .empty(.fixture),
+            refreshResults: [.loaded(.fixture(todayTokens: 17), .fixture)],
+            rebuildResult: .loaded(.fixture(todayTokens: 84), .fixture),
+            pauseRefresh: true, pauseRebuild: true
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let first = Task { await store.refreshUsage() }
+        await eventually { await client.refreshCount == 1 }
+
+        // Hand off on the main actor after each request has reached its first suspension.
+        var requestedRebuild = false
+        let rebuild = Task {
+            requestedRebuild = true
+            await store.rebuildFromLocalData()
+        }
+        await eventually { requestedRebuild }
+        var requestedRefresh = false
+        let later = Task {
+            requestedRefresh = true
+            await store.refreshUsage()
+            return store.snapshot?.todayTokens
+        }
+        await eventually { requestedRefresh }
+        XCTAssertTrue(store.isRefreshing)
+        XCTAssertFalse(store.isRebuildingData)
+        await client.resumeRefresh()
+        await first.value
+        await eventually { await client.rebuildCount == 1 }
+        XCTAssertFalse(store.isRefreshing)
+        XCTAssertTrue(store.isRebuildingData)
+        await client.resumeRebuild()
+        await rebuild.value
+        let tokensAtReturn = await later.value
+        XCTAssertEqual(tokensAtReturn, 84)
+        let count = await client.refreshCount
+        XCTAssertEqual(count, 1)
+        XCTAssertFalse(store.isRebuildingData)
+    }
+
     func testRebuildCoalescesRequestsAndReplacesVisibleData() async {
         let client = FakeDashboardDataClient(
             loadResult: .loaded(.fixture(todayTokens: 17), .fixture),
@@ -800,6 +841,34 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(sleepCount, 0)
     }
 
+    func testEnablingAutomaticRefreshDuringStartupWaitsForTheFirstRefreshToFinish() async {
+        let sleeper = SuspendedSleeper()
+        let client = FakeDashboardDataClient(
+            loadResult: .empty(.fixture),
+            refreshResults: [.loaded(.fixture(todayTokens: 42), .fixture)],
+            backfillResult: .loaded(.fixture(todayTokens: 42), .fixture),
+            pauseRefresh: true
+        )
+        let store = DashboardStore(
+            client: client, usageRefreshInterval: .seconds(42), automaticRefreshEnabled: false,
+            sleeper: { try await sleeper.sleep(for: $0) }
+        )
+        let startup = Task { await store.start() }
+        await eventually { await client.refreshCount == 1 }
+        store.setAutomaticRefreshEnabled(true)
+        for _ in 0..<20 { await Task.yield() }
+        let intervalsDuringStartup = await sleeper.requestedDurations
+        XCTAssertTrue(intervalsDuringStartup.isEmpty)
+
+        await client.resumeRefresh()
+        await startup.value
+        await eventually { await sleeper.callCount == 1 }
+        let intervals = await sleeper.requestedDurations
+        XCTAssertEqual(intervals, [.seconds(42)])
+        XCTAssertEqual(store.snapshot?.todayTokens, 42)
+        store.setAutomaticRefreshEnabled(false)
+    }
+
     func testAutomaticRefreshCanBeStoppedAndRestarted() async {
         let sleeper = SuspendedSleeper()
         let client = FakeDashboardDataClient(
@@ -823,6 +892,41 @@ final class DashboardStoreTests: XCTestCase {
         store.setAutomaticRefreshEnabled(true)
         await eventually { await sleeper.callCount == 2 }
         XCTAssertTrue(store.isAutomaticRefreshEnabled)
+    }
+
+    func testStoppingAutomaticRefreshPreservesWorkSharedWithManualRefresh() async {
+        let sleeper = SuspendedSleeper()
+        let initial = DashboardDataResult.loaded(.fixture(todayTokens: 11), .fixture)
+        let client = FakeDashboardDataClient(
+            loadResult: .empty(.fixture),
+            refreshResults: [initial, .loaded(.fixture(todayTokens: 42), .fixture)],
+            backfillResult: initial,
+            pauseRefresh: true
+        )
+        let store = DashboardStore(client: client, sleeper: { try await sleeper.sleep(for: $0) })
+        let startup = Task { await store.start() }
+        await eventually { await client.refreshCount == 1 }
+        await client.resumeRefresh()
+        await startup.value
+        await eventually { await sleeper.callCount == 1 }
+
+        await sleeper.resumeNext()
+        await eventually { await client.refreshCount == 2 }
+        var requestedManualRefresh = false
+        let manual = Task {
+            requestedManualRefresh = true
+            await store.refresh()
+        }
+        await eventually { requestedManualRefresh }
+        store.setAutomaticRefreshEnabled(false)
+        XCTAssertTrue(store.isRefreshing)
+        await client.resumeRefresh()
+        await manual.value
+
+        XCTAssertEqual(store.snapshot?.todayTokens, 42)
+        XCTAssertFalse(store.isRefreshing)
+        let count = await client.refreshCount
+        XCTAssertEqual(count, 2)
     }
 
     func testAutomaticRefreshPublishesNewUsageWhenQuotaIsUnchanged() async {

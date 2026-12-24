@@ -13,8 +13,6 @@ enum DashboardLoadState: Sendable {
 @MainActor
 @Observable
 final class DashboardStore {
-    typealias Sleeper = @Sendable (Duration) async throws -> Void
-
     private(set) var state: DashboardLoadState = .loading
     private(set) var isRefreshing = false
     private(set) var isRebuildingData = false
@@ -26,18 +24,11 @@ final class DashboardStore {
     private(set) var aggregateSnapshot: DashboardSnapshot?
 
     private let client: any DashboardDataClient
-    private let usageRefreshInterval: Duration
-    private let sleeper: Sleeper
+    private let refreshCoordinator: DashboardRefreshCoordinator
     private let channelCache = DashboardChannelCache()
-    private var hasStarted = false
     private var publicationRevision: UInt64 = 0
     private var foregroundRevision: UInt64 = 0
-    private var startTask: Task<Void, Never>?
-    private var inFlightManualRefresh: Task<Void, Never>?
-    private var inFlightRefresh: Task<Void, Never>?
-    private var inFlightRebuild: Task<Void, Never>?
     private var backfillTask: Task<Void, Never>?
-    private var automaticUsageRefreshTask: Task<Void, Never>?
     private var channelTask: Task<Void, Never>?
     private var quotaRefreshTask: Task<Void, Never>?
     private var channelRefreshPending = false
@@ -47,14 +38,13 @@ final class DashboardStore {
         client: any DashboardDataClient,
         usageRefreshInterval: Duration = .seconds(60),
         automaticRefreshEnabled: Bool = true,
-        sleeper: @escaping Sleeper = { duration in
+        sleeper: @escaping DashboardRefreshCoordinator.Sleeper = { duration in
             try await ContinuousClock().sleep(for: duration)
         }
     ) {
         self.client = client
-        self.usageRefreshInterval = usageRefreshInterval
+        refreshCoordinator = DashboardRefreshCoordinator(interval: usageRefreshInterval, sleeper: sleeper)
         isAutomaticRefreshEnabled = automaticRefreshEnabled
-        self.sleeper = sleeper
     }
 
     static func live() -> DashboardStore {
@@ -201,25 +191,15 @@ final class DashboardStore {
     }
 
     func start() async {
-        if let startTask {
-            await startTask.value
-            return
-        }
-        guard !hasStarted else { return }
-        hasStarted = true
-
-        let task = Task { @MainActor [weak self] in
+        await refreshCoordinator.start { [weak self] in
             await self?.loadCached()
             self?.refreshQuotasInBackground()
             await self?.publishEarlySources(scope: .foreground)
             await self?.publishEarlySources(scope: .history)
             await self?.refresh()
             self?.launchBackfill()
-            self?.launchAutomaticRefresh()
         }
-        startTask = task
-        await task.value
-        startTask = nil
+        updateAutomaticRefresh()
     }
 
     func loadCached() async {
@@ -242,70 +222,41 @@ final class DashboardStore {
         }
     }
 
-    // The popover's SwiftUI task owns this loop and cancels it when it closes.
     func refreshWhileMenuBarIsPresented() async {
-        while isAutomaticRefreshEnabled && !Task.isCancelled {
-            do {
-                try await sleeper(.seconds(5))
-            } catch {
-                return
-            }
-            guard isAutomaticRefreshEnabled, !Task.isCancelled else { return }
-            await refreshUsage()
-        }
+        await refreshCoordinator.refreshWhileMenuBarIsPresented(
+            whileEnabled: { isAutomaticRefreshEnabled },
+            refresh: { await self.refreshUsage() }
+        )
     }
 
     func refresh() async {
-        if let inFlightManualRefresh {
-            await inFlightManualRefresh.value
-            return
-        }
-
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.refreshUsage()
-        }
-        inFlightManualRefresh = task
-        await task.value
-        inFlightManualRefresh = nil
+        await refreshUsage()
     }
 
     func refreshUsage() async {
-        if let inFlightRebuild {
-            await inFlightRebuild.value
-            return
+        await refreshCoordinator.refresh { [weak self] in
+            await self?.performRefresh()
         }
-        if let inFlightRefresh {
-            await inFlightRefresh.value
-            return
-        }
+    }
 
+    private func performRefresh() async {
         refreshQuotasInBackground()
         foregroundRevision &+= 1
         isRefreshing = true
-        let client = self.client
-        let task = Task { @MainActor [weak self, client] in
-            do {
-                let firstResult = try await client.refreshUsage()
-                let result: DashboardDataResult
-                if case .stale = firstResult {
-                    // A local index or active rollout can be briefly unavailable while Codex
-                    // writes it. Confirm once before exposing a partial result to the UI.
-                    result = try await client.refreshUsage()
-                } else {
-                    result = firstResult
-                }
-                guard !Task.isCancelled else { return }
-                self?.publish(result)
-            } catch {
-                guard !Task.isCancelled else { return }
-                self?.publishRefreshFailure()
+        defer { isRefreshing = false }
+        do {
+            var result = try await client.refreshUsage()
+            // Confirm a transient partial read before publishing it to the UI.
+            if case .stale = result {
+                try Task.checkCancellation()
+                result = try await client.refreshUsage()
             }
+            guard !Task.isCancelled else { return }
+            publish(result)
+        } catch {
+            guard !Task.isCancelled else { return }
+            publishRefreshFailure()
         }
-        inFlightRefresh = task
-        await task.value
-        inFlightRefresh = nil
-        isRefreshing = false
     }
 
     private func refreshQuotasInBackground() {
@@ -324,18 +275,12 @@ final class DashboardStore {
     }
 
     func rebuildFromLocalData() async {
-        if let inFlightRebuild {
-            await inFlightRebuild.value
-            return
+        await refreshCoordinator.rebuild { [weak self] in
+            await self?.performRebuild()
         }
-        if let inFlightRefresh {
-            await inFlightRefresh.value
-            if let inFlightRebuild {
-                await inFlightRebuild.value
-                return
-            }
-        }
+    }
 
+    private func performRebuild() async {
         backfillTask?.cancel()
         backfillTask = nil
         foregroundRevision &+= 1
@@ -350,26 +295,21 @@ final class DashboardStore {
         sourceSummary = nil
         state = .loading
 
-        let client = self.client
-        let task = Task { @MainActor [weak self, client] in
-            let progressHandler: ImportProgressHandler = { [weak self] progress in
+        defer {
+            isRebuildingData = false
+            rebuildProgress = nil
+        }
+        do {
+            let result = try await client.rebuildFromLocalData { [weak self] progress in
                 await self?.updateRebuildProgress(progress)
             }
-            do {
-                let result = try await client.rebuildFromLocalData(progress: progressHandler)
-                guard !Task.isCancelled else { return }
-                self?.publish(result)
-            } catch {
-                guard !Task.isCancelled else { return }
-                self?.publicationRevision &+= 1
-                self?.state = .failed("无法重新抓取本地数据，请稍后重试。")
-            }
+            guard !Task.isCancelled else { return }
+            publish(result)
+        } catch {
+            guard !Task.isCancelled else { return }
+            publicationRevision &+= 1
+            state = .failed("无法重新抓取本地数据，请稍后重试。")
         }
-        inFlightRebuild = task
-        await task.value
-        inFlightRebuild = nil
-        isRebuildingData = false
-        rebuildProgress = nil
     }
 
     private func updateRebuildProgress(_ progress: ImportProgress) {
@@ -381,12 +321,12 @@ final class DashboardStore {
         guard isAutomaticRefreshEnabled != isEnabled else { return }
         isAutomaticRefreshEnabled = isEnabled
 
-        if isEnabled {
-            guard hasStarted else { return }
-            launchAutomaticRefresh()
-        } else {
-            automaticUsageRefreshTask?.cancel()
-            automaticUsageRefreshTask = nil
+        updateAutomaticRefresh()
+    }
+
+    private func updateAutomaticRefresh() {
+        refreshCoordinator.updateAutomaticRefresh(enabled: isAutomaticRefreshEnabled) { [weak self] in
+            await self?.refreshUsage()
         }
     }
 
@@ -418,7 +358,7 @@ final class DashboardStore {
     }
 
     private func publishEarlySources(scope: ImportScope) async {
-        guard inFlightRefresh == nil, inFlightRebuild == nil else { return }
+        guard !refreshCoordinator.hasPendingWork else { return }
         let capturedPublicationRevision = publicationRevision
         let capturedForegroundRevision = foregroundRevision
         do {
@@ -462,25 +402,6 @@ final class DashboardStore {
         let latest = try await client.loadCached()
         guard !Task.isCancelled, foregroundRevision == foreground, publicationRevision == revision else { return }
         publish(latest)
-    }
-
-    private func launchAutomaticRefresh() {
-        guard isAutomaticRefreshEnabled else { return }
-        let sleeper = self.sleeper
-        if automaticUsageRefreshTask == nil {
-            let interval = usageRefreshInterval
-            automaticUsageRefreshTask = Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    do {
-                        try await sleeper(interval)
-                    } catch {
-                        return
-                    }
-                    guard !Task.isCancelled else { return }
-                    await self?.refreshUsage()
-                }
-            }
-        }
     }
 
     private func publish(_ result: DashboardDataResult) {
@@ -547,12 +468,7 @@ final class DashboardStore {
     }
 
     isolated deinit {
-        startTask?.cancel()
-        inFlightManualRefresh?.cancel()
-        inFlightRefresh?.cancel()
-        inFlightRebuild?.cancel()
         backfillTask?.cancel()
-        automaticUsageRefreshTask?.cancel()
         channelTask?.cancel()
         quotaRefreshTask?.cancel()
     }
