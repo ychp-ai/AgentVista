@@ -469,6 +469,208 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(refreshCount, 0)
     }
 
+    func testOnlyLatestSubscriptionReadCanPublish() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 23), .fixture), refreshResults: []
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await client.pauseNextRead()
+        let older = Task { await store.subscriptionPreferenceDidChange() }
+        await eventually { await client.readIsPaused }
+        await store.subscriptionPreferenceDidChange()
+        XCTAssertEqual(store.snapshot?.todayTokens, 23)
+
+        await client.finishRead(.success(.loaded(.fixture(todayTokens: 10), .fixture)))
+        await older.value
+        XCTAssertEqual(store.snapshot?.todayTokens, 23)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 23)
+    }
+
+    func testLateSubscriptionFailureDoesNotMarkRebuiltDataStale() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .empty(.fixture), refreshResults: [],
+            rebuildResult: .loaded(.fixture(todayTokens: 84), .fixture)
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await client.pauseNextRead()
+        let older = Task { await store.subscriptionPreferenceDidChange() }
+        await eventually { await client.readIsPaused }
+        await store.rebuildFromLocalData()
+        await client.finishRead(.failure(.fixture))
+        await older.value
+
+        guard case let .loaded(snapshot, _) = store.state else { return XCTFail("Expected rebuilt data") }
+        XCTAssertEqual(snapshot.todayTokens, 84)
+    }
+
+    func testSubscriptionChangesDuringRebuildReadLatestSettingsOnceAfterReplay() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 92), .fixture), refreshResults: [],
+            rebuildResult: .loaded(.fixture(todayTokens: 84), .fixture), pauseRebuild: true
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let rebuild = Task { await store.rebuildFromLocalData() }
+        await eventually { await client.rebuildCount == 1 }
+
+        await store.subscriptionPreferenceDidChange()
+        await store.subscriptionPreferenceDidChange()
+        XCTAssertNil(store.snapshot)
+        XCTAssertNil(store.aggregateSnapshot)
+        let readsDuringReplay = await client.loadCachedCount
+        XCTAssertEqual(readsDuringReplay, 0)
+
+        await client.resumeRebuild()
+        await rebuild.value
+        let reads = await client.loadCachedCount
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(store.snapshot?.todayTokens, 92)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 92)
+    }
+
+    func testRefreshFinishingAfterSubscriptionChangeRereadsImportedData() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 23), .fixture),
+            refreshResults: [.loaded(.fixture(todayTokens: 10), .fixture)], pauseRefresh: true
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let refresh = Task { await store.refresh() }
+        await eventually { await client.refreshCount == 1 }
+        await store.subscriptionPreferenceDidChange()
+        XCTAssertEqual(store.snapshot?.todayTokens, 23)
+        await client.setCachedResult(.loaded(.fixture(todayTokens: 31), .fixture))
+        await client.resumeRefresh()
+        await refresh.value
+
+        let reads = await client.loadCachedCount
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(store.snapshot?.todayTokens, 31)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 31)
+    }
+
+    func testLateRefreshFailureDoesNotMarkNewSubscriptionResultStale() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 23), .fixture),
+            refreshResults: [], refreshFailure: .fixture, pauseRefresh: true
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let refresh = Task { await store.refresh() }
+        await eventually { await client.refreshCount == 1 }
+        await store.subscriptionPreferenceDidChange()
+        await client.resumeRefresh()
+        await refresh.value
+        guard case let .loaded(snapshot, _) = store.state else { return XCTFail("Expected updated settings") }
+        XCTAssertEqual(snapshot.todayTokens, 23)
+    }
+
+    func testCurrentRefreshRevalidationFailureMarksSubscriptionResultStale() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 23), .fixture),
+            refreshResults: [.loaded(.fixture(todayTokens: 10), .fixture)], pauseRefresh: true
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let refresh = Task { await store.refresh() }
+        await eventually { await client.refreshCount == 1 }
+        await store.subscriptionPreferenceDidChange()
+        await client.pauseNextRead()
+        await client.resumeRefresh()
+        await eventually { await client.readIsPaused }
+        await client.finishRead(.failure(.fixture))
+        await refresh.value
+
+        guard case let .stale(snapshot, _, _) = store.state else { return XCTFail("Expected stale fallback") }
+        XCTAssertEqual(snapshot.todayTokens, 23)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 23)
+    }
+
+    func testSubscriptionEditDuringRebuildRevalidationSupersedesObsoleteFailure() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 92), .fixture), refreshResults: [],
+            rebuildResult: .loaded(.fixture(todayTokens: 84), .fixture), pauseRebuild: true
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let rebuild = Task { await store.rebuildFromLocalData() }
+        await eventually { await client.rebuildCount == 1 }
+        await store.subscriptionPreferenceDidChange()
+        await client.pauseNextRead()
+        await client.resumeRebuild()
+        await eventually { await client.readIsPaused }
+
+        await store.subscriptionPreferenceDidChange()
+        await client.finishRead(.failure(.fixture))
+        await rebuild.value
+        guard case let .loaded(snapshot, _) = store.state else { return XCTFail("Expected latest settings") }
+        XCTAssertEqual(snapshot.todayTokens, 92)
+        XCTAssertFalse(store.isRebuildingData)
+    }
+
+    func testOlderSubscriptionReadCannotReplaceCompletedRefresh() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .empty(.fixture), refreshResults: [.loaded(.fixture(todayTokens: 84), .fixture)]
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await client.pauseNextRead()
+        let older = Task { await store.subscriptionPreferenceDidChange() }
+        await eventually { await client.readIsPaused }
+        await store.refresh()
+        await client.finishRead(.success(.loaded(.fixture(todayTokens: 10), .fixture)))
+        await older.value
+
+        XCTAssertEqual(store.snapshot?.todayTokens, 84)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 84)
+    }
+
+    func testLateStartupReadCannotReplaceCompletedRefresh() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .empty(.fixture), refreshResults: [.loaded(.fixture(todayTokens: 84), .fixture)]
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await client.pauseNextRead()
+        let startup = Task { await store.loadCached() }
+        await eventually { await client.readIsPaused }
+        await store.refresh()
+        await client.finishRead(.success(.loaded(.fixture(todayTokens: 10), .fixture)))
+        await startup.value
+        XCTAssertEqual(store.snapshot?.todayTokens, 84)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 84)
+    }
+
+    func testChannelChangeDuringRebuildDefersReadUntilReplayFinishes() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 10), .fixture), refreshResults: [],
+            rebuildResult: .loaded(.fixture(todayTokens: 84), .fixture), pauseRebuild: true
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let rebuild = Task { await store.rebuildFromLocalData() }
+        await eventually { await client.rebuildCount == 1 }
+        store.selectChannel(.noneSelected)
+        store.selectChannel(.all)
+        XCTAssertFalse(store.isChannelLoading)
+        XCTAssertNil(store.snapshot)
+
+        await client.resumeRebuild()
+        await rebuild.value
+        let reads = await client.loadCachedCount
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(store.snapshot?.todayTokens, 84)
+    }
+
+    func testNewerRefreshSupersedesPendingAllChannelRead() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .empty(.fixture), refreshResults: [.loaded(.fixture(todayTokens: 84), .fixture)]
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        store.selectChannel(.noneSelected)
+        await client.pauseNextRead()
+        store.selectChannel(.all)
+        await eventually { await client.readIsPaused }
+        await store.refresh()
+        XCTAssertFalse(store.isChannelLoading)
+        await client.finishRead(.success(.loaded(.fixture(todayTokens: 10), .fixture)))
+        await eventually { !store.isChannelLoading }
+        XCTAssertEqual(store.snapshot?.todayTokens, 84)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 84)
+    }
+
     func testSubscriptionCyclePreferenceLoadsOnlyValidStoredTimestamp() throws {
         let suiteName = "SubscriptionCyclePreferenceTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -956,6 +1158,27 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot?.todayTokens, 25)
     }
 
+    func testLateQuotaReadUsesLatestUsageAndPreferences() async {
+        let quota = QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.75, resetText: "稍后重置")
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 23), .fixture),
+            refreshResults: [.loaded(.fixture(todayTokens: 10), .fixture)]
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await client.pauseQuotaRead()
+        await store.refresh()
+        await eventually { await client.readIsPaused }
+        await store.subscriptionPreferenceDidChange()
+        XCTAssertEqual(store.snapshot?.todayTokens, 23)
+
+        // The observation is new, but its accompanying snapshot used the old settings.
+        await client.setCachedResult(.loaded(.fixture(todayTokens: 23, quotas: [quota]), .fixture))
+        await client.finishRead(.success(.loaded(.fixture(todayTokens: 10, quotas: [quota]), .fixture)))
+        await eventually { store.snapshot?.weeklyQuota?.remaining == 0.75 }
+        XCTAssertEqual(store.snapshot?.todayTokens, 23)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 23)
+    }
+
     func testOlderBackfillResultDoesNotOverwriteNewerForegroundRefresh() async {
         let sleeper = SuspendedSleeper()
         let client = FakeDashboardDataClient(
@@ -1313,18 +1536,11 @@ final class DashboardStoreTests: XCTestCase {
         }
     }
 
-    func testLiveClientLoadsLocalWeeklyQuota() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DashboardStoreLocalQuotaTests-\(UUID().uuidString)", isDirectory: true)
-        let codexRoot = directory.appendingPathComponent("synthetic-codex", isDirectory: true)
-        let databaseURL = directory.appendingPathComponent("synthetic-app-support/AgentVista.sqlite")
-        try FileManager.default.createDirectory(at: codexRoot, withIntermediateDirectories: true)
+    private func seedLocalUsageWithWeeklyQuota(at databaseURL: URL) throws {
         try FileManager.default.createDirectory(
             at: databaseURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        defer { try? FileManager.default.removeItem(at: directory) }
-
         let storage = try UsageStore(databaseURL: databaseURL)
         try storage.commit(ImportBatch(
             file: FileCheckpoint(
@@ -1354,6 +1570,58 @@ final class DashboardStoreTests: XCTestCase {
             )],
             stateEvents: [], sessions: [], threadCheckpoints: []
         ))
+    }
+
+    func testSubscriptionReadCannotRestoreSnapshotsDuringRebuild() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let codexRoot = directory.appendingPathComponent("synthetic-codex", isDirectory: true)
+        let databaseURL = directory.appendingPathComponent("usage.sqlite")
+        try FileManager.default.createDirectory(at: codexRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try seedLocalUsageWithWeeklyQuota(at: databaseURL)
+
+        let read = ChannelPriorityProbe()
+        let rebuildGate = LiveSerializationProbe()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: codexRoot, databaseURL: databaseURL,
+            now: { Date(timeIntervalSince1970: 1_000) }, calendar: .fixture,
+            beforeImport: { _ in await rebuildGate.pause() },
+            beforeQuery: { await read.enterQuery(DashboardQueryTaskContext.label) }
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        XCTAssertEqual(store.snapshot?.totalTokens, 10)
+
+        // Hold a pre-reset read, then let it return while replay is still blocked.
+        let earlier = Task {
+            await DashboardQueryTaskContext.$label.withValue("holder") {
+                await store.subscriptionPreferenceDidChange()
+            }
+        }
+        await eventually { await read.holderIsPaused }
+        let rebuild = Task { await store.rebuildFromLocalData() }
+        await eventually { store.isRebuildingData }
+        XCTAssertNil(store.snapshot)
+        await read.resumeHolder()
+        await earlier.value
+        XCTAssertTrue(store.isRebuildingData)
+        XCTAssertNil(store.snapshot)
+        XCTAssertNil(store.aggregateSnapshot)
+        if case .loading = store.state {} else { XCTFail("Expected to keep the rebuild loading state") }
+
+        await rebuildGate.resumeForegroundImport()
+        await rebuild.value
+        guard case .empty = store.state else { return XCTFail("No local files to replay") }
+    }
+
+    func testLiveClientLoadsLocalWeeklyQuota() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DashboardStoreLocalQuotaTests-\(UUID().uuidString)", isDirectory: true)
+        let codexRoot = directory.appendingPathComponent("synthetic-codex", isDirectory: true)
+        let databaseURL = directory.appendingPathComponent("synthetic-app-support/AgentVista.sqlite")
+        try FileManager.default.createDirectory(at: codexRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try seedLocalUsageWithWeeklyQuota(at: databaseURL)
         let client = try LiveDashboardDataClient(
             codexRootURL: codexRoot,
             databaseURL: databaseURL,
@@ -1803,7 +2071,7 @@ private actor ChannelDashboardDataClient: DashboardDataClient {
 }
 
 private actor FakeDashboardDataClient: DashboardDataClient {
-    private let loadResult: DashboardDataResult
+    private var loadResult: DashboardDataResult
     private var currentResult: DashboardDataResult
     private var refreshResults: [DashboardDataResult]
     private let backfillResult: DashboardDataResult
@@ -1813,6 +2081,10 @@ private actor FakeDashboardDataClient: DashboardDataClient {
     private let pauseBackfill: Bool
     private let pauseRebuild: Bool
     private let rebuildProgressUpdates: [ImportProgress]
+    private var shouldPauseRead = false
+    private var shouldPauseQuota = false
+    private var pausedRead: CheckedContinuation<DashboardDataResult, any Error>?
+    var readIsPaused: Bool { pausedRead != nil }
     private var refreshContinuations: [CheckedContinuation<Void, Never>] = []
     private var backfillContinuations: [CheckedContinuation<Void, Never>] = []
     private var rebuildContinuations: [CheckedContinuation<Void, Never>] = []
@@ -1846,8 +2118,27 @@ private actor FakeDashboardDataClient: DashboardDataClient {
         self.rebuildProgressUpdates = rebuildProgressUpdates
     }
 
+    func pauseNextRead() { shouldPauseRead = true }
+    func pauseQuotaRead() { shouldPauseQuota = true }
+    func setCachedResult(_ result: DashboardDataResult) { loadResult = result }
+
+    func refreshQuotas() async throws -> DashboardDataResult? {
+        guard shouldPauseQuota else { return nil }
+        shouldPauseQuota = false
+        return try await withCheckedThrowingContinuation { pausedRead = $0 }
+    }
+
+    func finishRead(_ result: Result<DashboardDataResult, FakeClientError>) {
+        pausedRead?.resume(with: result)
+        pausedRead = nil
+    }
+
     func loadCached() async throws -> DashboardDataResult {
         loadCachedCount += 1
+        if shouldPauseRead {
+            shouldPauseRead = false
+            return try await withCheckedThrowingContinuation { pausedRead = $0 }
+        }
         currentResult = loadResult
         return loadResult
     }

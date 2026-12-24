@@ -78,7 +78,7 @@ flowchart TB
 | 启动、刷新、重建 | [DashboardRefreshCoordinator](../Sources/AgentVista/App/DashboardRefreshCoordinator.swift) 合并重复请求，管理定时循环。`DashboardStore` 通过 [DashboardDataClient](../Sources/AgentVista/Data/Providers/DashboardDataClient.swift) 执行操作并发布结果 | 重建等待已有的前台刷新结束。重建一旦排队，后续刷新和重复重建都等待它完成 |
 | 导入与历史补齐 | `DashboardStore` 发起历史补齐。[LiveDashboardDataClient](../Sources/AgentVista/Data/Providers/LiveDashboardDataClient.swift) 串行调度已启用的来源，导入完成后查询并返回汇总结果 | 若补齐期间仅偏好或额度查询发布了结果，按最新设置再读一次。若前台刷新版本已变化，丢弃旧结果 |
 | 选择渠道 | `DashboardStore.selectChannel` 处理全选与空选择，单渠道向 [DashboardChannelCache](../Sources/AgentVista/App/DashboardChannelCache.swift) 查询缓存和预热状态。需要重查时，客户端按渠道读取已入库的数据 | 选择范围与采集开关独立。切换不会启动导入或 CLI 请求。空选择直接显示空状态 |
-| 接收结果 | [DashboardSourceStatus](../Sources/AgentVista/Data/Providers/DashboardSourceStatus.swift) 结合 Codex 持久化的来源状态与 Antigravity 最近一次扫描情况生成结果。`DashboardStore` 在主线程更新可观察状态 | `snapshot` 跟随当前选择，`aggregateSnapshot` 保留汇总。局部失败时尽量保留可用数据并标记过期 |
+| 接收结果 | [DashboardSourceStatus](../Sources/AgentVista/Data/Providers/DashboardSourceStatus.swift) 汇总来源状态。[DashboardPublicationPolicy](../Sources/AgentVista/App/DashboardPublicationPolicy.swift) 判断异步结果应发布、补查或丢弃。`DashboardStore` 在主线程更新可观察状态 | `snapshot` 跟随当前选择，`aggregateSnapshot` 保留汇总。过期请求的错误不能覆盖较新的数据 |
 | 查看回复 | 详情界面直接调用独立的 [ReplyTraceService](../Sources/AgentVista/Data/Providers/ReplyTraceService.swift)，按线程选择读取器 | 打开调用链先取元数据，用户查看节点输入或输出时才读取正文。正文仅留在当前详情的内存中 |
 
 ### 数据存放与并发边界
@@ -206,6 +206,7 @@ Sources/AgentVista/
 | `AgentVistaApp` | 组合菜单栏、看板与设置 Scene，注入共享服务 |
 | `DashboardStore` | Main Actor 上发布加载、正常、空、过期、失败和不兼容状态 |
 | `DashboardRefreshCoordinator` | 合并并发启动与刷新，协调刷新和重建的先后顺序，管理自动刷新循环与菜单栏轮询间隔 |
+| `DashboardPublicationPolicy` | 管理发布、前台任务和设置的版本，检查异步结果时效，按需补查汇总 |
 | `DashboardChannelCache` | 判断单渠道快照能否复用，管理首次加载、预热结果接收和取消 |
 | `CodexSourceDiscovery` | 合并文件系统与线程索引，生成 rollout 清单和来源健康状态 |
 | `IncrementalJSONLReader` | 按字节偏移分块读取完整 JSONL 行，不加载整文件 |
@@ -530,6 +531,20 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 
 手动刷新、自动刷新和全量重建共享同一统计口径。全量重建通过异步进度回调上报清理、发现、逐文件导入和最终查询阶段。文件发现完成后以所选 rollout 总数为分母，每处理一个文件更新一次确定进度，`DashboardStore` 向设置页发布进度。
 
+### 11.4 异步结果的发布与失效
+
+`DashboardPublicationPolicy` 在主线程记录三个版本。发布版本用于判断汇总和单渠道缓存是否匹配。前台版本在常规刷新开始、采集开关变化或重建时推进，用于淘汰早期导入和历史补齐的旧结果。设置版本在订阅日期或采集开关变化、重建开始时立即推进，旧读取即使忽略取消也不能覆盖当前状态。
+
+| 操作 | 等待期间状态发生变化时的处理 |
+| --- | --- |
+| 首次读取与订阅日期重查 | 新汇总已发布或设置失效时，忽略较早的成功和失败结果。丢弃首次读取时取消随结果返回的预热任务 |
+| 前台刷新 | 设置变更后，使用新设置重读已导入的数据。忽略旧设置下的刷新错误。最新设置的补查失败时，保留上次可用数据并提示刷新失败 |
+| 提前导入与历史补齐 | 有更新的前台任务时放弃发布。只有汇总或订阅日期改变时，补查一次并重新核对版本 |
+| 额度更新 | 如果请求期间已发布其他数据或设置已变，重读汇总，保留新额度和最新用量 |
+| 重建 | 清空快照并使旧读取失效。期间只记录新的渠道选择，订阅日期多次编辑合并到回放结束后补查。如果补查期间又有编辑，继续按最新设置读取 |
+
+补查只调用 `loadCached()`，不会重复导入或重新请求 CLI。单渠道普通查询保留已有的合并策略，避免频繁发布汇总时反复中断用户正在等待的查询。全部渠道的新汇总可直接替代尚未完成的全选查询。
+
 ## 12. SQLite 数据模型与迁移
 
 当前数据库迁移版本为 19。读写拆分不改变表结构和统计口径。写连接在迁移前为应用统计库启用 WAL，迁移完成后再打开只读连接。SQLite 管理同目录的 `-wal` 和 `-shm` 文件。运行期间备份使用 SQLite backup，单独复制主文件可能遗漏已提交的数据。
@@ -743,6 +758,7 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 - 项目配置变更时的无新增用量刷新、当前配置优先级、历史根集合绑定、Git 身份变化后的安全修复、同名项目隔离，以及迁移、重启和重建后的数据保留。
 - 会话状态乱序、归档正交性、子代理和 stale 新鲜度。
 - `DashboardStore` 本地增量刷新与加载状态转换，以及 `DashboardRefreshCoordinator` 的启动时序、自动刷新启停、并发合并和重建排队。
+- `DashboardPublicationPolicy` 在启动、订阅变更、前台刷新、历史补齐、额度查询与重建交错时的发布规则。使用临时 SQLite 阻塞重建前的订阅读取，验证旧结果不会让重建中的看板或提醒恢复旧快照。
 - Codex 默认额度池筛选、周窗口识别、过期观测处理和 rollout 本地读取降级。
 - Antigravity 三类来源发现、同 UUID 去重、只读索引、半行与日志改写、项目归属修复。
 - CLI 额度及可用模型解析、Orca 默认记录隔离、套餐推测有效期与手动覆盖。

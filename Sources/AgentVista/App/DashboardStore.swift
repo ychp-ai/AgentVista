@@ -26,8 +26,7 @@ final class DashboardStore {
     private let client: any DashboardDataClient
     private let refreshCoordinator: DashboardRefreshCoordinator
     private let channelCache = DashboardChannelCache()
-    private var publicationRevision: UInt64 = 0
-    private var foregroundRevision: UInt64 = 0
+    private let publication: DashboardPublicationPolicy
     private var backfillTask: Task<Void, Never>?
     private var channelTask: Task<Void, Never>?
     private var quotaRefreshTask: Task<Void, Never>?
@@ -43,6 +42,7 @@ final class DashboardStore {
         }
     ) {
         self.client = client
+        publication = DashboardPublicationPolicy { try await client.loadCached() }
         refreshCoordinator = DashboardRefreshCoordinator(interval: usageRefreshInterval, sleeper: sleeper)
         isAutomaticRefreshEnabled = automaticRefreshEnabled
     }
@@ -102,6 +102,8 @@ final class DashboardStore {
         guard selectedChannel != channel else { return }
         selectedChannel = channel
         cancelChannelQuery()
+        // The final rebuilt aggregate will resolve whichever selection is current.
+        guard !isRebuildingData else { return }
         showSelectedChannel()
     }
 
@@ -122,7 +124,7 @@ final class DashboardStore {
             isChannelLoading = false
             apply(allChannelResult)
         } else {
-            switch channelCache.lookup(channel, revision: publicationRevision) {
+            switch channelCache.lookup(channel, revision: publication.revision) {
             case .current(let result):
                 isChannelLoading = false
                 apply(result)
@@ -156,7 +158,7 @@ final class DashboardStore {
         if clearCurrent { state = .loading }
         isChannelLoading = true
         let client = self.client
-        let queryRevision = publicationRevision
+        let queryRevision = publication.revision
         channelTask = Task { @MainActor [weak self, client] in
             do {
                 let result = try await client.loadCached(channel: channel)
@@ -203,16 +205,26 @@ final class DashboardStore {
     }
 
     func loadCached() async {
-        guard channelCache.beginInitialLoad() else { return }
+        guard !isRebuildingData, channelCache.beginInitialLoad() else { return }
+        let started = publication.version
         do {
             let initial = try await client.loadInitial()
+            guard publication.acceptsRead(started) else {
+                for task in initial.channels.values { task.cancel() }
+                finishObsoleteInitialRead()
+                return
+            }
             // Bind warmups to the aggregate published in this same MainActor turn.
-            let accepted = channelCache.acceptInitial(initial, revision: publicationRevision &+ 1) { [weak self] channel in
+            let accepted = channelCache.acceptInitial(initial, revision: publication.nextRevision) { [weak self] channel in
                 guard let self, self.selectedChannel == channel, self.channelTask == nil else { return }
                 self.showSelectedChannel()
             }
             if accepted { publish(initial.aggregate) }
         } catch {
+            guard publication.acceptsRead(started) else {
+                finishObsoleteInitialRead()
+                return
+            }
             guard channelCache.failInitialLoad() else { return }
             if selectedChannel.providers.count == 1 {
                 refreshSelectedChannel(clearCurrent: true)
@@ -220,6 +232,12 @@ final class DashboardStore {
                 state = .failed("无法读取已保存的 AgentVista 数据。")
             }
         }
+    }
+
+    private func finishObsoleteInitialRead() {
+        // A selected channel may still be waiting for the discarded warmup.
+        guard channelCache.failInitialLoad(), selectedChannel.providers.count == 1 else { return }
+        showSelectedChannel()
     }
 
     func refreshWhileMenuBarIsPresented() async {
@@ -241,33 +259,40 @@ final class DashboardStore {
 
     private func performRefresh() async {
         refreshQuotasInBackground()
-        foregroundRevision &+= 1
+        publication.beginForeground()
+        let started = publication.version
         isRefreshing = true
         defer { isRefreshing = false }
+        var result: DashboardDataResult
         do {
-            var result = try await client.refreshUsage()
+            result = try await client.refreshUsage()
             // Confirm a transient partial read before publishing it to the UI.
             if case .stale = result {
                 try Task.checkCancellation()
                 result = try await client.refreshUsage()
             }
-            guard !Task.isCancelled else { return }
-            publish(result)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard publication.acceptsForeground(started) else { return }
+            publishRefreshFailure()
+            return
+        }
+        do {
+            try await publication.receive(result, from: .refresh, since: started, publish: publish)
+        } catch {
+            // Only a still-current revalidation can throw here, even if the import is obsolete.
             publishRefreshFailure()
         }
     }
 
     private func refreshQuotasInBackground() {
-        guard quotaRefreshTask == nil else { return }
+        guard !isRebuildingData, quotaRefreshTask == nil else { return }
         let client = self.client
+        let started = publication.version
         quotaRefreshTask = Task { @MainActor [weak self, client] in
             defer { self?.quotaRefreshTask = nil }
             do {
-                if let result = try await client.refreshQuotas(), !Task.isCancelled {
-                    self?.publish(result)
-                }
+                guard let result = try await client.refreshQuotas(), let self else { return }
+                try await self.publication.receive(result, from: .quota, since: started, publish: self.publish)
             } catch {
                 // The local quota fallback and usage import remain available.
             }
@@ -283,15 +308,13 @@ final class DashboardStore {
     private func performRebuild() async {
         backfillTask?.cancel()
         backfillTask = nil
-        foregroundRevision &+= 1
-        publicationRevision &+= 1
+        invalidateReads(.rebuild)
         isRebuildingData = true
         rebuildProgress = .resetting
         quotaRefreshTask?.cancel()
         isChannelLoading = false
         aggregateSnapshot = nil
         allChannelResult = nil
-        invalidateChannelCache()
         sourceSummary = nil
         state = .loading
 
@@ -299,15 +322,15 @@ final class DashboardStore {
             isRebuildingData = false
             rebuildProgress = nil
         }
+        let started = publication.version
         do {
             let result = try await client.rebuildFromLocalData { [weak self] progress in
                 await self?.updateRebuildProgress(progress)
             }
-            guard !Task.isCancelled else { return }
-            publish(result)
+            try await publication.receive(result, from: .rebuild, since: started, publish: publish)
         } catch {
             guard !Task.isCancelled else { return }
-            publicationRevision &+= 1
+            publication.advanceRevision()
             state = .failed("无法重新抓取本地数据，请稍后重试。")
         }
     }
@@ -330,25 +353,26 @@ final class DashboardStore {
         }
     }
 
-    private func invalidateChannelCache() {
+    private func invalidateReads(_ reason: DashboardPublicationPolicy.Invalidation) {
+        publication.invalidate(reason)
         cancelChannelQuery()
         channelCache.invalidate()
     }
 
     func subscriptionPreferenceDidChange() async {
-        invalidateChannelCache()
+        invalidateReads(.subscription)
+        guard !isRebuildingData else { return }
         do {
-            publish(try await client.loadCached())
+            try await publication.reloadForPreferences(publish: publish)
         } catch {
             publishRefreshFailure()
         }
     }
 
     func antigravityCollectionPreferenceDidChange(isEnabled: Bool) async {
-        invalidateChannelCache()
+        invalidateReads(.collection)
         backfillTask?.cancel()
         backfillTask = nil
-        foregroundRevision &+= 1
         if isEnabled {
             await publishEarlySources(scope: .foreground)
             await publishEarlySources(scope: .history)
@@ -359,28 +383,25 @@ final class DashboardStore {
 
     private func publishEarlySources(scope: ImportScope) async {
         guard !refreshCoordinator.hasPendingWork else { return }
-        let capturedPublicationRevision = publicationRevision
-        let capturedForegroundRevision = foregroundRevision
+        let started = publication.version
         do {
             guard let result = try await client.refreshEarlySources(scope: scope) else { return }
-            try await publishBackgroundImport(
-                result, publication: capturedPublicationRevision, foreground: capturedForegroundRevision
-            )
+            try await publication.receive(result, from: .backgroundImport, since: started, publish: publish)
         } catch {
             // The normal refresh reports source failures and still tries Codex.
         }
     }
 
     private func launchBackfill() {
-        guard backfillTask == nil else { return }
+        guard !isRebuildingData, backfillTask == nil else { return }
         let client = self.client
-        let capturedPublicationRevision = publicationRevision
-        let capturedForegroundRevision = foregroundRevision
+        let started = publication.version
         backfillTask = Task { @MainActor [weak self, client] in
             do {
                 let result = try await client.backfillHistory()
-                try await self?.publishBackgroundImport(
-                    result, publication: capturedPublicationRevision, foreground: capturedForegroundRevision
+                guard let self else { return }
+                try await self.publication.receive(
+                    result, from: .backgroundImport, since: started, publish: self.publish
                 )
             } catch {
                 // Foreground state remains authoritative when optional history work fails.
@@ -388,24 +409,8 @@ final class DashboardStore {
         }
     }
 
-    private func publishBackgroundImport(
-        _ result: DashboardDataResult, publication: UInt64, foreground: UInt64
-    ) async throws {
-        guard !Task.isCancelled, foregroundRevision == foreground else { return }
-        guard publicationRevision != publication else {
-            publish(result)
-            return
-        }
-        // A quota or preference read can now finish during import. Keep its
-        // settings and pick up the commits that arrived after its snapshot.
-        let revision = publicationRevision
-        let latest = try await client.loadCached()
-        guard !Task.isCancelled, foregroundRevision == foreground, publicationRevision == revision else { return }
-        publish(latest)
-    }
-
     private func publish(_ result: DashboardDataResult) {
-        publicationRevision &+= 1
+        publication.advanceRevision()
         let resolvedResult: DashboardDataResult
         if case .unsupported = result, let aggregateSnapshot, let sourceSummary {
             resolvedResult = .stale(aggregateSnapshot, sourceSummary, "数据格式发生变化，正在显示上次可用数据。")
@@ -432,6 +437,8 @@ final class DashboardStore {
             refreshSelectedChannel(clearCurrent: false)
             return
         }
+        cancelChannelQuery()
+        isChannelLoading = false
         apply(resolvedResult)
     }
 
@@ -456,7 +463,7 @@ final class DashboardStore {
     }
 
     private func publishRefreshFailure() {
-        publicationRevision &+= 1
+        publication.advanceRevision()
         if channelTask == nil && !channelCache.isPrewarming(selectedChannel) {
             isChannelLoading = false
         }
