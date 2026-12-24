@@ -3,6 +3,22 @@ import XCTest
 @testable import AgentVista
 
 final class UsageStoreTests: XCTestCase {
+    func testRetainedRowsKeepValuesWhenColumnTypesChange() throws {
+        let database = try SQLiteDatabase(url: temporaryDatabaseURL())
+        let sql = """
+            SELECT 1 AS id, 'first' AS value, NULL AS detail
+            UNION ALL SELECT 2, NULL, 3.5
+            UNION ALL SELECT 3, 42, 'last'
+            """
+        let rows = try database.query(sql: sql)
+        XCTAssertEqual(rows, [
+            ["id": .integer(1), "value": .text("first"), "detail": .null],
+            ["id": .integer(2), "value": .null, "detail": .real(3.5)],
+            ["id": .integer(3), "value": .integer(42), "detail": .text("last")]
+        ])
+        XCTAssertEqual(try database.mapQuery(sql: sql) { $0["value"] }, rows.map { $0["value"] })
+    }
+
     func testDashboardActivityAggregationIsolatesChannelsAndPreservesSpawnBoundaries() throws {
         let url = temporaryDatabaseURL()
         let store = try UsageStore(databaseURL: url)
@@ -30,6 +46,142 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertThrowsError(try counts(.codex, end: 2_001))
     }
 
+    @MainActor
+    func testFirstCodexSelectionCanDisplayWhileStartupImportHoldsDatabase() async throws {
+        try await checkSelectionDuringImport(.codex, tokens: 100, tool: "read")
+    }
+
+    @MainActor
+    func testFirstAntigravitySelectionCanDisplayWhileStartupImportHoldsDatabase() async throws {
+        try await checkSelectionDuringImport(.antigravity, tokens: 200, tool: "write")
+    }
+
+    @MainActor
+    private func checkSelectionDuringImport(_ channel: UsageChannel, tokens: Int, tool: String) async throws {
+        let url = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let database = try UsageStore(databaseURL: url)
+        try database.commit(providerBatch(.codex, id: "codex", total: 100, activityName: "read"))
+        try database.commit(providerBatch(.antigravity, id: "agy", total: 200, activityName: "write"))
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: url.appendingPathExtension("synthetic"), databaseURL: url,
+            beforeImport: { scope in
+                guard scope == .foreground else { return }
+                signal.yield()
+                signal.finish()
+                for await _ in blocked { break }
+            }
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        XCTAssertEqual(store.snapshot?.totalTokens, 300)
+        let refresh = Task { try await client.refreshUsage() }
+        for await _ in entered { break }
+        store.selectChannel(channel)
+        for _ in 0..<100 where store.snapshot?.channel != channel {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(store.snapshot?.channel, channel)
+        XCTAssertEqual(store.snapshot?.totalTokens, tokens)
+        XCTAssertEqual(store.snapshot?.activityRankings.allTime.tools.map(\.name), [tool])
+        XCTAssertFalse(store.isChannelLoading)
+        XCTAssertEqual(store.aggregateSnapshot?.totalTokens, 300)
+        store.selectChannel(.all)
+        XCTAssertEqual(store.snapshot?.totalTokens, 300)
+        refresh.cancel()
+        release.finish()
+        _ = await refresh.result
+    }
+
+    func testPreparedCodexMatchesFreshSQLAndIgnoresLaterCommits() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "cli", total: 100, activityName: "read"))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 200, activityName: "spawn_agent"))
+        try SQLiteDatabase(url: url).execute(sql: "UPDATE quota_snapshots SET resets_at_ms = 100000000")
+        let now = Date(timeIntervalSince1970: 3_601)
+        let service = DashboardQueryService(store: store)
+        let metadata = UsageThreadMetadata(parentThreadIDsByChildThreadID: ["thread-cli": "thread-agy"])
+        let prepared = try service.prepare(
+            now: now, calendar: UsageCalendar.utc, usageCalendar: nil,
+            firstSubscriptionDate: .init(timeIntervalSince1970: 1), channel: .all,
+            antigravityQuotas: [.init(id: "5h", title: "5h", remaining: 0.9, resetText: "", provider: .antigravity)],
+            antigravityPlanInference: nil, metadata: metadata
+        )
+        let expected = try service.snapshot(
+            now: now, calendar: UsageCalendar.utc, firstSubscriptionDate: .init(timeIntervalSince1970: 1),
+            channel: .codex, metadata: metadata
+        )
+        try store.commit(providerBatch(.codex, id: "new", total: 400))
+        let preparedCodex = try prepared.startupSnapshot(for: .codex)
+        XCTAssertEqual(preparedCodex.channel, .codex)
+        XCTAssertEqual(preparedCodex.totalTokens, 100)
+        XCTAssertEqual(preparedCodex.workspaceUsage, expected.workspaceUsage)
+        XCTAssertEqual(preparedCodex.modelUsage, expected.modelUsage)
+        XCTAssertEqual(preparedCodex.activityRankings, expected.activityRankings)
+        XCTAssertEqual(preparedCodex.periods.map(\.total), expected.periods.map(\.total))
+        XCTAssertEqual(preparedCodex.dailyUsage.map(\.total), expected.dailyUsage.map(\.total))
+        XCTAssertEqual(preparedCodex.subscriptionCycleUsage.map(\.total), expected.subscriptionCycleUsage.map(\.total))
+        XCTAssertEqual(preparedCodex.quotas.map(\.provider), [.codex])
+        XCTAssertEqual(preparedCodex.weeklyQuota?.remaining, expected.weeklyQuota?.remaining)
+        XCTAssertEqual(try prepared.snapshot().totalTokens, 300)
+    }
+
+    func testPreparedAntigravityMatchesSQLWithoutCodexQuotaHistoryOrIssues() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "cli", total: 100, activityName: "codex"))
+        try store.commit(providerBatch(.codex, id: "desktop", total: 200, source: .desktop))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 400, activityName: "agy"))
+        let database = try SQLiteDatabase(url: url)
+        try database.execute(sql: "UPDATE quota_snapshots SET resets_at_ms = 100000000 WHERE provider = 'codex'")
+        try database.execute(sql: "UPDATE quota_snapshots SET observed_at_ms = 3000000, remaining = 0.5 WHERE fingerprint = 'quota-desktop'")
+        let service = DashboardQueryService(store: store)
+        let now = Date(timeIntervalSince1970: 3_601)
+        let quotas = [
+            QuotaSnapshot(id: "5h", title: "5h", remaining: 0.9, resetText: "", provider: .antigravity),
+            QuotaSnapshot(id: "7d", title: "7d", remaining: 0.6, resetText: "", provider: .antigravity)
+        ]
+        let plan = AntigravityPlanInference(kind: .fiveHour, observedAt: now, expiresAt: now.addingTimeInterval(60))
+        let metadata = UsageThreadMetadata(parentThreadIDsByChildThreadID: ["thread-agy": "thread-cli"])
+        func prepare() throws -> PreparedDashboardQuery {
+            try service.prepare(
+                now: now, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: .init(timeIntervalSince1970: 1),
+                channel: .all, antigravityQuotas: quotas, antigravityPlanInference: plan, metadata: metadata
+            )
+        }
+        let query = try prepare()
+        let aggregate = try query.snapshot()
+        XCTAssertEqual(aggregate.todayQuotaConsumption.percentagePoints, 25)
+        XCTAssertFalse(aggregate.quotaHistory.points.isEmpty)
+        let expected = try service.snapshot(
+            now: now, calendar: UsageCalendar.utc, firstSubscriptionDate: .init(timeIntervalSince1970: 1),
+            channel: .antigravity, antigravityQuotas: quotas, antigravityPlanInference: plan, metadata: metadata
+        )
+        let actual = try query.startupSnapshot(for: .antigravity)
+        XCTAssertEqual(actual.channel, .antigravity)
+        XCTAssertEqual(actual.planName, expected.planName)
+        XCTAssertEqual(actual.antigravityPlanInference, plan)
+        XCTAssertEqual(actual.quotas.map(\.remaining), [0.9, 0.6])
+        XCTAssertEqual(actual.quotas.map(\.provider), [.antigravity, .antigravity])
+        XCTAssertTrue(actual.quotaHistory.points.isEmpty)
+        XCTAssertEqual(actual.quotaHistory.start, expected.quotaHistory.start)
+        XCTAssertNil(actual.rollingSevenDayQuotaConsumption.percentagePoints)
+        XCTAssertTrue(actual.periods.allSatisfy { $0.quotaConsumption.percentagePoints == nil })
+        XCTAssertTrue(actual.dailyUsage.allSatisfy { $0.quotaStatistics?.changes.isEmpty == true })
+        XCTAssertTrue(actual.subscriptionCycleUsage.allSatisfy { $0.quotaConsumption.percentagePoints == nil })
+        XCTAssertEqual(actual.dailyUsage.map(\.total), expected.dailyUsage.map(\.total))
+        XCTAssertEqual(actual.workspaceUsage, expected.workspaceUsage)
+        XCTAssertEqual(actual.activityRankings, expected.activityRankings)
+        XCTAssertEqual(actual.modelUsage, expected.modelUsage)
+        try database.execute(sql: "UPDATE quota_snapshots SET resets_at_ms = 3500000 WHERE provider = 'codex'")
+        let expired = try prepare()
+        XCTAssertEqual(try expired.snapshot().issues, [.expiredQuota(id: "7d")])
+        XCTAssertTrue(try expired.startupSnapshot(for: .antigravity).issues.isEmpty)
+    }
+
     func testChannelFilteringKeepsUsageAndSharedQuotasInTheirCorrectScopes() throws {
         let url = temporaryDatabaseURL()
         let store = try UsageStore(databaseURL: url)
@@ -45,7 +197,7 @@ final class UsageStoreTests: XCTestCase {
         let query = DashboardQueryService(store: store)
         let now = Date(timeIntervalSince1970: 3_601)
         func snapshot(_ channel: UsageChannel) throws -> DashboardSnapshot {
-            try query.snapshot(now: now, calendar: CodexUsageCalendar.utc, channel: channel)
+            try query.snapshot(now: now, calendar: UsageCalendar.utc, channel: channel)
         }
         let all = try snapshot(.all)
         let codex = try snapshot(.codex)
@@ -77,8 +229,10 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertNil(agy.todayQuotaConsumption.percentagePoints)
 
         let isolatedChild = try query.snapshot(
-            now: now, calendar: CodexUsageCalendar.utc, channel: .antigravity,
-            parentThreadIDsByChildThreadID: ["thread-orca": "thread-cli"]
+            now: now, calendar: UsageCalendar.utc, channel: .antigravity,
+            metadata: .init(
+                parentThreadIDsByChildThreadID: ["thread-orca": "thread-cli"]
+            )
         )
         let threadIDs = isolatedChild.workspaceUsage.allTime.entries.flatMap { $0.conversations.map(\.shortThreadID) }
         XCTAssertTrue(threadIDs.contains(ThreadDisplayIdentifier.make(from: "thread-orca")))
@@ -94,10 +248,10 @@ final class UsageStoreTests: XCTestCase {
 
         let query = DashboardQueryService(store: store)
         let now = Date(timeIntervalSince1970: 3_601)
-        let agy = try query.snapshot(now: now, calendar: CodexUsageCalendar.utc, channel: .antigravity)
+        let agy = try query.snapshot(now: now, calendar: UsageCalendar.utc, channel: .antigravity)
         XCTAssertEqual(agy.todayTokens, 200)
         XCTAssertEqual(agy.planName, "Plus")
-        XCTAssertThrowsError(try query.snapshot(now: now, calendar: CodexUsageCalendar.utc, channel: .all))
+        XCTAssertThrowsError(try query.snapshot(now: now, calendar: UsageCalendar.utc, channel: .all))
     }
 
     func testChannelSessionAndLifecycleQueriesRespectProviderAndTimeBoundaries() throws {
@@ -214,7 +368,7 @@ final class UsageStoreTests: XCTestCase {
         try database.execute(sql: "UPDATE usage_events SET provider = 'antigravity' WHERE fingerprint = 'agy'")
 
         let snapshot = try DashboardQueryService(store: store).snapshot(
-            now: Date(timeIntervalSince1970: 2), calendar: CodexUsageCalendar.utc
+            now: Date(timeIntervalSince1970: 2), calendar: UsageCalendar.utc
         )
         let day = try XCTUnwrap(snapshot.dailyUsage.first { $0.id == "1970-01-01" })
         XCTAssertEqual(day.total, 1_000)
@@ -229,7 +383,7 @@ final class UsageStoreTests: XCTestCase {
         let store = try makeStore()
         try store.commit(providerBatch(.codex, id: "codex", total: 100))
         let snapshot = try DashboardQueryService(store: store).snapshot(
-            now: Date(timeIntervalSince1970: 2), calendar: CodexUsageCalendar.utc
+            now: Date(timeIntervalSince1970: 2), calendar: UsageCalendar.utc
         )
         XCTAssertNil(snapshot.fiveHourQuota)
         XCTAssertFalse(snapshot.providerUsage.contains { $0.provider == .antigravity })
@@ -1479,7 +1633,7 @@ final class UsageStoreTests: XCTestCase {
     }
 
     private func providerBatch(_ provider: UsageProvider, id: String, total: Int64,
-                               source: CodexSourceKind? = nil, activityName: String = "read") -> ImportBatch {
+                               source: UsageSourceKind? = nil, activityName: String = "read") -> ImportBatch {
         let threadID = "thread-\(id)"
         let source = source ?? (provider == .codex ? .cli : .antigravityOrca)
         let plan = PlanResolver.resolve(rawValue: "plus")

@@ -117,7 +117,7 @@ struct AntigravityIndexReader {
             records[id] = AntigravityConversationMetadata(
                 title: title.flatMap { $0.isEmpty ? nil : String($0.prefix(120)) },
                 project: project, workspace: workspace,
-                parentThreadID: parent.map { "agy:\($0)" }, isIdle: idle,
+                parentThreadID: parent.map { UsageProvider.antigravity.threadID(for: $0) }, isIdle: idle,
                 lastModifiedMilliseconds: text(5).flatMap(Self.milliseconds)
             )
         }

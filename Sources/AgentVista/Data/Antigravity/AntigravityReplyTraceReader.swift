@@ -1,7 +1,7 @@
 import Foundation
 
 /// Reads metadata only until the user opens an individual node's input/output.
-struct AntigravityReplyTraceReader {
+struct AntigravityReplyTraceReader: ReplyTraceReading {
     let roots: AntigravitySourceRoots
     var lineReader = ReplyTraceLineReader()
 

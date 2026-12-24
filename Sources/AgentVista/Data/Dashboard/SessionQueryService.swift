@@ -5,7 +5,7 @@ struct SessionFilter: Sendable {
     let displayStates: Set<SessionDisplayState>
     let activities: Set<SessionActivityState>
     let archives: Set<SessionArchiveState>
-    let sources: Set<CodexSourceKind>
+    let sources: Set<UsageSourceKind>
     let models: Set<String>
     let plans: Set<PlanKind>
     let updatedAfterMilliseconds: Int64?
@@ -15,7 +15,7 @@ struct SessionFilter: Sendable {
         displayStates: Set<SessionDisplayState> = [],
         activities: Set<SessionActivityState> = [],
         archives: Set<SessionArchiveState> = [],
-        sources: Set<CodexSourceKind> = [],
+        sources: Set<UsageSourceKind> = [],
         models: Set<String> = [],
         plans: Set<PlanKind> = [],
         updatedAfterMilliseconds: Int64? = nil,
@@ -42,7 +42,7 @@ struct SessionSummary: Sendable {
     let shortThreadID: String
     let createdAtMilliseconds: Int64?
     let updatedAtMilliseconds: Int64?
-    let source: CodexSourceKind
+    let source: UsageSourceKind
     let model: String
     let plan: PlanKind
     let displayState: SessionDisplayState

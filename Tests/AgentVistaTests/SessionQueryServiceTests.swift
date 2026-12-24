@@ -160,7 +160,7 @@ final class SessionQueryServiceTests: XCTestCase {
     private func session(
         threadID: String,
         sourceFileID: String,
-        source: CodexSourceKind = .cli,
+        source: UsageSourceKind = .cli,
         activity: SessionActivityState,
         archive: SessionArchiveState = .active,
         model: String = "test-model",

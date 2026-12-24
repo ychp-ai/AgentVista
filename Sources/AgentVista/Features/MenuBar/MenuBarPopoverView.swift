@@ -137,7 +137,7 @@ struct MenuBarQuotaGroup: Identifiable {
     var id: String { provider.rawValue }
 
     static func groups(channel: UsageChannel, quotas: [QuotaSnapshot]) -> [MenuBarQuotaGroup] {
-        [UsageProvider.codex, .antigravity]
+        UsageProvider.allCases
             .filter { channel.includes($0) }
             .map { provider in
                 MenuBarQuotaGroup(provider: provider, quotas: quotas.filter { $0.provider == provider })

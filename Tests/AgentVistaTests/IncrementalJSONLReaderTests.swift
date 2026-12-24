@@ -631,7 +631,7 @@ final class IncrementalJSONLReaderTests: XCTestCase {
         XCTAssertEqual(metadata.parentThreadIDsByChildThreadID, ["child": "parent"])
         XCTAssertEqual(
             metadata.childThreadRelationsByChildThreadID["child"],
-            CodexChildThreadRelation(
+            ChildThreadRelation(
                 parentThreadID: "parent",
                 childCreatedAtMilliseconds: 1_000
             )

@@ -237,7 +237,7 @@ struct DocumentationDataClient: DashboardDataClient {
     func loadCached() async throws -> DashboardDataResult { result }
     func refreshUsage() async throws -> DashboardDataResult { result }
     func backfillHistory() async throws -> DashboardDataResult { result }
-    func rebuildFromLocalData(progress: @escaping CodexImportProgressHandler) async throws -> DashboardDataResult { result }
+    func rebuildFromLocalData(progress: @escaping ImportProgressHandler) async throws -> DashboardDataResult { result }
     var result: DashboardDataResult { .loaded(DocumentationFixture.snapshot, Self.summary) }
     static let summary = SourceSummary(cli: .connected, desktop: .connected, index: .connected,
                                        lastSuccessfulRefresh: DocumentationFixture.now,

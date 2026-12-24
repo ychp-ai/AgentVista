@@ -3,6 +3,98 @@ import XCTest
 @testable import AgentVista
 
 final class DashboardQueryServiceTests: XCTestCase {
+    func testMonthlyTrendKeepsTiedEventsAtLeapDayAndAtQueryCutoff() throws {
+        let calendar = UsageCalendar.utc
+        let formatter = ISO8601DateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2024-01-31T12:00:00Z"))
+        let leapDay = try XCTUnwrap(formatter.date(from: "2024-02-29T12:00:00Z"))
+        let now = try XCTUnwrap(formatter.date(from: "2024-03-31T12:00:00Z"))
+        let store = try makeStore()
+        try store.commit(batch(events: [
+            usage("before", at: start.addingTimeInterval(-1), total: 1),
+            usage("first", at: start, total: 2),
+            usage("previous", at: leapDay.addingTimeInterval(-0.001), total: 4),
+            usage("leap-b", at: leapDay, total: 8),
+            usage("leap-a", at: leapDay, total: 16),
+            usage("now-b", at: now, total: 32),
+            usage("now-a", at: now, total: 64),
+            usage("future", at: now.addingTimeInterval(0.001), total: 128)
+        ], quotas: []))
+        let window = try DashboardQueryWindow(
+            now: now, calendar: calendar, usageCalendar: nil, firstSubscriptionDate: start
+        )
+        let rows = try DashboardUsageRows(store.usageEvents(), window: window)
+        XCTAssertEqual(rows.subscription?.map(\.fingerprint), ["now-a", "now-b"])
+        let trends = UsageTrendAnalysis(rows: rows, window: window, consumption: QuotaConsumptionHistory())
+        XCTAssertEqual(try trends.subscriptionCycles().map(\.total), [6, 24, 96])
+        let days = try trends.days(quotaDays: [:])
+        XCTAssertEqual(days.filter { $0.total > 0 }.map(\.total), [3, 28, 96])
+        XCTAssertEqual(days.count, 61)
+    }
+
+    func testToolRankingsMatchSQLAcrossThreadsTurnsAndBinaryNameTies() throws {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let window = try DashboardQueryWindow(
+            now: now, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: nil
+        )
+        let store = try makeStore()
+        try store.commit(batch(events: [], quotas: [], activityEvents: [
+            activity("composed", kind: .tool, name: "\u{e9}", at: now),
+            activity("decomposed", kind: .tool, name: "e\u{301}", at: now, threadID: "other"),
+            activity("one", kind: .tool, name: "repeat", at: window.todayStart, turnID: nil),
+            activity("two", kind: .tool, name: "repeat", at: window.sevenDayStart, turnID: "turn-2"),
+            activity("three", kind: .tool, name: "repeat", at: window.thirtyDayStart, threadID: "other"),
+            activity("old", kind: .tool, name: "z", at: window.thirtyDayStart.addingTimeInterval(-1)),
+            activity("future", kind: .tool, name: "repeat", at: now.addingTimeInterval(1))
+        ]))
+        let rankings = try ActivityRankingQuery(store: store, window: window, channel: .all).rankings()
+        let cases: [(Int64?, ActivityRanking)] = [
+            (window.todayStartMilliseconds, rankings.today),
+            (window.sevenDayStartMilliseconds, rankings.sevenDays),
+            (window.thirtyDayStartMilliseconds, rankings.thirtyDays),
+            (nil, rankings.allTime)
+        ]
+        for (start, ranking) in cases {
+            let expected = try store.activityCounts(kind: .tool, fromMilliseconds: start, toMilliseconds: window.end)
+            XCTAssertEqual(ranking.tools.map { Data($0.name.utf8) }, expected.map { Data($0.name.utf8) })
+            XCTAssertEqual(ranking.tools.map { Int64($0.count) }, expected.map(\.count))
+        }
+    }
+
+    func testAnalysisWindowsShareCutoffButKeepLocalAndUTCPeriodsDistinct() throws {
+        var local = UsageCalendar.utc
+        local.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3_600))
+        let midnight = local.startOfDay(for: Date(timeIntervalSince1970: 2_000_000_000))
+        let now = midnight.addingTimeInterval(120)
+        let cycle = midnight.addingTimeInterval(60)
+        let store = try makeStore()
+        try store.commit(batch(events: [
+            usage("yesterday", at: midnight.addingTimeInterval(-1), total: 1),
+            usage("midnight", at: midnight, total: 2),
+            usage("cycle", at: cycle, total: 4),
+            usage("now", at: now, total: 8),
+            usage("future", at: now.addingTimeInterval(0.125), total: 16)
+        ], quotas: []))
+
+        let window = try DashboardQueryWindow(
+            now: now, calendar: local, usageCalendar: UsageCalendar.utc, firstSubscriptionDate: cycle
+        )
+        let rows = try DashboardUsageRows(store.usageEvents(), window: window)
+        let rankings = try ModelUsageAnalysis.rankings(for: rows)
+        let summaries = try ModelUsageAnalysis.providerSummaries(for: rows)
+        let trends = UsageTrendAnalysis(rows: rows, window: window, consumption: QuotaConsumptionHistory())
+        let periods = try trends.periods(worktimeByPeriodID: [:])
+
+        XCTAssertEqual(rankings.today.totalTokens, 14)
+        XCTAssertEqual(rankings.subscriptionCycle.totalTokens, 12)
+        XCTAssertEqual(rankings.allTime.totalTokens, 15)
+        XCTAssertEqual(try trends.days(quotaDays: [:]).last?.total, 15)
+        XCTAssertEqual(try trends.subscriptionCycles().last?.total, 12)
+        XCTAssertEqual(periods.first { $0.id == "today" }?.total, rankings.today.totalTokens)
+        XCTAssertEqual(periods.first { $0.id == "allTime" }?.total, 31)
+        XCTAssertEqual(summaries.first?.allTimeTokens, 31)
+    }
+
     func testCyclicSubagentRelationshipsKeepEachOriginalReply() throws {
         let store = try makeStore()
         let now = Date(timeIntervalSince1970: 200)
@@ -28,8 +120,10 @@ final class DashboardQueryServiceTests: XCTestCase {
             ]
         ))
         let snapshot = try DashboardQueryService(store: store).snapshot(
-            now: now, calendar: CodexUsageCalendar.utc,
-            parentThreadIDsByChildThreadID: ["a": "b", "b": "a", "c": "a"]
+            now: now, calendar: UsageCalendar.utc,
+            metadata: .init(
+                parentThreadIDsByChildThreadID: ["a": "b", "b": "a", "c": "a"]
+            )
         )
         let conversations = try XCTUnwrap(snapshot.workspaceUsage.allTime.entries.first?.visibleConversations)
         XCTAssertEqual(conversations.count, 3)
@@ -39,7 +133,7 @@ final class DashboardQueryServiceTests: XCTestCase {
     }
 
     func testReplyRollupsRespectPeriodBoundariesAndActivityCounts() throws {
-        let calendar = CodexUsageCalendar.utc
+        let calendar = UsageCalendar.utc
         let day = calendar.startOfDay(for: Date(timeIntervalSince1970: 2_000_000_000))
         let now = day.addingTimeInterval(3_600)
         let cycleStart = day.addingTimeInterval(30)
@@ -108,12 +202,12 @@ final class DashboardQueryServiceTests: XCTestCase {
         try store.commit(imported)
         try store.commit(imported)
         let query = DashboardQueryService(store: store)
-        let rate = try XCTUnwrap(query.snapshot(now: now, calendar: CodexUsageCalendar.utc).outputTokenRate)
+        let rate = try XCTUnwrap(query.snapshot(now: now, calendar: UsageCalendar.utc).outputTokenRate)
         XCTAssertEqual(rate.outputTokens, 300)
         XCTAssertEqual(rate.durationMilliseconds, 200_000)
         XCTAssertEqual(rate.tokensPerSecond, 1.5)
         XCTAssertEqual(rate.measuredAt, endedAt)
-        XCTAssertEqual(try query.snapshot(now: now.addingTimeInterval(86_400), calendar: CodexUsageCalendar.utc).outputTokenRate, rate)
+        XCTAssertEqual(try query.snapshot(now: now.addingTimeInterval(86_400), calendar: UsageCalendar.utc).outputTokenRate, rate)
     }
 
     func testOutputRateUpdatesOnCompletionUsesWeightedTaskAverageAndSkipsMissingDuration() throws {
@@ -173,7 +267,9 @@ final class DashboardQueryServiceTests: XCTestCase {
         ]))
         let rate = try XCTUnwrap(DashboardQueryService(store: store).snapshot(
             now: date(100), calendar: .current,
-            parentThreadIDsByChildThreadID: ["child": "parent"]
+            metadata: .init(
+                parentThreadIDsByChildThreadID: ["child": "parent"]
+            )
         ).outputTokenRate)
         XCTAssertEqual(rate.outputTokens, 600)
         XCTAssertEqual(rate.durationMilliseconds, 30_000)
@@ -196,18 +292,18 @@ final class DashboardQueryServiceTests: XCTestCase {
             lifecycle("reasoning-end", threadID: "thread-1", turnID: "reasoning", kind: .completed, at: date(20))
         ]))
         let query = DashboardQueryService(store: store)
-        let inputOnly = try query.snapshot(now: date(10), calendar: CodexUsageCalendar.utc)
+        let inputOnly = try query.snapshot(now: date(10), calendar: UsageCalendar.utc)
         XCTAssertEqual(inputOnly.outputTokenRate?.tokensPerSecond, 0)
         XCTAssertEqual(inputOnly.workspaceUsage.allTime.entries.first?.conversations.first?.averageOutputTokensPerSecond, 0)
 
-        let snapshot = try query.snapshot(now: date(20), calendar: CodexUsageCalendar.utc)
+        let snapshot = try query.snapshot(now: date(20), calendar: UsageCalendar.utc)
         XCTAssertEqual(snapshot.outputTokenRate?.outputTokens, 50)
         XCTAssertEqual(snapshot.outputTokenRate?.tokensPerSecond, 5)
         let task = try XCTUnwrap(snapshot.workspaceUsage.allTime.entries.first?.conversations.first)
         XCTAssertEqual(task.replies.map(\.averageOutputTokensPerSecond), [5, 0])
         XCTAssertEqual(task.averageOutputTokensPerSecond, 2.5)
 
-        let incomplete = try query.snapshot(now: date(30), calendar: CodexUsageCalendar.utc)
+        let incomplete = try query.snapshot(now: date(30), calendar: UsageCalendar.utc)
         let incompleteTask = try XCTUnwrap(incomplete.workspaceUsage.allTime.entries.first?.conversations.first)
         XCTAssertNil(incompleteTask.averageOutputTokensPerSecond)
     }
@@ -218,7 +314,7 @@ final class DashboardQueryServiceTests: XCTestCase {
         let stats = try XCTUnwrap(DailyQuotaCalculator.calculate(
             events: events.reversed(),
             tokens: [(1_000, 999), (2_000, 100), (3_000, 300), (4_000, 200), (5_000, 999)],
-            calendar: CodexUsageCalendar.utc
+            calendar: UsageCalendar.utc
         ).days.values.first)
         XCTAssertEqual(stats.changes.count, 2)
         XCTAssertEqual(stats.consumedPercentagePoints, 3, accuracy: 0.00001)
@@ -238,7 +334,7 @@ final class DashboardQueryServiceTests: XCTestCase {
         for events in scenarios {
             let stats = DailyQuotaCalculator.calculate(
                 events: events, tokens: [(2_000, 100), (3_000, 100), (86_401_000, 100)],
-                calendar: CodexUsageCalendar.utc
+                calendar: UsageCalendar.utc
             )
             XCTAssertTrue(stats.days.values.allSatisfy { $0.tokensPerPercent == nil })
         }
@@ -249,7 +345,7 @@ final class DashboardQueryServiceTests: XCTestCase {
                       quotaSample(3, 0.78, reset: 199_999), quotaSample(4, 0.77, reset: 200_009)]
         let stats = try XCTUnwrap(DailyQuotaCalculator.calculate(
             events: events, tokens: [(2_000, 100), (3_000, 300), (4_000, 200)],
-            calendar: CodexUsageCalendar.utc
+            calendar: UsageCalendar.utc
         ).days.values.first)
         XCTAssertEqual(stats.changes.map(\.reason), ["额度消耗", "额度消耗"])
         XCTAssertEqual(stats.consumedPercentagePoints, 3, accuracy: 0.00001)
@@ -260,13 +356,13 @@ final class DashboardQueryServiceTests: XCTestCase {
         let events = [quotaSample(1, 0.8), quotaSample(2, 0.79, reset: 200_060),
                       quotaSample(3, 0.78, reset: 200_061)]
         let stats = try XCTUnwrap(DailyQuotaCalculator.calculate(
-            events: events, tokens: [(2_000, 100), (3_000, 900)], calendar: CodexUsageCalendar.utc
+            events: events, tokens: [(2_000, 100), (3_000, 900)], calendar: UsageCalendar.utc
         ).days.values.first)
         XCTAssertEqual(stats.changes.map(\.reason), ["额度消耗", "重置时间变化"])
         XCTAssertEqual(stats.matchedTokens, 100)
         let expired = DailyQuotaCalculator.calculate(
             events: [quotaSample(1, 0.8, reset: 2), quotaSample(3, 0.7, reset: 4)],
-            tokens: [(3_000, 100)], calendar: CodexUsageCalendar.utc
+            tokens: [(3_000, 100)], calendar: UsageCalendar.utc
         )
         XCTAssertNil(expired.days.values.first?.tokensPerPercent)
     }
@@ -277,7 +373,7 @@ final class DashboardQueryServiceTests: XCTestCase {
                       quotaSample(4, 0.8, reset: 300_000),
                       quotaSample(5, 0.7, reset: 300_000)]
         let stats = try XCTUnwrap(DailyQuotaCalculator.calculate(
-            events: events, tokens: [(5_000, 100)], calendar: CodexUsageCalendar.utc
+            events: events, tokens: [(5_000, 100)], calendar: UsageCalendar.utc
         ).days.values.first)
         XCTAssertEqual(stats.changes.map(\.observedAt), [Date(timeIntervalSince1970: 5)])
         XCTAssertEqual(stats.changes.map(\.reason), ["额度消耗"])
@@ -298,7 +394,7 @@ final class DashboardQueryServiceTests: XCTestCase {
             usage("matched", at: Date(timeIntervalSince1970: 2), total: 200)
         ], quotas: [quotaSample(1, 0.8), quotaSample(2, 0.78), quotaSample(86_401, 0.7), quotaSample(86_403, 0.6)]))
         let snapshot = try DashboardQueryService(store: store).snapshot(
-            now: Date(timeIntervalSince1970: 86_402), calendar: CodexUsageCalendar.utc
+            now: Date(timeIntervalSince1970: 86_402), calendar: UsageCalendar.utc
         )
         let first = try XCTUnwrap(snapshot.dailyUsage.first { $0.id == "1970-01-01" })
         XCTAssertEqual(try XCTUnwrap(first.quotaStatistics?.tokensPerPercent), 100, accuracy: 0.00001)
@@ -309,7 +405,7 @@ final class DashboardQueryServiceTests: XCTestCase {
     }
 
     func testObservedQuotaConsumptionUsesEachDashboardRangeWithoutTokenSamples() throws {
-        let utc = CodexUsageCalendar.utc
+        let utc = UsageCalendar.utc
         var local = utc
         local.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
         let midnight = try XCTUnwrap(utc.date(from: DateComponents(year: 2026, month: 11, day: 25)))
@@ -358,7 +454,7 @@ final class DashboardQueryServiceTests: XCTestCase {
             quotaSample(300_001, 0.9, reset: 300_024),
             quotaSample(300_002, 0.8, reset: 300_024, id: "a-live"),
             quotaSample(300_002, 0.8, reset: 300_002, id: "b-expired")
-        ], tokens: [], calendar: CodexUsageCalendar.utc).consumption
+        ], tokens: [], calendar: UsageCalendar.utc).consumption
         let date = { Date(timeIntervalSince1970: $0) }
         XCTAssertNil(history.total(before: date(2)).percentagePoints)
         XCTAssertEqual(history.total(from: date(2), before: date(3)).formatted, "0%")
@@ -382,7 +478,7 @@ final class DashboardQueryServiceTests: XCTestCase {
             quotaSample(end + 1, 0, reset: end + day)
         ]))
         let snapshot = try DashboardQueryService(store: store).snapshot(
-            now: Date(timeIntervalSince1970: Double(end)), calendar: CodexUsageCalendar.utc
+            now: Date(timeIntervalSince1970: Double(end)), calendar: UsageCalendar.utc
         )
         XCTAssertEqual(snapshot.quotaHistory.start, Date(timeIntervalSince1970: Double(start)))
         XCTAssertEqual(MenuBarQuotaRange.today.consumption(in: snapshot).formatted, "15%")
@@ -746,7 +842,9 @@ final class DashboardQueryServiceTests: XCTestCase {
             now: now,
             calendar: calendar,
             firstSubscriptionDate: subscriptionStart,
-            parentThreadIDsByChildThreadID: ["child": "parent"]
+            metadata: .init(
+                parentThreadIDsByChildThreadID: ["child": "parent"]
+            )
         )
         let expectedStarts: [String: Date] = [
             "today": try date(8, 19),
@@ -1130,7 +1228,7 @@ final class DashboardQueryServiceTests: XCTestCase {
             usage("previous-day", at: now.addingTimeInterval(-86_400), total: 500, model: "gpt-5.6-terra")
         ], quotas: []))
         let snapshot = try DashboardQueryService(store: store).snapshot(
-            now: now, calendar: CodexUsageCalendar.utc, usageCalendar: CodexUsageCalendar.utc
+            now: now, calendar: UsageCalendar.utc, usageCalendar: UsageCalendar.utc
         )
         let day = try XCTUnwrap(snapshot.dailyUsage.first { $0.id == "2026-07-12" })
         XCTAssertEqual(day.modelEntries.map(\.model), ["gpt-5.6-sol", "unknown-daily-model"])
@@ -1164,13 +1262,13 @@ final class DashboardQueryServiceTests: XCTestCase {
         let snapshot = try DashboardQueryService(store: store).snapshot(
             now: now,
             calendar: localCalendar,
-            usageCalendar: CodexUsageCalendar.utc
+            usageCalendar: UsageCalendar.utc
         )
 
         XCTAssertEqual(snapshot.periods.first?.total, 100, "北京时间仍属于 7 月 12 日的今日用量")
         XCTAssertEqual(snapshot.dailyUsage.first { $0.id == "2026-07-11" }?.total, 100)
         XCTAssertEqual(snapshot.dailyUsage.first { $0.id == "2026-07-12" }?.total, 0)
-        XCTAssertEqual(CodexUsageCalendar.utc.timeZone.secondsFromGMT(), 0)
+        XCTAssertEqual(UsageCalendar.utc.timeZone.secondsFromGMT(), 0)
     }
 
     func testBuildsLocalDayPeriodsTrendModelsQuotasAndDeterministicPlan() throws {
@@ -1437,7 +1535,9 @@ final class DashboardQueryServiceTests: XCTestCase {
             .snapshot(
                 now: now,
                 calendar: .current,
-                threadTitlesByThreadID: ["recent-thread": "工作区用量对话名称"]
+                metadata: .init(
+                    displayTitlesByThreadID: ["recent-thread": "工作区用量对话名称"]
+                )
             )
             .workspaceUsage
             .ranking(for: .allTime)
@@ -1564,11 +1664,13 @@ final class DashboardQueryServiceTests: XCTestCase {
             .snapshot(
                 now: now,
                 calendar: calendar,
-                threadTitlesByThreadID: [
-                    "running-thread": "进行中的任务",
-                    "completed-new-thread": "最近完成的任务",
-                    "completed-old-thread": "较早完成的任务"
-                ]
+                metadata: .init(
+                    displayTitlesByThreadID: [
+                        "running-thread": "进行中的任务",
+                        "completed-new-thread": "最近完成的任务",
+                        "completed-old-thread": "较早完成的任务"
+                    ]
+                )
             )
             .workspaceUsage.today.todayTasks
 
@@ -1606,12 +1708,14 @@ final class DashboardQueryServiceTests: XCTestCase {
         ))
         let snapshot = try DashboardQueryService(store: store).snapshot(
             now: now,
-            calendar: CodexUsageCalendar.utc,
-            threadTitlesByThreadID: ["guardian": "命令权限检查"],
-            parentThreadIDsByChildThreadID: [
-                "child": "root", "grandchild": "child", "old-child": "root",
-                "guardian": "root", "no-usage": "root", "other-child": "other-root"
-            ]
+            calendar: UsageCalendar.utc,
+            metadata: .init(
+                displayTitlesByThreadID: ["guardian": "命令权限检查"],
+                parentThreadIDsByChildThreadID: [
+                    "child": "root", "grandchild": "child", "old-child": "root",
+                    "guardian": "root", "no-usage": "root", "other-child": "other-root"
+                ]
+            )
         )
         let today = try XCTUnwrap(snapshot.workspaceUsage.today.entries.first)
         XCTAssertEqual(today.subagents.map(\.tokens).sorted(), [7, 10, 20])
@@ -1705,11 +1809,13 @@ final class DashboardQueryServiceTests: XCTestCase {
                 .snapshot(
                     now: now,
                     calendar: .current,
-                    threadTitlesByThreadID: [
-                        "parent-thread": "主任务",
-                        "child-thread": "Codex 子任务 · Ada"
-                    ],
-                    parentThreadIDsByChildThreadID: ["child-thread": "parent-thread"]
+                    metadata: .init(
+                        displayTitlesByThreadID: [
+                            "parent-thread": "主任务",
+                            "child-thread": "Codex 子任务 · Ada"
+                        ],
+                        parentThreadIDsByChildThreadID: ["child-thread": "parent-thread"]
+                    )
                 )
                 .workspaceUsage
                 .ranking(for: .allTime)
@@ -1811,20 +1917,22 @@ final class DashboardQueryServiceTests: XCTestCase {
             "guardian": -30, "no-usage": -30
         ]
         var relations = creationOffsets.mapValues { offset in
-            CodexChildThreadRelation(
+            ChildThreadRelation(
                 parentThreadID: "parent",
                 childCreatedAtMilliseconds: Int64(now.addingTimeInterval(offset).timeIntervalSince1970 * 1_000)
             )
         }
-        relations["nested"] = CodexChildThreadRelation(
+        relations["nested"] = ChildThreadRelation(
             parentThreadID: "child",
             childCreatedAtMilliseconds: Int64(now.addingTimeInterval(-20).timeIntervalSince1970 * 1_000)
         )
         let snapshot = try DashboardQueryService(store: store).snapshot(
-            now: now, calendar: CodexUsageCalendar.utc,
-            threadTitlesByThreadID: ["guardian": "命令权限检查"],
-            parentThreadIDsByChildThreadID: ["unresolved": "parent"],
-            childThreadRelationsByChildThreadID: relations
+            now: now, calendar: UsageCalendar.utc,
+            metadata: .init(
+                displayTitlesByThreadID: ["guardian": "命令权限检查"],
+                parentThreadIDsByChildThreadID: ["unresolved": "parent"],
+                childThreadRelationsByChildThreadID: relations
+            )
         )
 
         for range in [ActivityRange.today, .sevenDays, .thirtyDays, .allTime] {
@@ -1879,11 +1987,13 @@ final class DashboardQueryServiceTests: XCTestCase {
                 .snapshot(
                     now: now,
                     calendar: .current,
-                    threadTitlesByThreadID: [
-                        "parent-thread": "主任务",
-                        "child-thread": "Codex 子任务"
-                    ],
-                    parentThreadIDsByChildThreadID: ["child-thread": "parent-thread"]
+                    metadata: .init(
+                        displayTitlesByThreadID: [
+                            "parent-thread": "主任务",
+                            "child-thread": "Codex 子任务"
+                        ],
+                        parentThreadIDsByChildThreadID: ["child-thread": "parent-thread"]
+                    )
                 )
                 .workspaceUsage
                 .ranking(for: .allTime)
@@ -1936,11 +2046,13 @@ final class DashboardQueryServiceTests: XCTestCase {
             .snapshot(
                 now: now,
                 calendar: .current,
-                threadTitlesByThreadID: [
-                    "parent-thread": "主任务",
-                    "child-thread": "子任务"
-                ],
-                parentThreadIDsByChildThreadID: ["child-thread": "parent-thread"]
+                metadata: .init(
+                    displayTitlesByThreadID: [
+                        "parent-thread": "主任务",
+                        "child-thread": "子任务"
+                    ],
+                    parentThreadIDsByChildThreadID: ["child-thread": "parent-thread"]
+                )
             )
             .workspaceUsage.allTime
 
@@ -2009,11 +2121,13 @@ final class DashboardQueryServiceTests: XCTestCase {
                 .snapshot(
                     now: now,
                     calendar: calendar,
-                    threadTitlesByThreadID: [
-                        "parent-thread": "仍在运行的主任务",
-                        "child-thread": "已完成的子任务"
-                    ],
-                    parentThreadIDsByChildThreadID: ["child-thread": "parent-thread"]
+                    metadata: .init(
+                        displayTitlesByThreadID: [
+                            "parent-thread": "仍在运行的主任务",
+                            "child-thread": "已完成的子任务"
+                        ],
+                        parentThreadIDsByChildThreadID: ["child-thread": "parent-thread"]
+                    )
                 )
                 .workspaceUsage.today.todayTasks.first
         )
@@ -2082,10 +2196,12 @@ final class DashboardQueryServiceTests: XCTestCase {
 
         let snapshot = try DashboardQueryService(store: store).snapshot(
             now: now,
-            calendar: CodexUsageCalendar.utc,
+            calendar: UsageCalendar.utc,
             firstSubscriptionDate: now.addingTimeInterval(-3_600),
-            threadTitlesByThreadID: CodexSourceDiscovery().threadDisplayTitles(rootURL: root),
-            parentThreadIDsByChildThreadID: ["guardian-thread": "visible-thread"]
+            metadata: .init(
+                displayTitlesByThreadID: CodexSourceDiscovery().threadDisplayTitles(rootURL: root),
+                parentThreadIDsByChildThreadID: ["guardian-thread": "visible-thread"]
+            )
         )
         let entry = try XCTUnwrap(snapshot.workspaceUsage.allTime.entries.first)
         XCTAssertEqual(snapshot.periods.count, 5)
@@ -2644,11 +2760,13 @@ final class DashboardQueryServiceTests: XCTestCase {
         )
         let snapshot = try DashboardQueryService(store: store).snapshot(
             now: now,
-            calendar: CodexUsageCalendar.utc,
-            parentThreadIDsByChildThreadID: [
-                "child": "parent", "grandchild": "child", "assigned-child": "parent"
-            ],
-            workspaceConfigurationIDsByThreadID: ["parent": "agent", "assigned-child": "assistant"]
+            calendar: UsageCalendar.utc,
+            metadata: .init(
+                parentThreadIDsByChildThreadID: [
+                    "child": "parent", "grandchild": "child", "assigned-child": "parent"
+                ],
+                workspaceConfigurationIDsByThreadID: ["parent": "agent", "assigned-child": "assistant"]
+            )
         )
 
         for range in [ActivityRange.today, .sevenDays, .thirtyDays, .allTime] {

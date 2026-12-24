@@ -583,7 +583,7 @@ struct SettingsView: View {
         }
     }
 
-    private func rebuildProgressView(_ progress: CodexImportProgress) -> some View {
+    private func rebuildProgressView(_ progress: ImportProgress) -> some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
 
@@ -619,7 +619,7 @@ struct SettingsView: View {
         .accessibilityValue(rebuildProgressAccessibilityValue(progress))
     }
 
-    private func rebuildProgressTitle(_ progress: CodexImportProgress) -> String {
+    private func rebuildProgressTitle(_ progress: ImportProgress) -> String {
         switch progress.stage {
         case .resetting: "正在清空旧统计"
         case .discovering: "正在扫描 Codex 数据"
@@ -629,7 +629,7 @@ struct SettingsView: View {
         }
     }
 
-    private func rebuildProgressAccessibilityValue(_ progress: CodexImportProgress) -> String {
+    private func rebuildProgressAccessibilityValue(_ progress: ImportProgress) -> String {
         guard let total = progress.totalFileCount else {
             return rebuildProgressTitle(progress)
         }

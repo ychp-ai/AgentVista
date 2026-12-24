@@ -10,464 +10,6 @@ enum DashboardLoadState: Sendable {
     case unsupported(String)
 }
 
-enum SourceHealth: String, Sendable {
-    case connected
-    case missing
-    case degraded
-    case unsupported
-}
-
-struct SourceSummary: Sendable {
-    let cli: SourceHealth
-    let desktop: SourceHealth
-    let index: SourceHealth
-    let lastSuccessfulRefresh: Date?
-    var antigravity: SourceHealth = .missing
-    var antigravityIDE: SourceHealth = .missing
-    var antigravityCLI: SourceHealth = .missing
-    var antigravityOrca: SourceHealth = .missing
-    var antigravityEnabled: Bool = false
-}
-
-enum DashboardDataResult: Sendable {
-    case loaded(DashboardSnapshot, SourceSummary)
-    case empty(SourceSummary)
-    case stale(DashboardSnapshot, SourceSummary, String)
-    case unsupported(String)
-}
-
-protocol DashboardDataClient: Sendable {
-    func loadCached() async throws -> DashboardDataResult
-    func loadCached(channel: UsageChannel) async throws -> DashboardDataResult
-    func refreshAntigravity(scope: ImportScope) async throws -> DashboardDataResult?
-    func refreshAntigravityQuota() async throws -> DashboardDataResult?
-    func refreshUsage() async throws -> DashboardDataResult
-    func backfillHistory() async throws -> DashboardDataResult
-    func rebuildFromLocalData(
-        progress: @escaping CodexImportProgressHandler
-    ) async throws -> DashboardDataResult
-}
-
-extension DashboardDataClient {
-    func loadCached(channel: UsageChannel) async throws -> DashboardDataResult {
-        guard channel == .all else { throw LiveDashboardDataError.channelSelectionUnavailable }
-        return try await loadCached()
-    }
-    func refreshAntigravity(scope: ImportScope) async throws -> DashboardDataResult? { nil }
-    func refreshAntigravityQuota() async throws -> DashboardDataResult? { nil }
-
-    func rebuildFromLocalData() async throws -> DashboardDataResult {
-        try await rebuildFromLocalData(progress: { _ in })
-    }
-}
-
-actor LiveDashboardDataClient: DashboardDataClient {
-    private let codexRootURL: URL
-    private let store: UsageStore
-    private let importer: CodexImporter
-    private let antigravityImporter: AntigravityImporter?
-    private let orcaQuotaURL: URL?
-    private let antigravityQuotaFetcher: (@Sendable (Date, Calendar) async -> AntigravityCLIQuotaObservation?)?
-    private let antigravityModelFetcher: (@Sendable (Date) async -> AntigravityCLIModelObservation?)?
-    private let sourceDiscovery: CodexSourceDiscovery
-    private let queryService: DashboardQueryService
-    private let now: @Sendable () -> Date
-    private let calendar: Calendar
-    private let usageCalendar: Calendar
-    private let firstSubscriptionDate: @Sendable () -> Date?
-    private let antigravityPreferences: @Sendable () -> AntigravityPreferences
-    private let beforeImport: @Sendable (ImportScope) async -> Void
-    private let beforeQuery: @Sendable () async -> Void
-    private var operationIsRunning = false
-    private var operationWaiters: [OperationWaiter] = []
-    private var antigravityIssues: [ImportIssue] = []
-    private var antigravityLastSuccessfulRefresh: Date?
-    private var cachedThreadMetadata: CodexThreadDashboardMetadata?
-    private var cliQuotaObservation: AntigravityCLIQuotaObservation?
-    private var cliModelObservation: AntigravityCLIModelObservation?
-    private var lastQuotaAttemptUptime: TimeInterval?
-    private var lastModelAttemptUptime: TimeInterval?
-
-    init(
-        codexRootURL: URL,
-        databaseURL: URL,
-        now: @escaping @Sendable () -> Date = Date.init,
-        calendar: Calendar = .current,
-        usageCalendar: Calendar = CodexUsageCalendar.utc,
-        fileManager: FileManager = .default,
-        firstSubscriptionDate: @escaping @Sendable () -> Date? = { nil },
-        antigravityRoots: AntigravitySourceRoots? = nil,
-        antigravityPreferences: @escaping @Sendable () -> AntigravityPreferences = {
-            AntigravityPreferences(isCollectionEnabled: false)
-        },
-        antigravityQuotaFetcher: (@Sendable (Date, Calendar) async -> AntigravityCLIQuotaObservation?)? = nil,
-        antigravityModelFetcher: (@Sendable (Date) async -> AntigravityCLIModelObservation?)? = nil,
-        beforeImport: @escaping @Sendable (ImportScope) async -> Void = { _ in },
-        beforeQuery: @escaping @Sendable () async -> Void = {}
-    ) throws {
-        try fileManager.createDirectory(
-            at: databaseURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let store = try UsageStore(databaseURL: databaseURL)
-        self.codexRootURL = codexRootURL
-        self.store = store
-        importer = CodexImporter(
-            rootURL: codexRootURL,
-            store: store,
-            calendar: calendar
-        )
-        antigravityImporter = antigravityRoots.map { AntigravityImporter(roots: $0, store: store) }
-        orcaQuotaURL = antigravityRoots?.orca.deletingLastPathComponent()
-            .appendingPathComponent("orca-usage-readings.json")
-        sourceDiscovery = CodexSourceDiscovery(fileManager: fileManager)
-        queryService = DashboardQueryService(store: store)
-        self.now = now
-        self.calendar = calendar
-        self.usageCalendar = usageCalendar
-        self.firstSubscriptionDate = firstSubscriptionDate
-        self.antigravityPreferences = antigravityPreferences
-        self.antigravityQuotaFetcher = antigravityQuotaFetcher
-        self.antigravityModelFetcher = antigravityModelFetcher
-        self.beforeImport = beforeImport
-        self.beforeQuery = beforeQuery
-    }
-
-    func loadCached() async throws -> DashboardDataResult {
-        try await loadCached(channel: .all)
-    }
-
-    func loadCached(channel: UsageChannel) async throws -> DashboardDataResult {
-        try await acquireOperation(interactive: channel != .all)
-        defer { releaseOperation() }
-        try Task.checkCancellation()
-        return try await makeResult(importResult: nil, channel: channel)
-    }
-
-    func refreshAntigravity(scope: ImportScope) async throws -> DashboardDataResult? {
-        try await acquireOperation()
-        defer { releaseOperation() }
-        guard try await importAntigravity(scope: scope) else { return nil }
-        return try await makeResult(importResult: nil)
-    }
-
-    func refreshAntigravityQuota() async throws -> DashboardDataResult? {
-        guard antigravityPreferences().isCollectionEnabled, let antigravityQuotaFetcher else {
-            cliQuotaObservation = nil
-            cliModelObservation = nil
-            lastQuotaAttemptUptime = nil
-            lastModelAttemptUptime = nil
-            return nil
-        }
-        let uptime = ProcessInfo.processInfo.systemUptime
-        if let previous = lastQuotaAttemptUptime, uptime - previous < 60 { return nil }
-        lastQuotaAttemptUptime = uptime
-        let observedAt = now()
-        let modelTask: Task<AntigravityCLIModelObservation?, Never>?
-        if let antigravityModelFetcher,
-           lastModelAttemptUptime.map({ uptime - $0 >= 10 * 60 }) ?? true {
-            lastModelAttemptUptime = uptime
-            modelTask = Task { await antigravityModelFetcher(observedAt) }
-        } else {
-            modelTask = nil
-        }
-        defer { modelTask?.cancel() }
-        let result = await antigravityQuotaFetcher(observedAt, calendar)
-        let models = await modelTask?.value
-        try Task.checkCancellation()
-        guard antigravityPreferences().isCollectionEnabled else {
-            cliQuotaObservation = nil
-            cliModelObservation = nil
-            lastQuotaAttemptUptime = nil
-            lastModelAttemptUptime = nil
-            return nil
-        }
-        cliQuotaObservation = result
-        if modelTask != nil { cliModelObservation = models }
-        return try await loadCached()
-    }
-
-    func refreshUsage() async throws -> DashboardDataResult {
-        try await acquireOperation()
-        defer { releaseOperation() }
-        try Task.checkCancellation()
-        _ = try await importAntigravity(scope: .foreground)
-        await beforeImport(.foreground)
-        try Task.checkCancellation()
-        let importResult = await importer.refresh(scope: .foreground)
-        try Task.checkCancellation()
-        try store.persistSourceStatus(
-            indexHealth: importResult.indexHealth,
-            discoveredFileIDs: importResult.discoveredFileIDs,
-            issues: importResult.issues,
-            processedFileCount: importResult.processedFileCount,
-            successfullyProcessedFileIDs: importResult.successfullyProcessedFileIDs,
-            refreshAtMilliseconds: Int64(now().timeIntervalSince1970 * 1_000)
-        )
-        return try await makeResult(importResult: importResult)
-    }
-
-    func backfillHistory() async throws -> DashboardDataResult {
-        try await acquireOperation()
-        defer { releaseOperation() }
-        try Task.checkCancellation()
-        _ = try await importAntigravity(scope: .history)
-        await beforeImport(.history)
-        try Task.checkCancellation()
-        let importResult = await importer.refresh(scope: .history)
-        try Task.checkCancellation()
-        try store.persistSourceStatus(
-            indexHealth: importResult.indexHealth,
-            discoveredFileIDs: importResult.discoveredFileIDs,
-            issues: importResult.issues,
-            processedFileCount: importResult.processedFileCount,
-            successfullyProcessedFileIDs: importResult.successfullyProcessedFileIDs
-        )
-        return try await makeResult(importResult: importResult)
-    }
-
-    @discardableResult
-    private func importAntigravity(scope: ImportScope) async throws -> Bool {
-        try Task.checkCancellation()
-        guard antigravityPreferences().isCollectionEnabled, let antigravityImporter else { return false }
-        antigravityIssues = await antigravityImporter.refresh(scope: scope, now: now()).issues
-        if scope == .foreground && antigravityIssues.isEmpty {
-            antigravityLastSuccessfulRefresh = now()
-        }
-        try Task.checkCancellation()
-        return true
-    }
-
-    func rebuildFromLocalData(
-        progress: @escaping CodexImportProgressHandler
-    ) async throws -> DashboardDataResult {
-        try await acquireOperation()
-        defer { releaseOperation() }
-        try Task.checkCancellation()
-        await progress(.resetting)
-        await beforeImport(.history)
-        try Task.checkCancellation()
-        let importResult = await importer.rebuildFromLocalData(progress: progress)
-        try Task.checkCancellation()
-        if antigravityPreferences().isCollectionEnabled, let antigravityImporter {
-            antigravityIssues = await antigravityImporter.rebuildFromLocalData(now: now()).issues
-            try Task.checkCancellation()
-        }
-        let totalFileCount = importResult.discoveredFileIDs?.count
-            ?? importResult.processedFileCount + importResult.skippedFileCount
-        await progress(.finalizing(total: totalFileCount))
-        try store.persistSourceStatus(
-            indexHealth: importResult.indexHealth,
-            discoveredFileIDs: importResult.discoveredFileIDs,
-            issues: importResult.issues,
-            processedFileCount: importResult.processedFileCount,
-            successfullyProcessedFileIDs: importResult.successfullyProcessedFileIDs
-        )
-        return try await makeResult(importResult: importResult)
-    }
-
-    private func acquireOperation(interactive: Bool = false) async throws {
-        try Task.checkCancellation()
-        guard operationIsRunning else {
-            operationIsRunning = true
-            return
-        }
-        let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Void, any Error>) in
-                guard !Task.isCancelled else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                let waiter = OperationWaiter(id: id, continuation: continuation, interactive: interactive)
-                if interactive, let index = operationWaiters.firstIndex(where: { !$0.interactive }) {
-                    operationWaiters.insert(waiter, at: index)
-                } else {
-                    operationWaiters.append(waiter)
-                }
-            }
-        } onCancel: {
-            Task { await self.cancelOperationWaiter(id: id) }
-        }
-    }
-
-    private func releaseOperation() {
-        guard !operationWaiters.isEmpty else {
-            operationIsRunning = false
-            return
-        }
-        operationWaiters.removeFirst().continuation.resume()
-    }
-
-    private func cancelOperationWaiter(id: UUID) {
-        guard let index = operationWaiters.firstIndex(where: { $0.id == id }) else { return }
-        operationWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
-    }
-
-    private func makeResult(importResult: ImportResult?, channel: UsageChannel = .all) async throws -> DashboardDataResult {
-        await beforeQuery()
-        try Task.checkCancellation()
-        let currentDate = now()
-        let threadMetadata: CodexThreadDashboardMetadata
-        if channel != .all, let cachedThreadMetadata {
-            // Channel views describe the same imported data as the latest aggregate.
-            // Avoid rereading historical rollout headers just to switch views.
-            threadMetadata = cachedThreadMetadata
-        } else {
-            threadMetadata = sourceDiscovery.threadDashboardMetadata(rootURL: codexRootURL)
-            cachedThreadMetadata = threadMetadata
-        }
-        let preferences = antigravityPreferences()
-        let agyQuotas: [QuotaSnapshot]
-        if preferences.isCollectionEnabled && channel.includes(.antigravity) {
-            agyQuotas = cliQuotaObservation.map { observation in
-                observation.quotas.filter { $0.resetsAt.map { $0 > currentDate } ?? true }
-            } ?? (orcaQuotaURL.map { OrcaQuotaReader.read(at: $0, now: currentDate, calendar: calendar) } ?? [])
-        } else {
-            agyQuotas = []
-        }
-        let agyMetadata = preferences.isCollectionEnabled
-            ? await antigravityImporter?.dashboardMetadata() ?? [:] : [:]
-        var titles = threadMetadata.displayTitlesByThreadID
-        var parents = threadMetadata.parentThreadIDsByChildThreadID
-        for (threadID, metadata) in agyMetadata {
-            if let title = metadata.title { titles[threadID] = title }
-            if let parent = metadata.parentThreadID { parents[threadID] = parent }
-        }
-        let inferredPlan: AntigravityPlanInference?
-        if preferences.isCollectionEnabled,
-           let inference = cliQuotaObservation?.planInference,
-           inference.isCurrent(at: currentDate) {
-            if inference.kind == .weeklyOnly, let models = cliModelObservation,
-               models.isCurrent(at: currentDate), models.hasAdvancedGeminiModel {
-                inferredPlan = AntigravityPlanInference(
-                    kind: .advancedModel,
-                    observedAt: max(inference.observedAt, models.observedAt),
-                    expiresAt: min(inference.expiresAt, models.expiresAt)
-                )
-            } else {
-                inferredPlan = inference
-            }
-        } else {
-            inferredPlan = nil
-        }
-        let storedSnapshot = try queryService.snapshot(
-            now: currentDate,
-            calendar: calendar,
-            usageCalendar: usageCalendar,
-            firstSubscriptionDate: firstSubscriptionDate(),
-            channel: channel,
-            antigravityQuotas: agyQuotas,
-            antigravityPlanInference: inferredPlan,
-            threadTitlesByThreadID: titles,
-            parentThreadIDsByChildThreadID: parents,
-            childThreadRelationsByChildThreadID: threadMetadata.childThreadRelationsByChildThreadID,
-            workspaceConfigurationIDsByThreadID: threadMetadata.workspaceConfigurationIDsByThreadID
-        )
-        let snapshot = storedSnapshot
-        let facts = try store.sourceFacts()
-        let sessions = try store.sessions()
-        let agyKinds = Set(sessions.map(\.sourceKind).filter { $0.provider == .antigravity })
-        let agyHealth: SourceHealth = !preferences.isCollectionEnabled ? .missing
-            : !antigravityIssues.isEmpty ? .degraded : agyKinds.isEmpty ? .missing : .connected
-        let summary = SourceSummary(
-            cli: facts.hasCLIData ? .connected : .missing,
-            desktop: facts.hasDesktopData ? .connected : .missing,
-            index: sourceHealth(for: facts.indexHealth),
-            lastSuccessfulRefresh: [antigravityLastSuccessfulRefresh, facts.lastSuccessfulRefreshMilliseconds.map {
-                Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
-            }].compactMap { $0 }.max(),
-            antigravity: agyHealth,
-            antigravityIDE: preferences.isCollectionEnabled && agyKinds.contains(.antigravityIDE) ? .connected : .missing,
-            antigravityCLI: preferences.isCollectionEnabled && agyKinds.contains(.antigravityCLI) ? .connected : .missing,
-            antigravityOrca: preferences.isCollectionEnabled && agyKinds.contains(.antigravityOrca) ? .connected : .missing,
-            antigravityEnabled: preferences.isCollectionEnabled && antigravityImporter != nil
-        )
-        let issues = importResult?.issues ?? []
-        let hasUsage = snapshot.totalTokens > 0 || !snapshot.quotas.isEmpty || !agyKinds.isEmpty
-            || snapshot.periods.contains { $0.quotaConsumption.percentagePoints != nil }
-        let hasDegradedIndex: Bool
-        if case .degraded = facts.indexHealth {
-            hasDegradedIndex = true
-        } else {
-            hasDegradedIndex = false
-        }
-
-        if hasUsage || channel != .all {
-            if !issues.isEmpty || (preferences.isCollectionEnabled && !antigravityIssues.isEmpty) || hasDegradedIndex
-                || facts.hasDegradedFiles || facts.hasUnsupportedFiles {
-                return .stale(
-                    snapshot,
-                    summary,
-                    "部分数据暂不可用，正在显示已成功读取的数据。"
-                )
-            }
-            return .loaded(snapshot, summary)
-        }
-
-        if issues.contains(where: { $0.kind == .unsupportedFormat })
-            || facts.hasUnsupportedFiles {
-            return .unsupported("Codex 数据格式暂不兼容。")
-        }
-        if facts.hasDegradedFiles {
-            throw LiveDashboardDataError.importFailed
-        }
-        if issues.contains(where: { issue in
-            switch issue.kind {
-            case .discovery, .read, .decode, .store: true
-            case .index, .unsupportedFormat: false
-            }
-        }) {
-            throw LiveDashboardDataError.importFailed
-        }
-        if preferences.isCollectionEnabled && !antigravityIssues.isEmpty {
-            throw LiveDashboardDataError.importFailed
-        }
-        return .empty(summary)
-    }
-
-    private func sourceHealth(for health: CodexIndexHealth) -> SourceHealth {
-        switch health {
-        case .available: .connected
-        case .missing: .missing
-        case .degraded: .degraded
-        }
-    }
-}
-
-private struct OperationWaiter {
-    let id: UUID
-    let continuation: CheckedContinuation<Void, any Error>
-    let interactive: Bool
-}
-
-private enum LiveDashboardDataError: Error {
-    case initializationFailed
-    case importFailed
-    case channelSelectionUnavailable
-}
-
-private actor UnavailableDashboardDataClient: DashboardDataClient {
-    func loadCached() async throws -> DashboardDataResult {
-        throw LiveDashboardDataError.initializationFailed
-    }
-
-    func refreshUsage() async throws -> DashboardDataResult {
-        throw LiveDashboardDataError.initializationFailed
-    }
-
-    func backfillHistory() async throws -> DashboardDataResult {
-        throw LiveDashboardDataError.initializationFailed
-    }
-
-    func rebuildFromLocalData(
-        progress: @escaping CodexImportProgressHandler
-    ) async throws -> DashboardDataResult {
-        throw LiveDashboardDataError.initializationFailed
-    }
-}
-
 @MainActor
 @Observable
 final class DashboardStore {
@@ -476,7 +18,7 @@ final class DashboardStore {
     private(set) var state: DashboardLoadState = .loading
     private(set) var isRefreshing = false
     private(set) var isRebuildingData = false
-    private(set) var rebuildProgress: CodexImportProgress?
+    private(set) var rebuildProgress: ImportProgress?
     private(set) var isAutomaticRefreshEnabled: Bool
     private(set) var sourceSummary: SourceSummary?
     private(set) var selectedChannel: UsageChannel = .all
@@ -487,6 +29,8 @@ final class DashboardStore {
     private let usageRefreshInterval: Duration
     private let sleeper: Sleeper
     private var hasLoadedCached = false
+    private var loadingInitial = false
+    private var startupChannelTasks: [UsageChannel: Task<Void, Never>] = [:]
     private var hasStarted = false
     private var publicationRevision: UInt64 = 0
     private var foregroundRevision: UInt64 = 0
@@ -588,6 +132,11 @@ final class DashboardStore {
         channelTask?.cancel()
         channelTask = nil
         channelRefreshPending = false
+        showSelectedChannel()
+    }
+
+    private func showSelectedChannel() {
+        let channel = selectedChannel
         if channel == .noneSelected {
             isChannelLoading = false
             state = .empty(sourceSummary ?? SourceSummary(
@@ -615,6 +164,12 @@ final class DashboardStore {
 
     private func refreshSelectedChannel(clearCurrent: Bool) {
         let channel = selectedChannel
+        if channel.providers.count == 1, loadingInitial || startupChannelTasks[channel] != nil {
+            // The startup read can satisfy the first switch without waiting for the importer.
+            if clearCurrent { state = .loading }
+            isChannelLoading = true
+            return
+        }
         if channelTask != nil {
             // A refresh may finish while a channel query is waiting for the importer.
             // Let that query finish before scheduling one follow-up with newer data.
@@ -674,9 +229,9 @@ final class DashboardStore {
 
         let task = Task { @MainActor [weak self] in
             await self?.loadCached()
-            self?.refreshAntigravityQuotaInBackground()
-            await self?.publishAntigravityBeforeCodex(scope: .foreground)
-            await self?.publishAntigravityBeforeCodex(scope: .history)
+            self?.refreshQuotasInBackground()
+            await self?.publishEarlySources(scope: .foreground)
+            await self?.publishEarlySources(scope: .history)
             await self?.refresh()
             self?.launchBackfill()
             self?.launchAutomaticRefresh()
@@ -689,10 +244,64 @@ final class DashboardStore {
     func loadCached() async {
         guard !hasLoadedCached else { return }
         hasLoadedCached = true
+        loadingInitial = true
+        let startedAt = Date()
         do {
-            publish(try await client.loadCached())
+            let initial = try await client.loadInitial()
+            guard loadingInitial else {
+                for task in initial.channels.values { task.cancel() }
+                return
+            }
+            loadingInitial = false
+            for (channel, calculation) in initial.channels {
+                receiveStartupChannel(channel, calculation: calculation, aggregate: initial.aggregate, cachedAt: startedAt)
+            }
+            publish(initial.aggregate)
         } catch {
-            state = .failed("无法读取已保存的 AgentVista 数据。")
+            guard loadingInitial else { return }
+            loadingInitial = false
+            if selectedChannel.providers.count == 1 {
+                refreshSelectedChannel(clearCurrent: true)
+            } else {
+                state = .failed("无法读取已保存的 AgentVista 数据。")
+            }
+        }
+    }
+
+    private func receiveStartupChannel(
+        _ channel: UsageChannel, calculation: Task<DashboardSnapshot?, Never>,
+        aggregate: DashboardDataResult, cachedAt: Date
+    ) {
+        // Bind to the initial aggregate published in this same MainActor turn.
+        // A later refresh can reuse the snapshot for display, then update it.
+        let revision = publicationRevision &+ 1
+        startupChannelTasks[channel] = Task { @MainActor [weak self] in
+            let snapshot = await withTaskCancellationHandler {
+                await calculation.value
+            } onCancel: {
+                calculation.cancel()
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.startupChannelTasks[channel] = nil
+            if let snapshot, snapshot.channel == channel, self.channelResults[channel] == nil {
+                let result: DashboardDataResult?
+                switch aggregate {
+                case .loaded(_, let summary):
+                    result = .loaded(snapshot, summary)
+                case .stale(_, let summary, let message):
+                    result = .stale(snapshot, summary, message)
+                case .empty, .unsupported:
+                    result = nil
+                }
+                if let result {
+                    self.channelResults[channel] = CachedChannelResult(
+                        result: result, publicationRevision: revision, cachedAt: cachedAt
+                    )
+                }
+            }
+            if self.selectedChannel == channel, self.channelTask == nil {
+                self.showSelectedChannel()
+            }
         }
     }
 
@@ -734,7 +343,7 @@ final class DashboardStore {
             return
         }
 
-        refreshAntigravityQuotaInBackground()
+        refreshQuotasInBackground()
         foregroundRevision &+= 1
         isRefreshing = true
         let client = self.client
@@ -762,13 +371,13 @@ final class DashboardStore {
         isRefreshing = false
     }
 
-    private func refreshAntigravityQuotaInBackground() {
+    private func refreshQuotasInBackground() {
         guard quotaRefreshTask == nil else { return }
         let client = self.client
         quotaRefreshTask = Task { @MainActor [weak self, client] in
             defer { self?.quotaRefreshTask = nil }
             do {
-                if let result = try await client.refreshAntigravityQuota(), !Task.isCancelled {
+                if let result = try await client.refreshQuotas(), !Task.isCancelled {
                     self?.publish(result)
                 }
             } catch {
@@ -803,13 +412,13 @@ final class DashboardStore {
         isChannelLoading = false
         aggregateSnapshot = nil
         allChannelResult = nil
-        channelResults.removeAll()
+        invalidateChannelCache()
         sourceSummary = nil
         state = .loading
 
         let client = self.client
         let task = Task { @MainActor [weak self, client] in
-            let progressHandler: CodexImportProgressHandler = { [weak self] progress in
+            let progressHandler: ImportProgressHandler = { [weak self] progress in
                 await self?.updateRebuildProgress(progress)
             }
             do {
@@ -829,7 +438,7 @@ final class DashboardStore {
         rebuildProgress = nil
     }
 
-    private func updateRebuildProgress(_ progress: CodexImportProgress) {
+    private func updateRebuildProgress(_ progress: ImportProgress) {
         guard isRebuildingData else { return }
         rebuildProgress = progress
     }
@@ -847,8 +456,15 @@ final class DashboardStore {
         }
     }
 
-    func subscriptionPreferenceDidChange() async {
+    private func invalidateChannelCache() {
+        loadingInitial = false
+        for task in startupChannelTasks.values { task.cancel() }
+        startupChannelTasks.removeAll()
         channelResults.removeAll()
+    }
+
+    func subscriptionPreferenceDidChange() async {
+        invalidateChannelCache()
         do {
             publish(try await client.loadCached())
         } catch {
@@ -857,24 +473,24 @@ final class DashboardStore {
     }
 
     func antigravityCollectionPreferenceDidChange(isEnabled: Bool) async {
-        channelResults.removeAll()
+        invalidateChannelCache()
         backfillTask?.cancel()
         backfillTask = nil
         foregroundRevision &+= 1
         if isEnabled {
-            await publishAntigravityBeforeCodex(scope: .foreground)
-            await publishAntigravityBeforeCodex(scope: .history)
+            await publishEarlySources(scope: .foreground)
+            await publishEarlySources(scope: .history)
         }
         await refresh()
         if isEnabled { launchBackfill() }
     }
 
-    private func publishAntigravityBeforeCodex(scope: ImportScope) async {
+    private func publishEarlySources(scope: ImportScope) async {
         guard inFlightRefresh == nil, inFlightRebuild == nil else { return }
         let capturedPublicationRevision = publicationRevision
         let capturedForegroundRevision = foregroundRevision
         do {
-            guard let result = try await client.refreshAntigravity(scope: scope), !Task.isCancelled,
+            guard let result = try await client.refreshEarlySources(scope: scope), !Task.isCancelled,
                   publicationRevision == capturedPublicationRevision,
                   foregroundRevision == capturedForegroundRevision else { return }
             publish(result)
@@ -976,6 +592,9 @@ final class DashboardStore {
 
     private func publishRefreshFailure() {
         publicationRevision &+= 1
+        if channelTask == nil && startupChannelTasks[selectedChannel] == nil && !loadingInitial {
+            isChannelLoading = false
+        }
         if let snapshot, let summary = sourceSummary {
             state = .stale(snapshot, summary, "暂时无法刷新，正在显示上次可用数据。")
         } else {
@@ -985,6 +604,7 @@ final class DashboardStore {
 
     isolated deinit {
         startTask?.cancel()
+        for task in startupChannelTasks.values { task.cancel() }
         inFlightManualRefresh?.cancel()
         inFlightRefresh?.cancel()
         inFlightRebuild?.cancel()

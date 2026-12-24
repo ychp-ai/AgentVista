@@ -107,22 +107,32 @@ final class SQLiteDatabase {
         defer { sqlite3_finalize(statement) }
 
         try bind(bindings, to: statement, sql: sql)
-        var columns: [(index: Int32, name: String)] = []
+        // The result layout is fixed for the whole statement. Resolve each key
+        // once, then replace only its value. Retained rows keep their own copy.
+        var row: [String: SQLiteValue] = [:]
+        var columns: [(index: Int32, slot: Dictionary<String, SQLiteValue>.Index)] = []
 
         while true {
             let result = sqlite3_step(statement)
             switch result {
             case SQLITE_ROW:
                 if columns.isEmpty {
-                    for column in 0..<sqlite3_column_count(statement) {
-                        guard let namePointer = sqlite3_column_name(statement, column) else { continue }
-                        columns.append((column, String(cString: namePointer)))
+                    let count = sqlite3_column_count(statement)
+                    row.reserveCapacity(Int(count))
+                    var names: [(Int32, String)] = []
+                    for column in 0..<count {
+                        guard let pointer = sqlite3_column_name(statement, column) else { continue }
+                        let name = String(cString: pointer)
+                        names.append((column, name))
+                        row[name] = .null
+                    }
+                    // Finish inserting keys before taking any dictionary indices.
+                    columns = names.compactMap { index, name in
+                        row.index(forKey: name).map { (index, $0) }
                     }
                 }
-                var row: [String: SQLiteValue] = [:]
-                row.reserveCapacity(columns.count)
                 for column in columns {
-                    row[column.name] = value(statement: statement, column: column.index)
+                    row.values[column.slot] = value(statement: statement, column: column.index)
                 }
                 if try !body(row) { return }
             case SQLITE_DONE:

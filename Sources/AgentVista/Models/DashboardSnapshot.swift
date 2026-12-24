@@ -302,7 +302,7 @@ struct ProjectConversationUsage: Identifiable, Equatable, Sendable {
     let replies: [ProjectReplyUsage]
     let unattributedTokens: Int
     let subagents: [ProjectConversationUsage]
-    let sourceKind: CodexSourceKind
+    let sourceKind: UsageSourceKind
 
     init(
         shortThreadID: String,
@@ -312,7 +312,7 @@ struct ProjectConversationUsage: Identifiable, Equatable, Sendable {
         replies: [ProjectReplyUsage] = [],
         unattributedTokens: Int = 0,
         subagents: [ProjectConversationUsage] = [],
-        sourceKind: CodexSourceKind = .unknown
+        sourceKind: UsageSourceKind = .unknown
     ) {
         self.shortThreadID = shortThreadID
         self.displayTitle = displayTitle
@@ -763,7 +763,7 @@ struct QuotaSnapshot: Identifiable, Sendable {
     }
 
     var displayTitle: String {
-        let name = provider == .antigravity ? "Antigravity" : "Codex"
+        let name = provider.displayName
         return [name, group, title].compactMap { $0 }.joined(separator: " ")
     }
 

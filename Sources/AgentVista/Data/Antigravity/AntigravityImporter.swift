@@ -258,7 +258,7 @@ actor AntigravityImporter {
             validationLineOffset: validationLineOffset, validationFingerprint: validationFingerprint)
         let storedSession = StoredSession(threadID: source.threadID, sourceKind: source.kind,
             createdAtMilliseconds: context.createdAt, updatedAtMilliseconds: context.updatedAt, state: context.state,
-            lastModel: context.model, lastPlan: .antigravityLocalBudget, sourceFileID: source.fileID)
+            lastModel: context.model, lastPlan: .antigravityLocalBudget, sourceFileID: source.fileID, provider: .antigravity)
         let thread = ThreadCheckpoint(threadID: source.threadID, currentModel: context.model,
             currentTurnID: context.state.activeTurnID, currentPlan: plan, counters: nil, counterSegment: 0,
             lastTokenAtMilliseconds: context.lastTokenAt, currentWorkspace: context.workspace)

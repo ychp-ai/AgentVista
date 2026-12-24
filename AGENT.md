@@ -37,7 +37,8 @@ Sources/AgentVista/
 ├── Data/
 │   ├── Codex/            来源发现、事件解码、增量导入和会话归约
 │   ├── Antigravity/      多来源发现、增量导入与按需调用链
-│   ├── Dashboard/        看板与会话查询
+│   ├── Providers/        渠道协议、调度、来源状态和调用链路由
+│   ├── Dashboard/        看板查询、统计分析与会话查询
 │   └── Storage/          SQLite、迁移、事件、聚合和检查点
 ├── Features/
 │   ├── Dashboard/        详细看板、日历、活动/项目/模型排行和费用明细
@@ -57,6 +58,7 @@ docs/                     截图和技术档案
 
 | 领域 | 入口文件 |
 | --- | --- |
+| 渠道接入与调度 | `Sources/AgentVista/Data/Providers/UsageDataSource.swift`、`LiveDashboardDataClient.swift` |
 | 数据源发现 | `Sources/AgentVista/Data/Codex/CodexSourceDiscovery.swift` |
 | 增量 JSONL 读取 | `Sources/AgentVista/Data/Codex/IncrementalJSONLReader.swift` |
 | 事件白名单解码 | `Sources/AgentVista/Data/Codex/CodexEventDecoder.swift` |

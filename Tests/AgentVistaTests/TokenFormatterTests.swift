@@ -492,7 +492,7 @@ final class TokenFormatterTests: XCTestCase {
     }
 
     func testUsageCalendarWeeksIncludeFullCrossYearWeekAndMergeDetails() throws {
-        let calendar = CodexUsageCalendar.utc
+        let calendar = UsageCalendar.utc
         let today = try XCTUnwrap(UsageCalendarModel.date(forID: "2026-01-15", calendar: calendar))
         func day(_ id: String, multiplier: Int, percent: Double) -> DailyUsage {
             let model = ModelUsageEntry(
@@ -540,7 +540,7 @@ final class TokenFormatterTests: XCTestCase {
     }
 
     func testUsageCalendarCurrentWeekExcludesFutureAndKeepsEmptyWeeks() throws {
-        let calendar = CodexUsageCalendar.utc
+        let calendar = UsageCalendar.utc
         let today = try XCTUnwrap(UsageCalendarModel.date(forID: "2026-09-29", calendar: calendar))
         let model = UsageCalendarModel(usage: [
             DailyUsage(id: "2026-09-28", day: "9/28", total: 10),
@@ -564,7 +564,7 @@ final class TokenFormatterTests: XCTestCase {
     }
 
     func testUsageCalendarWeeklyModelsHaveRecomputedSharesAndDistinctPricingCounts() throws {
-        let calendar = CodexUsageCalendar.utc
+        let calendar = UsageCalendar.utc
         let today = try XCTUnwrap(UsageCalendarModel.date(forID: "2026-09-29", calendar: calendar))
         let unknown = ModelUsageEntry(model: "future-model", totalTokens: 40,
             uncachedInputTokens: 40, cachedInputTokens: 0, visibleOutputTokens: 0,
@@ -588,7 +588,7 @@ final class TokenFormatterTests: XCTestCase {
     }
 
     func testUsageCalendarWeeksHandleFourAndSixWeekMonthsAndUTCDateBoundary() throws {
-        let calendar = CodexUsageCalendar.utc
+        let calendar = UsageCalendar.utc
         let february = try XCTUnwrap(UsageCalendarModel.date(forID: "2027-02-28", calendar: calendar))
         XCTAssertEqual(UsageCalendarModel(usage: [], today: february).weeks(for: february).count, 4)
         let august = try XCTUnwrap(UsageCalendarModel.date(forID: "2026-08-31", calendar: calendar))

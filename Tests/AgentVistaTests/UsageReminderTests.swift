@@ -390,7 +390,7 @@ private actor ReminderDashboardClient: DashboardDataClient {
     func refreshUsage() async throws -> DashboardDataResult { result }
     func backfillHistory() async throws -> DashboardDataResult { result }
     func rebuildFromLocalData(
-        progress: @escaping CodexImportProgressHandler
+        progress: @escaping ImportProgressHandler
     ) async throws -> DashboardDataResult { result }
 }
 

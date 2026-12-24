@@ -59,11 +59,36 @@
 		A000000000000000000000A3 /* AntigravityImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A3 /* AntigravityImporterTests.swift */; };
 		A00000000000000000000026 /* CodexImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000026 /* CodexImporterTests.swift */; };
 		A00000000000000000000027 /* DashboardQueryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000027 /* DashboardQueryService.swift */; };
+		A000000000000000000000C0 /* AntigravityQuotaSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C0 /* AntigravityQuotaSource.swift */; };
+		A000000000000000000000C1 /* AntigravityUsageSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C1 /* AntigravityUsageSource.swift */; };
+		A000000000000000000000C2 /* CodexReplyTraceReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C2 /* CodexReplyTraceReader.swift */; };
+		A000000000000000000000C3 /* CodexUsageSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C3 /* CodexUsageSource.swift */; };
+		A000000000000000000000C4 /* ActivityRankingQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C4 /* ActivityRankingQuery.swift */; };
+		A000000000000000000000C5 /* DashboardQueryWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C5 /* DashboardQueryWindow.swift */; };
+		A000000000000000000000C6 /* DashboardQuotaAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C6 /* DashboardQuotaAnalysis.swift */; };
+		A000000000000000000000C7 /* ModelUsageAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C7 /* ModelUsageAnalysis.swift */; };
+		A000000000000000000000C8 /* ReplyAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C8 /* ReplyAnalysis.swift */; };
+		A000000000000000000000C9 /* UsageAggregate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C9 /* UsageAggregate.swift */; };
+		A000000000000000000000CA /* UsageTrendAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000CA /* UsageTrendAnalysis.swift */; };
+		A000000000000000000000CB /* WorkspaceIdentityResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000CB /* WorkspaceIdentityResolver.swift */; };
+		A000000000000000000000CC /* WorkspaceUsageAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000CC /* WorkspaceUsageAnalysis.swift */; };
+		A000000000000000000000CD /* WorkspaceUsageQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000CD /* WorkspaceUsageQuery.swift */; };
+		A000000000000000000000CE /* ImportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000CE /* ImportModels.swift */; };
+		A000000000000000000000CF /* LiveDashboardDataClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000CF /* LiveDashboardDataClient.swift */; };
+		A000000000000000000000D7 /* DashboardDataClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D7 /* DashboardDataClient.swift */; };
+		A000000000000000000000D5 /* DashboardSourceStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D5 /* DashboardSourceStatus.swift */; };
+		A000000000000000000000D0 /* UsageDataSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D0 /* UsageDataSource.swift */; };
+		A000000000000000000000D1 /* UsageModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D1 /* UsageModels.swift */; };
+		A000000000000000000000D2 /* UsageProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D2 /* UsageProvider.swift */; };
+		A000000000000000000000D3 /* UsageThreadMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D3 /* UsageThreadMetadata.swift */; };
+		A000000000000000000000D4 /* WorkspaceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D4 /* WorkspaceIdentity.swift */; };
 		A00000000000000000000028 /* SessionQueryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000028 /* SessionQueryService.swift */; };
 		A00000000000000000000029 /* DashboardQueryServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000029 /* DashboardQueryServiceTests.swift */; };
+		A000000000000000000000D8 /* DashboardQueryBenchmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D8 /* DashboardQueryBenchmark.swift */; };
 		A00000000000000000000030 /* SessionQueryServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000030 /* SessionQueryServiceTests.swift */; };
 		A00000000000000000000031 /* DashboardStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000031 /* DashboardStore.swift */; };
 		A00000000000000000000032 /* DashboardStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000032 /* DashboardStoreTests.swift */; };
+		A000000000000000000000D6 /* UsageSourcesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D6 /* UsageSourcesTests.swift */; };
 		A00000000000000000000033 /* AppPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000033 /* AppPreferences.swift */; };
 		A00000000000000000000034 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000034 /* Assets.xcassets */; };
 		A00000000000000000000035 /* StatusItemController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000035 /* StatusItemController.swift */; };
@@ -151,11 +176,36 @@
 		B000000000000000000000A3 /* AntigravityImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/AntigravityImporterTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000026 /* CodexImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/CodexImporterTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000027 /* DashboardQueryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C0 /* AntigravityQuotaSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Antigravity/AntigravityQuotaSource.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C1 /* AntigravityUsageSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Antigravity/AntigravityUsageSource.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C2 /* CodexReplyTraceReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexReplyTraceReader.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C3 /* CodexUsageSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexUsageSource.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C4 /* ActivityRankingQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/ActivityRankingQuery.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C5 /* DashboardQueryWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/DashboardQueryWindow.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C6 /* DashboardQuotaAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/DashboardQuotaAnalysis.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C7 /* ModelUsageAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/ModelUsageAnalysis.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C8 /* ReplyAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/ReplyAnalysis.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000C9 /* UsageAggregate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/UsageAggregate.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000CA /* UsageTrendAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/UsageTrendAnalysis.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000CB /* WorkspaceIdentityResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/WorkspaceIdentityResolver.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000CC /* WorkspaceUsageAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/WorkspaceUsageAnalysis.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000CD /* WorkspaceUsageQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/WorkspaceUsageQuery.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000CE /* ImportModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/ImportModels.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000CF /* LiveDashboardDataClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/LiveDashboardDataClient.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D7 /* DashboardDataClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/DashboardDataClient.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D5 /* DashboardSourceStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/DashboardSourceStatus.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D0 /* UsageDataSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/UsageDataSource.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D1 /* UsageModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Models/UsageModels.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D2 /* UsageProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Models/UsageProvider.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D3 /* UsageThreadMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Models/UsageThreadMetadata.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D4 /* WorkspaceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Models/WorkspaceIdentity.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000028 /* SessionQueryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/SessionQueryService.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000029 /* DashboardQueryServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/DashboardQueryServiceTests.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D8 /* DashboardQueryBenchmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/DashboardQueryBenchmark.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000030 /* SessionQueryServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/SessionQueryServiceTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000031 /* DashboardStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/App/DashboardStore.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000032 /* DashboardStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/DashboardStoreTests.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000D6 /* UsageSourcesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/UsageSourcesTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000033 /* AppPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/AppPreferences.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000034 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Sources/AgentVista/Resources/Assets.xcassets; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000035 /* StatusItemController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/MenuBar/StatusItemController.swift; sourceTree = SOURCE_ROOT; };
@@ -164,7 +214,7 @@
 		B00000000000000000000054 /* AppIdentityMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/AppIdentityMigrationTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000093 /* ReplyTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Models/ReplyTrace.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000094 /* ReplyTraceDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/ReplyTraceDecoder.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000000095 /* ReplyTraceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/ReplyTraceService.swift; sourceTree = SOURCE_ROOT; };
+		B00000000000000000000095 /* ReplyTraceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/ReplyTraceService.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000096 /* ReplyTraceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/ReplyTraceView.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000098 /* ReplyTraceDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/ReplyTraceDetails.swift; sourceTree = SOURCE_ROOT; };
 		B0000000000000000000009B /* ReplyTraceContentDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/ReplyTraceContentDetails.swift; sourceTree = SOURCE_ROOT; };
@@ -268,6 +318,29 @@
 				B00000000000000000000025 /* CodexImporter.swift */,
 				B0000000000000000000009F /* ForkUsageDeduplicator.swift */,
 				B00000000000000000000027 /* DashboardQueryService.swift */,
+				B000000000000000000000C0 /* AntigravityQuotaSource.swift */,
+				B000000000000000000000C1 /* AntigravityUsageSource.swift */,
+				B000000000000000000000C2 /* CodexReplyTraceReader.swift */,
+				B000000000000000000000C3 /* CodexUsageSource.swift */,
+				B000000000000000000000C4 /* ActivityRankingQuery.swift */,
+				B000000000000000000000C5 /* DashboardQueryWindow.swift */,
+				B000000000000000000000C6 /* DashboardQuotaAnalysis.swift */,
+				B000000000000000000000C7 /* ModelUsageAnalysis.swift */,
+				B000000000000000000000C8 /* ReplyAnalysis.swift */,
+				B000000000000000000000C9 /* UsageAggregate.swift */,
+				B000000000000000000000CA /* UsageTrendAnalysis.swift */,
+				B000000000000000000000CB /* WorkspaceIdentityResolver.swift */,
+				B000000000000000000000CC /* WorkspaceUsageAnalysis.swift */,
+				B000000000000000000000CD /* WorkspaceUsageQuery.swift */,
+				B000000000000000000000CE /* ImportModels.swift */,
+				B000000000000000000000CF /* LiveDashboardDataClient.swift */,
+				B000000000000000000000D7 /* DashboardDataClient.swift */,
+				B000000000000000000000D5 /* DashboardSourceStatus.swift */,
+				B000000000000000000000D0 /* UsageDataSource.swift */,
+				B000000000000000000000D1 /* UsageModels.swift */,
+				B000000000000000000000D2 /* UsageProvider.swift */,
+				B000000000000000000000D3 /* UsageThreadMetadata.swift */,
+				B000000000000000000000D4 /* WorkspaceIdentity.swift */,
 				B00000000000000000000028 /* SessionQueryService.swift */,
 				B00000000000000000000031 /* DashboardStore.swift */,
 				B00000000000000000000033 /* AppPreferences.swift */,
@@ -294,8 +367,10 @@
 				B000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift */,
 				B00000000000000000000026 /* CodexImporterTests.swift */,
 				B00000000000000000000029 /* DashboardQueryServiceTests.swift */,
+				B000000000000000000000D8 /* DashboardQueryBenchmark.swift */,
 				B00000000000000000000030 /* SessionQueryServiceTests.swift */,
 				B00000000000000000000032 /* DashboardStoreTests.swift */,
+				B000000000000000000000D6 /* UsageSourcesTests.swift */,
 				B00000000000000000000041 /* UsageReminderTests.swift */,
 				B00000000000000000000043 /* AppUpdateServiceTests.swift */,
 				B00000000000000000000054 /* AppIdentityMigrationTests.swift */,
@@ -464,6 +539,29 @@
 				A00000000000000000000025 /* CodexImporter.swift in Sources */,
 				A0000000000000000000009F /* ForkUsageDeduplicator.swift in Sources */,
 				A00000000000000000000027 /* DashboardQueryService.swift in Sources */,
+				A000000000000000000000C0 /* AntigravityQuotaSource.swift in Sources */,
+				A000000000000000000000C1 /* AntigravityUsageSource.swift in Sources */,
+				A000000000000000000000C2 /* CodexReplyTraceReader.swift in Sources */,
+				A000000000000000000000C3 /* CodexUsageSource.swift in Sources */,
+				A000000000000000000000C4 /* ActivityRankingQuery.swift in Sources */,
+				A000000000000000000000C5 /* DashboardQueryWindow.swift in Sources */,
+				A000000000000000000000C6 /* DashboardQuotaAnalysis.swift in Sources */,
+				A000000000000000000000C7 /* ModelUsageAnalysis.swift in Sources */,
+				A000000000000000000000C8 /* ReplyAnalysis.swift in Sources */,
+				A000000000000000000000C9 /* UsageAggregate.swift in Sources */,
+				A000000000000000000000CA /* UsageTrendAnalysis.swift in Sources */,
+				A000000000000000000000CB /* WorkspaceIdentityResolver.swift in Sources */,
+				A000000000000000000000CC /* WorkspaceUsageAnalysis.swift in Sources */,
+				A000000000000000000000CD /* WorkspaceUsageQuery.swift in Sources */,
+				A000000000000000000000CE /* ImportModels.swift in Sources */,
+				A000000000000000000000CF /* LiveDashboardDataClient.swift in Sources */,
+				A000000000000000000000D7 /* DashboardDataClient.swift in Sources */,
+				A000000000000000000000D5 /* DashboardSourceStatus.swift in Sources */,
+				A000000000000000000000D0 /* UsageDataSource.swift in Sources */,
+				A000000000000000000000D1 /* UsageModels.swift in Sources */,
+				A000000000000000000000D2 /* UsageProvider.swift in Sources */,
+				A000000000000000000000D3 /* UsageThreadMetadata.swift in Sources */,
+				A000000000000000000000D4 /* WorkspaceIdentity.swift in Sources */,
 				A00000000000000000000028 /* SessionQueryService.swift in Sources */,
 				A00000000000000000000031 /* DashboardStore.swift in Sources */,
 				A00000000000000000000033 /* AppPreferences.swift in Sources */,
@@ -489,8 +587,10 @@
 				A000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift in Sources */,
 				A00000000000000000000026 /* CodexImporterTests.swift in Sources */,
 				A00000000000000000000029 /* DashboardQueryServiceTests.swift in Sources */,
+				A000000000000000000000D8 /* DashboardQueryBenchmark.swift in Sources */,
 				A00000000000000000000030 /* SessionQueryServiceTests.swift in Sources */,
 				A00000000000000000000032 /* DashboardStoreTests.swift in Sources */,
+				A000000000000000000000D6 /* UsageSourcesTests.swift in Sources */,
 				A00000000000000000000041 /* UsageReminderTests.swift in Sources */,
 				A00000000000000000000043 /* AppUpdateServiceTests.swift in Sources */,
 				A00000000000000000000054 /* AppIdentityMigrationTests.swift in Sources */,

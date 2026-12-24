@@ -5,7 +5,7 @@ struct StoredUsageEvent: Sendable {
     let observedAtMilliseconds: Int64
     let threadID: String
     let turnID: String?
-    let sourceKind: CodexSourceKind
+    let sourceKind: UsageSourceKind
     let model: String
     let plan: PlanResolution
     let usage: TokenUsageDelta
@@ -19,7 +19,7 @@ struct StoredUsageEvent: Sendable {
         observedAtMilliseconds: Int64,
         threadID: String,
         turnID: String? = nil,
-        sourceKind: CodexSourceKind,
+        sourceKind: UsageSourceKind,
         model: String,
         plan: PlanResolution,
         usage: TokenUsageDelta,
@@ -55,7 +55,7 @@ struct StoredQuotaEvent: Sendable {
     let fingerprint: String
     let threadID: String
     let observation: QuotaObservation
-    let sourceKind: CodexSourceKind
+    let sourceKind: UsageSourceKind
 }
 
 struct StoredSessionStateEvent: Sendable {
@@ -75,7 +75,7 @@ struct StoredActivityEvent: Sendable {
     let turnID: String?
     let kind: ActivityKind
     let name: String
-    let sourceKind: CodexSourceKind
+    let sourceKind: UsageSourceKind
     let sourceFileID: String
     let sourceOffset: Int64
 }
@@ -86,6 +86,7 @@ struct StoredActivityCount: Equatable, Sendable {
 }
 
 struct StoredDashboardActivityCount: Sendable {
+    let provider: UsageProvider
     let threadID: String
     let turnID: String?
     let kind: ActivityKind
@@ -97,6 +98,7 @@ struct StoredDashboardActivityCount: Sendable {
 }
 
 struct StoredSpawnActivity: Sendable {
+    let provider: UsageProvider
     let threadID: String
     let turnID: String
     let observedAtMilliseconds: Int64
@@ -104,13 +106,16 @@ struct StoredSpawnActivity: Sendable {
 
 struct StoredSession: Sendable {
     let threadID: String
-    let sourceKind: CodexSourceKind
+    let sourceKind: UsageSourceKind
     let createdAtMilliseconds: Int64?
     let updatedAtMilliseconds: Int64?
     let state: SessionStateSnapshot
     let lastModel: String?
     let lastPlan: PlanKind?
     let sourceFileID: String?
+
+    // Preserve the stored discriminator even for sessions with an unknown source kind.
+    var provider: UsageProvider = .codex
 
     var activity: SessionActivityState { state.activity }
     var archive: SessionArchiveState { state.archive }
@@ -287,7 +292,7 @@ struct StoredUsageQueryRow: Sendable {
     let totalTokens: Int64
     let project: ProjectIdentity
     let workspace: WorkspaceIdentity
-    var sourceKind: CodexSourceKind = .unknown
+    var sourceKind: UsageSourceKind = .unknown
 }
 
 struct StoredTurnLifecycleQueryRow: Sendable {
@@ -307,7 +312,7 @@ struct StoredSessionQueryRow: Sendable {
 struct StoredSourceFacts: Sendable {
     let hasCLIData: Bool
     let hasDesktopData: Bool
-    let indexHealth: CodexIndexHealth
+    let indexHealth: SourceIndexHealth
     let lastSuccessfulRefreshMilliseconds: Int64?
     let hasDegradedFiles: Bool
     let hasUnsupportedFiles: Bool
@@ -578,20 +583,21 @@ final class UsageStore: @unchecked Sendable {
         appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
         return try database.mapQuery(
             sql: """
-            SELECT thread_id, turn_id, kind, name, source_kind,
+            SELECT thread_id, turn_id, kind, name, source_kind, provider,
                    SUM(CASE WHEN observed_at_ms >= ? THEN 1 ELSE 0 END) AS today_count,
                    SUM(CASE WHEN observed_at_ms >= ? THEN 1 ELSE 0 END) AS seven_day_count,
                    SUM(CASE WHEN observed_at_ms >= ? THEN 1 ELSE 0 END) AS thirty_day_count,
                    COUNT(*) AS all_time_count
             FROM activity_events
             WHERE \(predicates.joined(separator: " AND "))
-            GROUP BY thread_id, turn_id, kind, name, source_kind
+            GROUP BY thread_id, turn_id, kind, name, source_kind, provider
             """,
             bindings: bindings
         ) { values in
             let row = SQLiteRow(table: "activity_events", values: values)
-            _ = try row.requiredEnum("source_kind", as: CodexSourceKind.self)
+            _ = try row.requiredEnum("source_kind", as: UsageSourceKind.self)
             return StoredDashboardActivityCount(
+                provider: try row.requiredEnum("provider", as: UsageProvider.self),
                 threadID: try row.requiredString("thread_id"),
                 turnID: try row.optionalString("turn_id"),
                 kind: try row.requiredEnum("kind", as: ActivityKind.self),
@@ -611,12 +617,13 @@ final class UsageStore: @unchecked Sendable {
         var bindings: [SQLiteValue] = [.integer(toMilliseconds)]
         appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
         return try database.mapQuery(sql: """
-            SELECT thread_id, turn_id, observed_at_ms FROM activity_events
+            SELECT thread_id, turn_id, observed_at_ms, provider FROM activity_events
             WHERE \(predicates.joined(separator: " AND "))
             ORDER BY observed_at_ms, fingerprint
             """, bindings: bindings) { values in
                 let row = SQLiteRow(table: "activity_events", values: values)
                 return StoredSpawnActivity(
+                    provider: try row.requiredEnum("provider", as: UsageProvider.self),
                     threadID: try row.requiredString("thread_id"),
                     turnID: try row.requiredString("turn_id"),
                     observedAtMilliseconds: try row.requiredInt64("observed_at_ms")
@@ -917,7 +924,7 @@ final class UsageStore: @unchecked Sendable {
     }
 
     func quotaHistory(provider: UsageProvider = .codex) throws -> [StoredQuotaEvent] {
-        let rows = try database.query(
+        try database.mapQuery(
             sql: """
             SELECT fingerprint, observed_at_ms, thread_id, kind, window_minutes, remaining,
                    resets_at_ms, plan, plan_raw, plan_is_inferred, source_kind
@@ -925,13 +932,11 @@ final class UsageStore: @unchecked Sendable {
             ORDER BY kind, observed_at_ms DESC, fingerprint DESC
             """,
             bindings: [.text(provider.rawValue)]
-        )
-        var result: [StoredQuotaEvent] = []
-        for values in rows {
+        ) { values in
             let row = SQLiteRow(table: "quota_snapshots", values: values)
             let kind = try row.requiredEnum("kind", as: QuotaKind.self)
             let plan = try SQLitePlanResolution.from(row: row)
-            result.append(StoredQuotaEvent(
+            return StoredQuotaEvent(
                 fingerprint: try row.requiredString("fingerprint"),
                 threadID: try row.requiredString("thread_id"),
                 observation: QuotaObservation(
@@ -942,10 +947,9 @@ final class UsageStore: @unchecked Sendable {
                     resetsAtMilliseconds: try row.optionalInt64("resets_at_ms"),
                     plan: plan
                 ),
-                sourceKind: try row.requiredEnum("source_kind", as: CodexSourceKind.self)
-            ))
+                sourceKind: try row.requiredEnum("source_kind", as: UsageSourceKind.self)
+            )
         }
-        return result
     }
 
     func hourlyUsage() throws -> [StoredHourlyUsage] {
@@ -1012,7 +1016,7 @@ final class UsageStore: @unchecked Sendable {
                 totalTokens: try row.requiredInt64("total_tokens"),
                 project: try projectIdentity(from: row) ?? .unknown,
                 workspace: try workspaceIdentity(from: row) ?? .unknown,
-                sourceKind: try row.requiredEnum("source_kind", as: CodexSourceKind.self)
+                sourceKind: try row.requiredEnum("source_kind", as: UsageSourceKind.self)
             )
         }
     }
@@ -1026,10 +1030,11 @@ final class UsageStore: @unchecked Sendable {
             predicates.append("0 = 1")
             return
         }
-        if let provider = channel.provider {
-            predicates.append("provider = ?")
-            bindings.append(.text(provider.rawValue))
-        }
+        guard channel != .all else { return }
+        let providers = UsageProvider.allCases.filter(channel.includes)
+        let placeholders = Array(repeating: "?", count: providers.count).joined(separator: ", ")
+        predicates.append("provider IN (\(placeholders))")
+        bindings.append(contentsOf: providers.map { .text($0.rawValue) })
     }
 
     func latestExplicitCodexPlan() throws -> PlanKind? {
@@ -1054,13 +1059,12 @@ final class UsageStore: @unchecked Sendable {
             predicates.append("observed_at_ms < ?")
             bindings.append(.integer(toMilliseconds))
         }
-        let rows = try database.query(sql: """
+        return try database.mapQuery(sql: """
             SELECT thread_id, turn_id, observed_at_ms, kind, provider
             FROM session_state_events
             WHERE \(predicates.joined(separator: " AND "))
             ORDER BY observed_at_ms, fingerprint
-            """, bindings: bindings)
-        return try rows.map { values in
+            """, bindings: bindings) { values in
             let row = SQLiteRow(table: "session_state_events", values: values)
             return StoredTurnLifecycleQueryRow(
                 threadID: try row.requiredString("thread_id"),
@@ -1077,8 +1081,9 @@ final class UsageStore: @unchecked Sendable {
         var bindings: [SQLiteValue] = []
         appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
         let whereClause = predicates.isEmpty ? "" : " WHERE \(predicates.joined(separator: " AND "))"
-        let rows = try database.query(sql: "SELECT * FROM sessions\(whereClause) ORDER BY thread_id", bindings: bindings)
-        return try rows.map { try storedSession(from: SQLiteRow(table: "sessions", values: $0)) }
+        return try database.mapQuery(
+            sql: "SELECT * FROM sessions\(whereClause) ORDER BY thread_id", bindings: bindings
+        ) { try storedSession(from: SQLiteRow(table: "sessions", values: $0)) }
     }
 
     func sessionQueryRows() throws -> [StoredSessionQueryRow] {
@@ -1112,7 +1117,7 @@ final class UsageStore: @unchecked Sendable {
         }
     }
 
-    func recordIndexHealth(_ health: CodexIndexHealth, processedFileCount: Int) throws {
+    func recordIndexHealth(_ health: SourceIndexHealth, processedFileCount: Int) throws {
         try persistSourceStatus(
             indexHealth: health,
             discoveredFileIDs: nil,
@@ -1134,7 +1139,7 @@ final class UsageStore: @unchecked Sendable {
     }
 
     func persistSourceStatus(
-        indexHealth: CodexIndexHealth,
+        indexHealth: SourceIndexHealth,
         discoveredFileIDs: [String]?,
         issues: [ImportIssue],
         processedFileCount: Int,
@@ -1325,7 +1330,7 @@ final class UsageStore: @unchecked Sendable {
             let row = SQLiteRow(table: "source_status", values: values)
             return (try row.requiredString("source_kind"), row)
         })
-        let indexHealth: CodexIndexHealth
+        let indexHealth: SourceIndexHealth
         if let indexRow = statuses["index"] {
             switch try indexRow.requiredString("state") {
             case "available": indexHealth = .available
@@ -1360,8 +1365,8 @@ final class UsageStore: @unchecked Sendable {
             hasUnsupportedFiles = try fileRow.requiredInt64("unsupported_count") > 0
         }
         return StoredSourceFacts(
-            hasCLIData: sources.contains(CodexSourceKind.cli.rawValue),
-            hasDesktopData: sources.contains(CodexSourceKind.desktop.rawValue),
+            hasCLIData: sources.contains(UsageSourceKind.cli.rawValue),
+            hasDesktopData: sources.contains(UsageSourceKind.desktop.rawValue),
             indexHealth: indexHealth,
             lastSuccessfulRefreshMilliseconds: lastSuccessfulRefreshMilliseconds,
             hasDegradedFiles: hasDegradedFiles,
@@ -2230,7 +2235,7 @@ final class UsageStore: @unchecked Sendable {
         let threadID = try row.requiredString("thread_id")
         return StoredSession(
             threadID: threadID,
-            sourceKind: try row.requiredEnum("source_kind", as: CodexSourceKind.self),
+            sourceKind: try row.requiredEnum("source_kind", as: UsageSourceKind.self),
             createdAtMilliseconds: try row.optionalInt64("created_at_ms"),
             updatedAtMilliseconds: try row.optionalInt64("updated_at_ms"),
             state: SessionStateSnapshot(
@@ -2245,7 +2250,8 @@ final class UsageStore: @unchecked Sendable {
             ),
             lastModel: try row.optionalString("last_model"),
             lastPlan: try row.optionalEnum("last_plan", as: PlanKind.self),
-            sourceFileID: try row.optionalString("source_file_id")
+            sourceFileID: try row.optionalString("source_file_id"),
+            provider: try row.requiredEnum("provider", as: UsageProvider.self)
         )
     }
 

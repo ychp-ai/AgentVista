@@ -2,242 +2,16 @@ import CryptoKit
 import Darwin
 import Foundation
 
-enum UsageProvider: String, Codable, Sendable {
-    case codex
-    case antigravity
-}
-
-enum CodexSourceKind: String, Codable, Sendable {
-    case cli
-    case desktop
-    case unknown
-    case antigravityIDE
-    case antigravityCLI
-    case antigravityOrca
-
-    var provider: UsageProvider {
-        switch self {
-        case .cli, .desktop, .unknown: .codex
-        case .antigravityIDE, .antigravityCLI, .antigravityOrca: .antigravity
-        }
-    }
-}
-
-/// A view of imported usage grouped by provider.
-enum UsageChannel: String, CaseIterable, Sendable {
-    case all, codex, antigravity, noneSelected
-
-    var provider: UsageProvider? {
-        switch self {
-        case .all, .noneSelected: nil
-        case .codex: .codex
-        case .antigravity: .antigravity
-        }
-    }
-
-    func includes(_ provider: UsageProvider) -> Bool {
-        switch self {
-        case .all: true
-        case .noneSelected: false
-        case .codex: provider == .codex
-        case .antigravity: provider == .antigravity
-        }
-    }
-
-    func toggling(_ provider: UsageProvider) -> UsageChannel {
-        let codex = includes(.codex) != (provider == .codex)
-        let antigravity = includes(.antigravity) != (provider == .antigravity)
-        return switch (codex, antigravity) {
-        case (true, true): .all
-        case (true, false): .codex
-        case (false, true): .antigravity
-        case (false, false): .noneSelected
-        }
-    }
-}
-
-enum PlanKind: String, Codable, Sendable {
-    case free
-    case go
-    case plus
-    case proLite
-    case pro20x
-    case proMax
-    case businessStandard
-    case businessPremium
-    case enterprise
-    case edu
-    case antigravityLocalBudget
-
-    var displayName: String {
-        switch self {
-        case .free: "Free"
-        case .go: "Go"
-        case .plus: "Plus"
-        case .proLite: "Pro 100"
-        case .pro20x: "Pro 200"
-        case .proMax: "Pro 500"
-        case .businessStandard: "Business Standard"
-        case .businessPremium: "Business Premium"
-        case .enterprise: "Enterprise"
-        case .edu: "Edu"
-        case .antigravityLocalBudget: "Antigravity"
-        }
-    }
-}
-
-struct ProjectIdentity: Equatable, Sendable {
-    let id: String
-    let name: String
-    let repositoryID: String?
-
-    init(id: String, name: String, repositoryID: String? = nil) {
-        self.id = id
-        self.name = name
-        self.repositoryID = repositoryID
-    }
-
-    static let unknown = ProjectIdentity(id: "unknown", name: "未识别项目")
-
-    static func resolve(cwd: String?) -> ProjectIdentity? {
-        guard let cwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !cwd.isEmpty else { return nil }
-        let standardizedPath = URL(fileURLWithPath: cwd).standardizedFileURL.path
-        let name = URL(fileURLWithPath: standardizedPath).lastPathComponent
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != "/" else { return nil }
-        let id = SHA256.hash(data: Data(standardizedPath.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        return ProjectIdentity(id: id, name: name)
-    }
-
-    func associating(repositoryID: String?) -> ProjectIdentity {
-        ProjectIdentity(id: id, name: name, repositoryID: repositoryID)
-    }
-}
-
-struct WorkspaceIdentity: Equatable, Sendable {
-    private static let legacyUnknownName = "未识别工作区"
-    private static let unknownName = "未识别项目"
-
-    let id: String
-    let name: String
-    let rootCount: Int
-    let isInferred: Bool
-
-    init(id: String, name: String, rootCount: Int, isInferred: Bool = false) {
-        self.id = id
-        self.name = name == Self.legacyUnknownName ? Self.unknownName : name
-        self.rootCount = rootCount
-        self.isInferred = isInferred
-    }
-
-    static let unknown = WorkspaceIdentity(
-        id: "unknown",
-        name: unknownName,
-        rootCount: 0,
-        isInferred: false
-    )
-
-    static func resolve(
-        rootPaths: [String]?,
-        repositoryIDsByRootPath: [String: String] = [:],
-        fallbackSingletonRepositoryID: String? = nil,
-        displayName: String? = nil
-    ) -> WorkspaceIdentity? {
-        let roots = Array(Set((rootPaths ?? []).compactMap { rawPath -> String? in
-            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            return URL(fileURLWithPath: trimmed).standardizedFileURL.path
-        })).sorted()
-        guard !roots.isEmpty else { return nil }
-
-        var normalizedRepositoryIDs: [String: String] = [:]
-        for (path, repositoryID) in repositoryIDsByRootPath {
-            normalizedRepositoryIDs[
-                URL(fileURLWithPath: path).standardizedFileURL.path
-            ] = repositoryID
-        }
-        let rootIDs = roots.map { path -> String in
-            if let repositoryID = normalizedRepositoryIDs[path], !repositoryID.isEmpty {
-                return "repository:\(repositoryID)"
-            }
-            if roots.count == 1,
-               let fallbackSingletonRepositoryID,
-               !fallbackSingletonRepositoryID.isEmpty {
-                return "repository:\(fallbackSingletonRepositoryID)"
-            }
-            let pathID = SHA256.hash(data: Data(path.utf8))
-                .map { String(format: "%02x", $0) }
-                .joined()
-            return "path:\(pathID)"
-        }
-        let canonical = "workspace-v2|" + rootIDs.sorted().joined(separator: "|")
-        let id = SHA256.hash(data: Data(canonical.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        let names = roots.map {
-            URL(fileURLWithPath: $0).lastPathComponent
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }.filter { !$0.isEmpty }
-        let preferredName = displayName?
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-        let name = if let preferredName, !preferredName.isEmpty {
-            String(preferredName.prefix(120))
-        } else {
-            names.isEmpty ? unknownName : names.joined(separator: " + ")
-        }
-        return WorkspaceIdentity(
-            id: id,
-            name: name,
-            rootCount: roots.count,
-            isInferred: false
-        )
-    }
-
-    static func inferFromProject(_ project: ProjectIdentity?) -> WorkspaceIdentity? {
-        guard let project, project != .unknown else { return nil }
-        let canonical = "workspace-cwd-inference-v1|\(project.id)"
-        let id = SHA256.hash(data: Data(canonical.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        return WorkspaceIdentity(
-            id: id,
-            name: project.name,
-            rootCount: 1,
-            isInferred: true
-        )
-    }
-}
-
-struct WorkspaceDirectory: Codable, Equatable, Sendable, Identifiable {
-    let id: String
-    let name: String
-}
-
-struct StoredWorkspaceConfiguration: Equatable, Sendable {
-    let id: String
-    let name: String
-    let directories: [WorkspaceDirectory]
-    let updatedAtMilliseconds: Int64
-
-    var identity: WorkspaceIdentity {
-        WorkspaceIdentity(id: id, name: name, rootCount: directories.count)
-    }
-}
-
 struct SessionMetadata: Equatable, Sendable {
     let threadID: String
-    let source: CodexSourceKind
+    let source: UsageSourceKind
     let formatVersion: String
     let project: ProjectIdentity?
     let workingDirectory: String?
 
     init(
         threadID: String,
-        source: CodexSourceKind,
+        source: UsageSourceKind,
         formatVersion: String,
         project: ProjectIdentity? = nil,
         workingDirectory: String? = nil
@@ -370,12 +144,6 @@ struct TurnContext: Equatable, Sendable {
     }
 }
 
-struct PlanResolution: Equatable, Sendable {
-    let kind: PlanKind
-    let rawValue: String?
-    let isInferred: Bool
-}
-
 struct TokenCounters: Equatable, Sendable {
     let input: Int64
     let cachedInput: Int64
@@ -394,31 +162,6 @@ struct TokenCounterSnapshot: Equatable, Sendable {
     let counters: TokenCounters?
     let planRaw: String?
     let quotas: [RawQuotaWindow]
-}
-
-enum SessionLifecycleKind: String, Codable, Sendable {
-    case started
-    case completed
-    case interrupted
-    case rolledBack
-}
-
-struct SessionLifecycleEvent: Equatable, Sendable {
-    let kind: SessionLifecycleKind
-    let observedAtMilliseconds: Int64
-    let turnID: String?
-}
-
-enum ActivityKind: String, Codable, Sendable {
-    case skill
-    case tool
-}
-
-struct ActivityCallSnapshot: Equatable, Sendable {
-    let observedAtMilliseconds: Int64
-    let callID: String?
-    let toolNames: [String]
-    let skillNames: [String]
 }
 
 enum CodexDecodedEvent: Equatable, Sendable {

@@ -1,105 +1,6 @@
 import CryptoKit
 import Foundation
 
-enum ImportScope: Sendable, Equatable {
-    case foreground
-    case history
-}
-
-enum ImportIssueKind: String, Sendable {
-    case discovery
-    case index
-    case read
-    case decode
-    case store
-    case unsupportedFormat
-}
-
-struct ImportIssue: Sendable, Equatable {
-    let kind: ImportIssueKind
-    let fileID: String?
-    let detail: String
-}
-
-struct ImportResult: Sendable {
-    let scope: ImportScope
-    let processedFileCount: Int
-    let skippedFileCount: Int
-    let issues: [ImportIssue]
-    let indexHealth: CodexIndexHealth
-    let discoveredFileIDs: [String]?
-    let successfullyProcessedFileIDs: [String]
-
-    init(
-        scope: ImportScope,
-        processedFileCount: Int,
-        skippedFileCount: Int,
-        issues: [ImportIssue],
-        indexHealth: CodexIndexHealth,
-        discoveredFileIDs: [String]?,
-        successfullyProcessedFileIDs: [String] = []
-    ) {
-        self.scope = scope
-        self.processedFileCount = processedFileCount
-        self.skippedFileCount = skippedFileCount
-        self.issues = issues
-        self.indexHealth = indexHealth
-        self.discoveredFileIDs = discoveredFileIDs
-        self.successfullyProcessedFileIDs = successfullyProcessedFileIDs
-    }
-
-    var isSuccessful: Bool { issues.isEmpty }
-}
-
-struct CodexImportProgress: Sendable, Equatable {
-    enum Stage: Sendable, Equatable {
-        case resetting
-        case discovering
-        case importing
-        case finalizing
-    }
-
-    let stage: Stage
-    let completedFileCount: Int
-    let totalFileCount: Int?
-
-    static let resetting = CodexImportProgress(
-        stage: .resetting,
-        completedFileCount: 0,
-        totalFileCount: nil
-    )
-
-    static let discovering = CodexImportProgress(
-        stage: .discovering,
-        completedFileCount: 0,
-        totalFileCount: nil
-    )
-
-    static func importing(completed: Int, total: Int) -> CodexImportProgress {
-        CodexImportProgress(
-            stage: .importing,
-            completedFileCount: completed,
-            totalFileCount: total
-        )
-    }
-
-    static func finalizing(total: Int) -> CodexImportProgress {
-        CodexImportProgress(
-            stage: .finalizing,
-            completedFileCount: total,
-            totalFileCount: total
-        )
-    }
-
-    var fractionCompleted: Double? {
-        guard let totalFileCount else { return nil }
-        guard totalFileCount > 0 else { return 1 }
-        return min(max(Double(completedFileCount) / Double(totalFileCount), 0), 1)
-    }
-}
-
-typealias CodexImportProgressHandler = @Sendable (CodexImportProgress) async -> Void
-
 actor CodexImporter {
     private let rootURL: URL
     private let store: UsageStore
@@ -136,7 +37,7 @@ actor CodexImporter {
     }
 
     func rebuildFromLocalData(
-        progress: CodexImportProgressHandler? = nil
+        progress: ImportProgressHandler? = nil
     ) async -> ImportResult {
         await progress?(.resetting)
         resolvedProjects = [:]
@@ -160,7 +61,7 @@ actor CodexImporter {
 
     func refresh(
         scope: ImportScope,
-        progress: CodexImportProgressHandler? = nil
+        progress: ImportProgressHandler? = nil
     ) async -> ImportResult {
         await progress?(.discovering)
         let inventory: CodexSourceInventory
@@ -1053,7 +954,7 @@ actor CodexImporter {
         )
     }
 
-    private func sourceKind(from raw: String?) -> CodexSourceKind {
+    private func sourceKind(from raw: String?) -> UsageSourceKind {
         raw == "cli" ? .cli : .unknown
     }
 
@@ -1230,7 +1131,7 @@ actor CodexImporter {
 
 private struct ImportContext {
     var threadID: String?
-    var source: CodexSourceKind
+    var source: UsageSourceKind
     var model: String?
     var currentTurnID: String?
     var currentPlan: PlanResolution?
@@ -1265,7 +1166,7 @@ private struct WorkspaceBindingEnvelope: Decodable {
 
 private struct ActivityImportContext {
     var threadID: String?
-    var source: CodexSourceKind
+    var source: UsageSourceKind
     var turnID: String?
 }
 

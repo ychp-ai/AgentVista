@@ -1,0 +1,161 @@
+#if DASHBOARD_BENCHMARK
+import Darwin
+import XCTest
+@testable import AgentVista
+
+/// Opt-in query benchmarks. Keep the fixture and checks identical when comparing implementations.
+final class DashboardQueryBenchmark: XCTestCase {
+    // First selection after startup, while the importer owns the database queue.
+    @MainActor
+    func testFirstCodexSelection() async throws {
+        try await measureFirstSelection(.codex, expectedTokens: 7_500_000)
+    }
+
+    @MainActor
+    func testFirstAntigravitySelection() async throws {
+        try await measureFirstSelection(.antigravity, expectedTokens: 2_500_000)
+    }
+
+    @MainActor
+    private func measureFirstSelection(_ provider: UsageProvider, expectedTokens: Int) async throws {
+        let channel = UsageChannel(providers: [provider])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("fixture.sqlite")
+        _ = try UsageStore(databaseURL: url)
+        try seed(SQLiteDatabase(url: url))
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: root.appendingPathComponent("codex"),
+            databaseURL: url, now: { Date(timeIntervalSince1970: 1_810_368_000) },
+            calendar: UsageCalendar.utc,
+            firstSubscriptionDate: { Date(timeIntervalSince1970: 1_800_000_030) },
+            beforeImport: { scope in
+                guard scope == .foreground else { return }
+                signal.yield()
+                signal.finish()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let start = ProcessInfo.processInfo.systemUptime
+        await store.loadCached()
+        let firstPaint = ProcessInfo.processInfo.systemUptime
+        XCTAssertEqual(store.snapshot?.totalTokens, 10_000_000)
+        let refresh = Task { try await client.refreshUsage() }
+        for await _ in entered { break }
+        let click = ProcessInfo.processInfo.systemUptime
+        store.selectChannel(channel)
+        while store.snapshot?.channel != channel && ProcessInfo.processInfo.systemUptime - click < 45 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let visible = ProcessInfo.processInfo.systemUptime
+        XCTAssertEqual(store.snapshot?.channel, channel)
+        XCTAssertEqual(store.snapshot?.totalTokens, expectedTokens)
+        XCTAssertEqual(store.snapshot?.workspaceUsage.allTime.totalTokens, expectedTokens)
+        XCTAssertEqual(store.aggregateSnapshot?.totalTokens, 10_000_000)
+        print("DASH_BENCH initial_ms=\(Int((firstPaint - start) * 1000)) first_\(provider.rawValue)_ms=\(Int((visible - click) * 1000))")
+        refresh.cancel()
+        _ = await refresh.result
+    }
+
+    func testFullHistory() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try UsageStore(databaseURL: url)
+        try seed(SQLiteDatabase(url: url))
+        let service = DashboardQueryService(store: store)
+        let now = Date(timeIntervalSince1970: 1_810_368_000)
+        let start = Date(timeIntervalSince1970: 1_800_000_030)
+        let calendar = UsageCalendar.utc
+        var samples: [Double] = []
+        for run in 0...5 {
+            let begin = ProcessInfo.processInfo.systemUptime
+            let snapshot = try service.snapshot(now: now, calendar: calendar, firstSubscriptionDate: start)
+            let elapsed = 1_000 * (ProcessInfo.processInfo.systemUptime - begin)
+            if run > 0 { samples.append(elapsed) }
+            XCTAssertEqual(snapshot.workspaceUsage.allTime.totalTokens, 10_000_000)
+            XCTAssertEqual(snapshot.modelUsage.allTime.totalTokens, 10_000_000)
+            XCTAssertEqual(snapshot.dailyUsage.reduce(0) { $0 + $1.total }, 10_000_000)
+            XCTAssertEqual(snapshot.subscriptionCycleUsage.reduce(0) { $0 + $1.total }, 9_999_900)
+            XCTAssertEqual(snapshot.providerUsage.map(\.allTimeTokens), [7_500_000, 2_500_000])
+        }
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        print("DASH_BENCH ms=\(samples.map { Int($0) }) median=\(Int(samples.sorted()[2])) peakRSS=\(usage.ru_maxrss)")
+        try measureStages(store: store, now: now, start: start, calendar: calendar)
+    }
+
+    private func measureStages(store: UsageStore, now: Date, start: Date, calendar: Calendar) throws {
+        var last = ProcessInfo.processInfo.systemUptime
+        func mark(_ stage: String) {
+            let uptime = ProcessInfo.processInfo.systemUptime
+            print("DASH_BENCH \(stage) ms=\(Int((uptime - last) * 1000))")
+            last = uptime
+        }
+        let window = try DashboardQueryWindow(
+            now: now, calendar: calendar, usageCalendar: nil, firstSubscriptionDate: start
+        )
+        let events = try store.usageEvents()
+        mark("read")
+        let rows = DashboardUsageRows(events, window: window)
+        mark("partition")
+        let activity = try ActivityRankingQuery(store: store, window: window, channel: .all)
+        let workspace = try WorkspaceUsageQuery(store: store, window: window, channel: .all).analyze(
+            rows: rows, window: window, channel: .all, metadata: .init(), activityCounts: activity.counts
+        )
+        mark("workspace")
+        let quota = try DashboardQuotaQuery(store: store).analyze(
+            rows: rows, window: window, channel: .all, antigravityQuotas: []
+        )
+        mark("quota")
+        let trends = UsageTrendAnalysis(rows: rows, window: window, consumption: quota.consumption)
+        _ = try trends.periods(worktimeByPeriodID: workspace.worktimeByPeriodID)
+        _ = try trends.days(quotaDays: quota.days)
+        mark("days")
+        _ = try trends.subscriptionCycles()
+        mark("subscription")
+        _ = try activity.rankings()
+        _ = try ModelUsageAnalysis.rankings(for: rows)
+        _ = try ModelUsageAnalysis.providerSummaries(for: rows)
+        mark("other")
+    }
+
+    // 120 days, two providers, 1,000 threads, 10,000 turns and 100,000 events.
+    private func seed(_ db: SQLiteDatabase) throws {
+        try db.execute(sql: """
+            WITH RECURSIVE series(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM series WHERE n < 99999)
+            INSERT INTO usage_events(
+              fingerprint, observed_at_ms, thread_id, turn_id, source_kind, provider, model,
+              plan, plan_raw, plan_is_inferred, uncached_input_tokens, cached_input_tokens,
+              visible_output_tokens, reasoning_tokens, total_tokens, source_file_id, source_offset,
+              project_id, project_name, workspace_id, workspace_name, workspace_root_count)
+            SELECT printf('%064d',n), 1800000000000+n*103680, printf('thread-%036d',n/100),
+                   printf('turn-%036d',n/10),
+                   CASE WHEN n/100%4=3 THEN 'antigravityIDE' ELSE 'cli' END,
+                   CASE WHEN n/100%4=3 THEN 'antigravity' ELSE 'codex' END,
+                   CASE WHEN n/100%4=3 THEN 'gemini-3.1-pro' ELSE 'gpt-5.5' END,
+                   'plus','plus',0,50,20,20,10,100,'fixture',n,
+                   printf('%064d',n/100%50),'project-'||(n/100%50),
+                   printf('%064d',n/100%50),'workspace-'||(n/100%50),1 FROM series
+            """)
+        try db.execute(sql: """
+            INSERT INTO activity_events(fingerprint, observed_at_ms, thread_id, turn_id, kind,
+                                        name, source_kind, provider, source_file_id, source_offset)
+            SELECT fingerprint,observed_at_ms,thread_id,turn_id,
+                   CASE WHEN source_offset%10=0 THEN 'skill' ELSE 'tool' END,
+                   'action-'||(source_offset%37),source_kind,provider,source_file_id,source_offset
+            FROM usage_events WHERE source_offset%5=0
+            """)
+        try db.execute(sql: """
+            INSERT INTO quota_snapshots(fingerprint,observed_at_ms,thread_id,kind,window_minutes,
+                                        remaining,resets_at_ms,plan,plan_raw,plan_is_inferred,source_kind)
+            SELECT fingerprint,observed_at_ms,thread_id,'weekly',10080,
+                   1.0-(source_offset%5800)/5800.0,1800000000000+(source_offset/5800+1)*601344000,
+                   plan,plan_raw,plan_is_inferred,source_kind
+            FROM usage_events WHERE provider='codex' AND source_offset%25=0
+            """)
+    }
+}
+#endif

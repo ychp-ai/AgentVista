@@ -25,7 +25,7 @@ struct CodexEventDecoder: Sendable {
             else {
                 return nil
             }
-            let source: CodexSourceKind
+            let source: UsageSourceKind
             if envelope.payload.originator == "Codex Desktop" {
                 source = .desktop
             } else if envelope.payload.source == "cli" {

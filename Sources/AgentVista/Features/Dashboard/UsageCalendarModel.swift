@@ -18,7 +18,7 @@ struct UsageCalendarModel {
 
     private let usageByID: [String: DailyUsage]
 
-    init(usage: [DailyUsage], calendar: Calendar = CodexUsageCalendar.utc, today: Date = Date()) {
+    init(usage: [DailyUsage], calendar: Calendar = UsageCalendar.utc, today: Date = Date()) {
         var normalizedCalendar = calendar
         normalizedCalendar.firstWeekday = 2
         self.calendar = normalizedCalendar

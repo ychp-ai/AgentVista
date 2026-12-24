@@ -18,7 +18,7 @@ struct UsageCalendarPanel: View {
 
     init(
         usage: [DailyUsage],
-        calendar: Calendar = CodexUsageCalendar.utc,
+        calendar: Calendar = UsageCalendar.utc,
         today: Date = Date(),
         isEmbedded: Bool = false,
         showsCodexQuota: Bool = true

@@ -56,29 +56,11 @@ struct ThreadIndexRecord: Equatable, Sendable {
     }
 }
 
-struct CodexThreadDashboardMetadata: Equatable, Sendable {
-    let displayTitlesByThreadID: [String: String]
-    let parentThreadIDsByChildThreadID: [String: String]
-    let childThreadRelationsByChildThreadID: [String: CodexChildThreadRelation]
-    let workspaceConfigurationIDsByThreadID: [String: String]
-}
-
-struct CodexChildThreadRelation: Equatable, Sendable {
-    let parentThreadID: String
-    let childCreatedAtMilliseconds: Int64
-}
-
-enum CodexIndexHealth: Equatable, Sendable {
-    case available
-    case missing
-    case degraded(String)
-}
-
 struct CodexSourceInventory: Equatable, Sendable {
     let rollouts: [RolloutFile]
     let threadIndex: [ThreadIndexRecord]
     let workspaceMetadata: [CodexWorkspaceMetadata]
-    let indexHealth: CodexIndexHealth
+    let indexHealth: SourceIndexHealth
 }
 
 struct CodexWorkspaceMetadata: Equatable, Sendable {
@@ -145,17 +127,17 @@ struct CodexSourceDiscovery {
         threadDashboardMetadata(rootURL: rootURL).displayTitlesByThreadID
     }
 
-    func threadDashboardMetadata(rootURL: URL) -> CodexThreadDashboardMetadata {
+    func threadDashboardMetadata(rootURL: URL) -> UsageThreadMetadata {
         let records = readIndex(at: rootURL).records
         let displayTitles = records.reduce(into: [String: String]()) { result, record in
             if let displayTitle = record.displayTitle {
                 result[record.threadID] = displayTitle
             }
         }
-        let relations = records.reduce(into: [String: CodexChildThreadRelation]()) {
+        let relations = records.reduce(into: [String: ChildThreadRelation]()) {
             result, record in
             if let parentThreadID = record.parentThreadID {
-                result[record.threadID] = CodexChildThreadRelation(
+                result[record.threadID] = ChildThreadRelation(
                     parentThreadID: parentThreadID,
                     childCreatedAtMilliseconds: record.createdAtMilliseconds
                 )
@@ -164,7 +146,7 @@ struct CodexSourceDiscovery {
                 result[record.threadID] = relation
             }
         }
-        return CodexThreadDashboardMetadata(
+        return UsageThreadMetadata(
             displayTitlesByThreadID: displayTitles,
             parentThreadIDsByChildThreadID: relations.mapValues(\.parentThreadID),
             childThreadRelationsByChildThreadID: relations,
@@ -175,7 +157,7 @@ struct CodexSourceDiscovery {
 
     private func sessionThreadRelation(
         for record: ThreadIndexRecord
-    ) -> CodexChildThreadRelation? {
+    ) -> ChildThreadRelation? {
         let indexedURL = URL(fileURLWithPath: record.rolloutPath)
         let url = fileManager.fileExists(atPath: indexedURL.path)
             ? indexedURL : indexedURL.appendingPathExtension("zst")
@@ -210,7 +192,7 @@ struct CodexSourceDiscovery {
             return nil
         }
         let timestamp = envelope.timestamp ?? envelope.payload.timestamp
-        return CodexChildThreadRelation(
+        return ChildThreadRelation(
             parentThreadID: parentThreadID,
             childCreatedAtMilliseconds: timestamp.flatMap(sessionTimestampMilliseconds)
                 ?? record.createdAtMilliseconds
@@ -228,7 +210,7 @@ struct CodexSourceDiscovery {
         return Int64(milliseconds.rounded())
     }
 
-    private func readIndex(at rootURL: URL) -> (records: [ThreadIndexRecord], health: CodexIndexHealth) {
+    private func readIndex(at rootURL: URL) -> (records: [ThreadIndexRecord], health: SourceIndexHealth) {
         guard let databaseURL = newestStateDatabase(in: rootURL) else {
             return ([], .missing)
         }

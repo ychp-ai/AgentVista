@@ -1,14 +1,3 @@
-struct TokenUsageDelta: Equatable, Sendable {
-    let uncachedInput: Int64
-    let cachedInput: Int64
-    let visibleOutput: Int64
-    let reasoning: Int64
-
-    var total: Int64 {
-        uncachedInput + cachedInput + visibleOutput + reasoning
-    }
-}
-
 enum UsageAccumulator {
     static func delta(previous: TokenCounters, current: TokenCounters) -> TokenUsageDelta? {
         let counters: TokenCounters

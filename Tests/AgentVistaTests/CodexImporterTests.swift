@@ -23,7 +23,7 @@ final class CodexImporterTests: XCTestCase {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-07-14T01:03:00Z"))
         let client = try LiveDashboardDataClient(
             codexRootURL: fixture.codexRoot, databaseURL: fixture.databaseURL,
-            now: { now }, calendar: CodexUsageCalendar.utc
+            now: { now }, calendar: UsageCalendar.utc
         )
         guard case let .loaded(initial, _) = try await client.backfillHistory() else {
             return XCTFail("Expected imported dashboard")
@@ -1400,9 +1400,9 @@ final class CodexImporterTests: XCTestCase {
 }
 
 private actor ImportProgressRecorder {
-    private(set) var updates: [CodexImportProgress] = []
+    private(set) var updates: [ImportProgress] = []
 
-    func record(_ progress: CodexImportProgress) {
+    func record(_ progress: ImportProgress) {
         updates.append(progress)
     }
 }

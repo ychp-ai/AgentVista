@@ -1,6 +1,6 @@
 # AgentVista 项目文件结构
 
-更新于 2026-12-21。应用、Target 和共享 Scheme 均为 `AgentVista`，Bundle ID 为 `com.ychp.AgentVista`。参见[本地开发](../README.md#本地开发)与[技术档案](TECHNICAL_ARCHIVE.md)。
+更新于 2026-12-24。应用、Target 和共享 Scheme 均为 `AgentVista`，Bundle ID 为 `com.ychp.AgentVista`。参见[本地开发](../README.md#本地开发)与[技术档案](TECHNICAL_ARCHIVE.md)。
 
 本文档说明仓库中每个目录的职责、重要程度和清理边界。重要程度分为三类：
 
@@ -38,7 +38,8 @@
 | `App/` | 核心 | App 入口、生命周期、全局状态、刷新协调和额度提醒 | 避免创建第二套全局状态 |
 | `Data/Codex/` | 核心 | 发现普通和压缩的 rollout，计算累计快照增量，提取周额度观测，按需读取调用链 | 维护事件白名单、分叉去重和检查点 |
 | `Data/Antigravity/` | 核心 | 发现 IDE、CLI 和 Orca 会话，按步骤导入用量，查询额度及模型，读取调用链 | CLI 与 Orca 额度不可合并，关闭采集保留已有统计 |
-| `Data/Dashboard/` | 核心 | 从本地数据库生成看板和会话查询结果 | 统计口径应与存储层一致 |
+| `Data/Providers/` | 核心 | 渠道接入、导入调度、来源状态和调用链路由 | 复用数据库串行队列，保持渠道检查点隔离 |
+| `Data/Dashboard/` | 核心 | 查询本地数据并按项目、回复、模型、趋势、额度和活动分析 | 共用查询时间边界与渠道筛选 |
 | `Data/Storage/` | 核心 | SQLite 连接、迁移、事务、事件、聚合和文件检查点 | 表结构变化必须提供迁移 |
 | `Features/Dashboard/` | 核心 | Token 看板、趋势、日历、活动/项目/模型排行、项目详情窗口、回复调用悬浮面板和费用明细 | 不在 UI 中重复计算业务口径 |
 | `Features/MenuBar/` | 核心 | 菜单栏状态项、刘海摘要及共用弹窗 | 与 `DashboardStore` 共享状态，不新增采集路径 |
@@ -52,12 +53,15 @@
 ### 数据流与入口
 
 1. `CodexImporter` 处理本地累计快照和周额度。`AntigravityImporter` 读取会话日志中的单步用量。二者通过 `UsageStore` 保存事件、聚合和检查点。
-2. `LiveDashboardDataClient` 协调刷新，将 AGY CLI 额度及套餐推测或 Orca 默认额度记录传入 `DashboardQueryService`。这些额度记录只在内存中使用。
+2. `LiveDashboardDataClient` 通过 `UsageSources` 串行调度各渠道。`AntigravityQuotaSource` 独立获取 AGY CLI 观测，必要时读取 Orca 默认额度记录。这些额度记录只在内存中使用。
 3. `DashboardStore` 为菜单栏、看板与设置提供共享状态。渠道选择只改变查询范围，Codex 周额度提醒始终读取汇总快照。
 4. 用户打开调用链时，`ReplyTraceService` 按线程标识选择来源。节点正文在用户打开「输入 / 输出」后单独读取，不写入统计库。
 
 | 领域 | 文件 |
 | --- | --- |
+| 渠道与选择范围 | `Sources/AgentVista/Models/UsageProvider.swift` |
+| 接入协议与调度 | `Sources/AgentVista/Data/Providers/UsageDataSource.swift`、`LiveDashboardDataClient.swift` |
+| 渠道实现 | `Sources/AgentVista/Data/Codex/CodexUsageSource.swift`、`Sources/AgentVista/Data/Antigravity/AntigravityUsageSource.swift` |
 | Codex 来源发现 | `Sources/AgentVista/Data/Codex/CodexSourceDiscovery.swift` |
 | 增量文件读取 | `Sources/AgentVista/Data/Codex/IncrementalJSONLReader.swift` |
 | 隐私白名单解码 | `Sources/AgentVista/Data/Codex/CodexEventDecoder.swift` |
@@ -66,10 +70,12 @@
 | Antigravity 来源与索引 | `Sources/AgentVista/Data/Antigravity/AntigravitySourceDiscovery.swift`、`AntigravityIndexReader.swift` |
 | Antigravity 解码与导入 | `Sources/AgentVista/Data/Antigravity/AntigravityEventDecoder.swift`、`AntigravityImporter.swift` |
 | Antigravity 额度与模型 | `Sources/AgentVista/Data/Antigravity/AntigravityCLIQuotaReader.swift`、`OrcaQuotaReader.swift` |
-| 调用链与按需正文 | `Sources/AgentVista/Data/Codex/ReplyTraceService.swift`、`ReplyTraceContentReader.swift`、`Sources/AgentVista/Data/Antigravity/AntigravityReplyTraceReader.swift` |
+| 调用链与按需正文 | `Sources/AgentVista/Data/Providers/ReplyTraceService.swift`、`Sources/AgentVista/Data/Codex/CodexReplyTraceReader.swift`、`ReplyTraceContentReader.swift`、`Sources/AgentVista/Data/Antigravity/AntigravityReplyTraceReader.swift` |
 | 更名与旧版迁移 | `Sources/AgentVista/Support/AppIdentityMigration.swift` |
 | 数据库与迁移 | `Sources/AgentVista/Data/Storage/UsageStore.swift` |
-| 看板统计 | `Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift` |
+| 看板快照与时间边界 | `Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift`、`DashboardQueryWindow.swift` |
+| 项目与回复分析 | `WorkspaceUsageQuery.swift`、`WorkspaceIdentityResolver.swift`、`WorkspaceUsageAnalysis.swift`、`ReplyAnalysis.swift` |
+| 模型、趋势、活动与额度 | `ModelUsageAnalysis.swift`、`UsageTrendAnalysis.swift`、`ActivityRankingQuery.swift`、`DashboardQuotaAnalysis.swift` |
 | 模型价格规则 | `Sources/AgentVista/Support/ModelPricing.swift` |
 | 模型用量界面 | `Sources/AgentVista/Features/Dashboard/ModelUsagePanel.swift` |
 | 项目详情界面 | `Sources/AgentVista/Features/Dashboard/ProjectDetailView.swift` |
@@ -88,6 +94,7 @@
 - `IncrementalJSONLReaderTests`：追加、半行、分块、截断、替换、只读索引兼容和任务名安全回退。
 - `UsageAccumulatorTests`：累计值转增量、回退分段和 Token 分类。
 - `CodexImporterTests`、`UsageStoreTests`：导入幂等、事务、检查点、重建进度、数据库迁移、项目配置同步及历史根集合绑定修复。
+- `DashboardQueryBenchmark` 使用临时 SQLite 合成数据按需测量[全量查询](TECHNICAL_ARCHIVE.md#171-全量查询基准)和[重启后首次切换渠道](TECHNICAL_ARCHIVE.md#172-重启后首次切换渠道)。
 - `DashboardQueryServiceTests`、`SessionQueryServiceTests`：周期统计、额度、活动/工作区/模型排行、同目录跨工作区归属、归档工作区名称、Git worktree 合并、推测工作区回退、Guardian 指标过滤、任务排序、回复 Token 与 Skill / 工具归属、费用估算和会话查询。
 - `AntigravityImporterTests` 覆盖三类来源发现、索引只读访问、单步计数、文件替换和项目归属修复。
 - `DashboardStoreTests` 覆盖双渠道筛选、缓存、自动刷新、数据发布顺序和错误状态。

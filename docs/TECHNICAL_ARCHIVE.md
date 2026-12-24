@@ -1,6 +1,6 @@
 # AgentVista 技术档案
 
-更新日期：2026-12-21
+更新于 2026-12-24。
 
 本文档记录当前代码的架构、统计口径、存储迁移、兼容策略及维护流程。早期设计规格已经归并至此；历史演进仅用于解释决策，当前行为以各章节描述为准。用户功能见 [FEATURES.md](FEATURES.md)，界面与截图维护见 [外观说明](design/README.md) 和 [截图说明](images/README.md)。
 
@@ -50,6 +50,11 @@ AgentVista 是一款本地优先的原生 macOS 菜单栏应用，用于观察 C
 
 ```mermaid
 flowchart LR
+    S["LiveDashboardDataClient"] --> T["UsageSources<br/>串行调度"]
+    T --> U["CodexUsageSource"]
+    T --> V["AntigravityUsageSource"]
+    U --> C
+    V --> M
     A["Codex CLI / Desktop<br/>rollout JSONL / JSONL.ZST"] --> C["CodexImporter"]
     B["state_*.sqlite<br/>只读线程索引"] --> C
     L["Antigravity IDE / CLI / Orca<br/>transcript.jsonl"] --> M["AntigravityImporter"]
@@ -63,10 +68,12 @@ flowchart LR
     F --> G
     G --> H["DashboardQueryService"]
     G --> I["SessionQueryService"]
-    P["agy usage / models"] --> Q["LiveDashboardDataClient<br/>内存中的额度与套餐推测"]
+    P["agy usage / models"] --> Q["AntigravityQuotaSource<br/>内存中的额度与套餐推测"]
     R["Orca 默认额度记录"] -.->|CLI 不可用或查询失败时读取| Q
-    Q --> H
-    H --> J["DashboardStore"]
+    Q --> S
+    S -->|查询| H
+    H -->|返回快照| S
+    S -->|发布结果| J["DashboardStore"]
     J --> K["菜单栏、看板、设置、提醒"]
 ```
 
@@ -78,6 +85,14 @@ flowchart LR
 - Antigravity 的额度和套餐推测在查询时注入快照，CLI 返回的数据和 Orca 额度记录不写入 `quota_snapshots`。CLI 成功返回空列表时保留空结果。
 - 导入器只读 Codex、Antigravity 和 Orca 原始文件及索引。统计与检查点写入 AgentVista 自有 SQLite，偏好与提醒去重状态使用 UserDefaults。
 - 数据导入、查询和 UI 状态解耦，生产界面不使用预览数字兜底。
+
+### 渠道与采集
+
+`UsageProvider` 定义渠道标识、显示顺序和线程 ID 格式。`UsageSourceKind` 把 CLI、Desktop、IDE 和 Orca 等具体来源映射到渠道。`UsageChannel` 保存所选渠道集合，空集合不返回用量，全部选中时沿用汇总查询。停用采集会跳过该渠道的刷新、重建和元数据读取，已入库的统计仍可查询。
+
+`UsageDataSource` 约定增量刷新、历史回填、重建和内存元数据读取。`UsageSources` 优先刷新声明 `publishesEarly` 的渠道，启动时可单独发布这些渠道的结果。当前刷新先处理 Antigravity，再处理 Codex。重建顺序相反。`LiveDashboardDataClient` 在跨越 `await` 时仍持有数据库操作队列的执行权，避免多个导入器或查询同时使用同一连接。CLI 额度请求在队列外运行，完成后通过缓存查询发布。
+
+新增渠道时，在 `UsageProvider` 和 `UsageSourceKind` 中明确持久化标识与线程命名空间，在 `LiveDashboardDataClient` 注册 `UsageDataSource` 实现。各渠道独立处理计量和去重。若支持调用链，需接入 `ReplyTraceReading`。来源健康展示、额度与套餐规则需按渠道定义。
 
 ### 回复调用链
 
@@ -123,7 +138,8 @@ Sources/AgentVista/
 ├── Data/
 │   ├── Codex/           来源发现、JSONL 解码、增量导入、状态归约
 │   ├── Antigravity/     来源发现、增量导入、按需调用链
-│   ├── Dashboard/       看板和会话查询
+│   ├── Providers/       渠道协议、调度、状态与调用链路由
+│   ├── Dashboard/       看板查询、分析和会话查询
 │   └── Storage/         SQLite 封装、迁移、持久化和检查点
 ├── Features/
 │   ├── Dashboard/       看板、趋势日历、活动/工作区/模型排行和费用明细
@@ -151,11 +167,13 @@ Sources/AgentVista/
 | `AntigravitySourceDiscovery` / `AntigravityImporter` | 发现 IDE / CLI / Orca 记录并按来源增量导入 |
 | `AntigravityIndexReader` / `AntigravityEventDecoder` | 只读会话索引，提取步骤元数据、用量和调用标识 |
 | `AntigravityCLIQuotaReader` / `OrcaQuotaReader` | 查询 CLI 额度与模型，必要时读取 Orca 默认额度记录 |
-| `LiveDashboardDataClient` | 协调两种导入器、读取渠道快照并注入内存中的额度和套餐推测 |
-| `ReplyTraceService` / `AntigravityReplyTraceReader` | 按线程路由调用链和节点正文请求 |
+| `UsageDataSource` / `UsageSources` | 统一渠道操作、采集开关、执行顺序与线程元数据合并 |
+| `LiveDashboardDataClient` / `DashboardSourceStatus` | 串行执行本地读写，汇总来源状态并返回查询结果 |
+| `AntigravityQuotaSource` | 管理额度和模型请求的间隔、内存观测、Orca 回退与套餐推测 |
+| `ReplyTraceService` / `ReplyTraceReading` | 按线程路由调用链和节点正文请求 |
 | `AppIdentityMigration` | 迁移旧版统计库和受支持的偏好 |
 | `UsageStore` | 管理 SQLite 迁移、事件、聚合、检查点和来源状态 |
-| `DashboardQueryService` | 生成四周期及可选订阅周期、趋势、额度、活动/项目/模型排行和费用估算 |
+| `DashboardQueryService` | 按所选渠道读取用量，协调分析并组装 `DashboardSnapshot` |
 | `SessionQueryService` | 提供不含对话内容的会话筛选与新鲜度查询 |
 | `ProjectDetailView` | 展示项目概览、关联目录、任务明细、回复明细，以及任务级和回复级完整 Skill / 工具调用列表 |
 | `ProjectDetailWindowController` | 管理锁定原看板的项目详情窗口，以及窗口外侧的非激活悬浮面板 |
@@ -346,7 +364,13 @@ remaining = clamp(1 - used_percent / 100, 0, 1)
 
 渠道视图以 Codex、Antigravity 两个独立按钮控制，默认同时选中并按 provider 聚合；均未选中时不显示用量。周期、趋势、模型、活动、项目和额度使用所选渠道的数据。通知始终使用全部渠道的快照。重启后恢复全选。
 
-看板查询在 SQLite 中筛选所选来源，一次读取的有序用量事件复用于各个时间范围，并复用最近一次聚合查询的内存线程元数据；Codex 套餐仅定向读取最新的明确观测。
+启动时，`LiveDashboardDataClient.loadInitial()` 在串行队列中读取一次本地数据库。`PreparedDashboardQuery` 保存不可变的查询输入，全部渠道、Codex 和 Antigravity 共用时间窗口和线程元数据。每个单渠道在独立的后台任务中按持久化的渠道标识筛选用量、活动、会话、生命周期和子代理创建事件，再计算项目归属、排行和趋势。预热任务不持有数据库连接，不额外触发文件导入或 CLI 查询。汇总和各单渠道结果分别就绪，互不等待。
+
+Codex 复用汇总中的周额度、消耗和每日归因。Antigravity 只保留自身的额度池及套餐提示，排除 Codex 额度曲线、每日归因、消耗和异常提示。两个单渠道都沿用常规查询的账户套餐口径。关闭采集后，已导入的历史仍可筛选。
+
+如果选中渠道的预热还在进行，`DashboardStore` 只等待对应任务。其他渠道的结果只写入各自的缓存。缓存绑定启动时的汇总版本，若后台已经发布更新，先显示同渠道快照，再按新版本刷新。预热失败或额度过期时回到常规查询。偏好变化与重建会取消所有渠道的预热并阻止旧结果回写。额度提醒始终使用汇总。
+
+常规单渠道查询由 SQLite 筛选来源，复用最近一次汇总的内存线程元数据。查询不含 Codex 的渠道时，只为套餐定向读取最近一次明确观测。
 
 项目和回复统计先在内存按渠道、线程、回复、模型、项目和工作区归并事件，并按今日、7 日内每天、30 日和订阅周期的起点切分，保留最近事件时间；额度归因、周期 Token 和模型统计仍使用原始事件。工具活动按线程、回复、类型和名称在 SQLite 查询时聚合各时间范围的计数，仅单独读取子代理创建事件的精确时间用于归属。父子线程和回复的根归属在单次查询中缓存，遇到循环时保留原线程及回复。以上均为查询时临时数据，不新增持久表或保存会话名称。
 
@@ -510,7 +534,23 @@ Codex 导入器的重建和截断恢复只清理 Codex 数据。单文件失效�
 
 ## 13. 查询与时间边界
 
-`DashboardQueryService` 生成：
+`DashboardQueryService.snapshot` 对渠道范围内的用量事件只查询一次。`DashboardQueryWindow` 固定本次查询时间、本地日期、统计日期和订阅周期边界。`DashboardUsageRows` 将有序事件划分为各时间段。累计概览和渠道累计保留全部已导入事件，趋势、项目与模型排行截至查询时刻。活动、会话、工作区配置和额度记录各自按需查询。
+
+| 模块 | 计算职责 |
+| --- | --- |
+| `WorkspaceUsageQuery`、`WorkspaceIdentityResolver` | 读取配置与会话，复用活动计数，处理工作区别名、父子继承和跨工作区的回复工时归属 |
+| `ReplyAnalysis` | 解析子代理与根回复关系，计算生命周期、活动、有效工时和最近输出速率 |
+| `WorkspaceUsageAnalysis` | 按时间边界归并回复，生成工作区、目录、任务和回复排行，子代理明细独立展示 |
+| `ModelUsageAnalysis` | 聚合模型与渠道用量，复用模型定价计算费用和参考价标记 |
+| `DashboardQuotaQuery`、`DashboardQuotaAnalysis` | 按渠道读取额度，计算有效窗口、消耗历史与每日额度归因 |
+| `UsageTrendAnalysis` | 组装概览周期，计算日趋势和订阅周期趋势 |
+| `ActivityRankingQuery` | 按线程、回复和名称一次查询四个时间段的活动次数，供回复明细和技能、工具排行共用 |
+
+全量快照的原始查询输入只在本次分析期间复用，不跨刷新缓存。SQLite 按 `observed_at_ms, fingerprint` 升序返回用量事件。`DashboardUsageRows` 用二分查找确定各周期的起点，所有切片共享原数组。日趋势和订阅趋势各自按时间顺序扫描一次，每个区间同时累计用量和模型明细。订阅周期始终从首次订阅时间推算，避免月末回退后逐月漂移。
+
+项目分析按工作区和目录组合去重。归并回复时，每跨过一个日期或周期边界就记录输出位置并清空当前分组索引。区间内同一回复可能多次更新，归并后的最后使用时间不保证单调，各排行按记录的位置取切片。Codex 周额度展示和历史归因共用一次历史查询，滚动图只取最近 168 小时的 Codex 用量。
+
+下列统计口径适用于汇总和渠道视图。
 
 - 今日、7 日、30 日概览和对应排行以本地日历为准，分别从今日、6 天前和 29 天前的本地零点起算。
 - 当前订阅周期：用户设置第一次订阅时间后，以该本地日历日期和时刻为锚点逐月计算；月末日期自动落在目标月的最后一天，查询范围从本周期起点精确到当前时刻。
@@ -520,7 +560,7 @@ Codex 导入器的重建和截断恢复只清理 Codex 数据。单文件失效�
 - 模型占比、活动排行、工作区/任务/回复用量、关联目录、回复级 Skill / 工具调用，以及按模型聚合的 Token 构成与 API 等值费用估算。
 - Codex 最近有效的周额度观测和查询时传入的 Antigravity 额度，按所选渠道展示。
 
-生产环境传入 `Calendar.current` 计算概览、今日任务和订阅周期，传入 `CodexUsageCalendar.utc` 为两个渠道的日趋势、日历及每日额度归因划分日期。菜单栏 Codex 额度图的「7 日」取最近 168 小时。
+生产环境传入 `Calendar.current` 计算概览、今日任务和订阅周期，传入 `UsageCalendar.utc` 为两个渠道的日趋势、日历及每日额度归因划分日期。菜单栏 Codex 额度图的「7 日」取最近 168 小时。
 
 `ModelPricingCatalog` 内置 API 标准单价，最近的价格更新为 2026-12-19。GPT-6.3 Astra 与 GPT-6.2 Astra 的输入 / 缓存输入 / 输出价格为 8 / 0.4 / 40，GPT-6.2 Sol 为 2 / 0.1 / 10，GPT-6.1 Terra 为 1 / 0.05 / 5，GPT-6.1 Sol 为 2 / 0.1 / 10，GPT-6 Astra 为 10 / 1 / 50，GPT-6 Sol 为 2 / 0.2 / 10，GPT-6 Luna 为 0.1 / 0.01 / 0.5，单位为美元每百万 Token。GPT-5.6 Sol（别名 `gpt-5.6`）的优惠已结束，估算统一使用标准价 5 / 0.5 / 30，不按历史日期切换价格。[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) · [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) · [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) · [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) · [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) · [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) · [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol) · [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) · [GPT-5.6 Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol)
 
@@ -652,7 +692,7 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 - Codex 默认额度池筛选、周窗口识别、过期观测处理和 rollout 本地读取降级。
 - Antigravity 三类来源发现、同 UUID 去重、只读索引、半行与日志改写、项目归属修复。
 - CLI 额度及可用模型解析、Orca 默认记录隔离、套餐推测有效期与手动覆盖。
-- 渠道切换、缓存失效、空选择、双渠道额度显隐及提醒独立性。
+- 渠道切换、启动导入占用队列时两个渠道的首次展示、乱序完成与额度隔离、预热与直接查询一致性、刷新和偏好变更后的缓存失效、空选择、双渠道额度显隐及提醒独立性。
 - 两种渠道的按需调用链、节点正文边界及旧版应用数据迁移。
 - 额度提醒阈值、去重、权限和投递失败。
 - GitHub Release 版本解析、DMG 下载和校验失败。
@@ -673,6 +713,56 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 ```
 
 发布前运行 `bash script/verify_release_app.sh "$APP_PATH"`，其中 `APP_PATH` 指向构建出的 `AgentVista.app`。脚本检查 `arm64` 和 `x86_64` 架构、完整 App 的签名、代码签名标识与 Bundle ID（`com.ychp.AgentVista`）。
+
+### 17.1 全量查询基准
+
+`DashboardQueryBenchmark.testFullHistory` 只在启用 `DASHBOARD_BENCHMARK` 时编译。它在临时 SQLite 库中生成两个渠道 120 天的 10 万条用量、2 万条活动和 3,000 条额度记录，覆盖 1,000 个线程和 1 万次回复。每轮校验工作区、模型、日趋势、订阅趋势和渠道总量。计时范围是 `DashboardQueryService.snapshot`，不含导入、外部额度请求或界面渲染。基准未生成会话生命周期与父子关系。
+
+在 Apple Silicon 上运行以下命令。为允许 XCTest 注入临时签名的宿主，关闭强化运行时的设置只用于这次测试，发布构建保持原配置。
+
+```bash
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  xcodebuild -project AgentVista.xcodeproj -scheme AgentVista -configuration Release \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath /private/tmp/AgentVista-PerfTests \
+  -parallel-testing-enabled NO -only-testing:AgentVistaTests/DashboardQueryBenchmark/testFullHistory \
+  ENABLE_TESTABILITY=YES ENABLE_HARDENED_RUNTIME=NO ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- \
+  'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DASHBOARD_BENCHMARK' test
+```
+
+在 `DASH_BENCH` 输出中对比预热一次后连续五次查询的中位耗时。`peakRSS` 是包含样本生成和预热在内的测试宿主进程峰值驻留字节数。分阶段耗时在上述采样结束后另测一次，只用于定位瓶颈。
+
+2026-12-24 在同一台 arm64 Mac 上测得以下结果。不同数据分布与系统负载会影响结果，未将绝对耗时设为测试门槛。
+
+| 全量快照 | 预热后 5 次耗时（毫秒） | 中位耗时（毫秒） | 宿主进程峰值（MiB） |
+| --- | --- | ---: | ---: |
+| 优化前 | 1083、943、982、927、953 | 953 | 345.7 |
+| 优化后 | 469、593、475、473、484 | 475 | 243.5 |
+| 优化后独立复测 | 437、419、422、442、504 | 437 | 251.6 |
+
+### 17.2 重启后首次切换渠道
+
+`testFirstCodexSelection` 和 `testFirstAntigravitySelection` 分别使用同一组 10 万条合成数据，各自创建新的 `DashboardStore` 和真实数据客户端。加载全部渠道后让前台导入占用串行队列 3 秒，此时选择目标渠道。`initial_ms` 记录首次汇总耗时，`first_codex_ms` 和 `first_antigravity_ms` 记录从选择到 Store 提供对应快照的时间，不含 SwiftUI 绘制。
+
+```bash
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  xcodebuild -project AgentVista.xcodeproj -scheme AgentVista -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath /private/tmp/AgentVista-ChannelSwitchDebug \
+  -parallel-testing-enabled NO -only-testing:AgentVistaTests/DashboardQueryBenchmark/testFirstCodexSelection \
+  -only-testing:AgentVistaTests/DashboardQueryBenchmark/testFirstAntigravitySelection \
+  -test-iterations 3 ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- \
+  'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DASHBOARD_BENCHMARK' test
+```
+
+2026-12-24 同一台 arm64 Mac 上的 Debug 基准。各渠道优化前的对照分别取自该渠道尚未开启预热时，双渠道预热完成后各复测三次。
+
+| 目标渠道 | 开启该渠道预热前的首次切换 | 双渠道预热后的首次切换 | 双渠道预热时首次汇总（毫秒） |
+| --- | ---: | ---: | ---: |
+| Codex | 5,346 毫秒 | 三次均小于 1 毫秒 | 1,322、1,245、1,260 |
+| Antigravity | 5,218 毫秒 | 三次均小于 1 毫秒 | 1,323、1,232、1,393 |
+
+预热需要额外的 CPU 和内存，仅在首次加载时运行。实测结果随任务调度及数据分布变化。
+
+同日在本机用 `./script/build_and_run.sh --verify` 分别重启 Debug 应用。看板首次可见后，通过辅助功能从全选切到单渠道，直至读到目标渠道单选且看板内容可见。Antigravity 耗时 47 毫秒，Codex 耗时 67 毫秒。两次都未观察到加载占位，随后恢复全选。各渠道仅测一次，时间包含辅助功能轮询开销。
 
 ## 18. 构建与发布
 

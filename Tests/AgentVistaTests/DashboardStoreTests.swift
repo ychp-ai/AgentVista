@@ -6,6 +6,127 @@ import XCTest
 
 @MainActor
 final class DashboardStoreTests: XCTestCase {
+    func testWarmChannelsFinishIndependentlyAndRespectRapidSwitches() async {
+        let (codexWait, codexReady) = AsyncStream<Void>.makeStream()
+        let (agyWait, agyReady) = AsyncStream<Void>.makeStream()
+        let client = CachingChannelDashboardDataClient(initialChannels: [
+            .codex: Task {
+                for await _ in codexWait { break }
+                return .fixture(todayTokens: 700, channel: .codex)
+            },
+            .antigravity: Task {
+                for await _ in agyWait { break }
+                return .fixture(todayTokens: 300, channel: .antigravity)
+            }
+        ])
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        store.selectChannel(.codex)
+        store.selectChannel(.antigravity)
+        agyReady.finish()
+        await eventually { store.snapshot?.todayTokens == 300 && !store.isChannelLoading }
+        XCTAssertEqual(store.snapshot?.channel, .antigravity)
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_000)
+        codexReady.finish()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(store.snapshot?.channel, .antigravity)
+        store.selectChannel(.codex)
+        await eventually { store.snapshot?.todayTokens == 700 }
+        store.selectChannel(.antigravity)
+        XCTAssertEqual(store.snapshot?.todayTokens, 300)
+        let queries = await client.channelQueryCount
+        XCTAssertEqual(queries, 0)
+    }
+
+    func testStartupCodexShowsMatchingSnapshotAndRefreshesIfAggregateAdvanced() async {
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        let client = CachingChannelDashboardDataClient(initialChannels: [.codex: Task {
+            for await _ in blocked { break }
+            return .fixture(todayTokens: 400, channel: .codex)
+        }])
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        store.selectChannel(.codex)
+        XCTAssertNil(store.snapshot)
+        await store.refreshUsage()
+        XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_100)
+        let initialQueries = await client.channelQueryCount
+        XCTAssertEqual(initialQueries, 0)
+        await client.pauseNextChannelQuery()
+        release.finish()
+        await eventually { await client.channelQueryIsPaused }
+        XCTAssertEqual(store.snapshot?.todayTokens, 400)
+        XCTAssertTrue(store.isChannelLoading)
+        await client.resumeChannelQuery()
+        await eventually { store.snapshot?.todayTokens == 450 && !store.isChannelLoading }
+        let finalQueries = await client.channelQueryCount
+        XCTAssertEqual(finalQueries, 1)
+    }
+
+    func testChangingPreferencesCancelsBothStartupChannelsAndRejectsLateResults() async {
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        let calculation = Task<DashboardSnapshot?, Never> {
+            for await _ in blocked { break }
+            return .fixture(todayTokens: 50, channel: .codex)
+        }
+        let (agyWait, agyRelease) = AsyncStream<Void>.makeStream()
+        let agyCalculation = Task<DashboardSnapshot?, Never> {
+            for await _ in agyWait { break }
+            return .fixture(todayTokens: 30, channel: .antigravity)
+        }
+        let client = CachingChannelDashboardDataClient(initialChannels: [
+            .codex: calculation, .antigravity: agyCalculation
+        ])
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        store.selectChannel(.codex)
+        await store.subscriptionPreferenceDidChange()
+        release.finish()
+        agyRelease.finish()
+        await eventually { store.snapshot?.todayTokens == 400 && !store.isChannelLoading }
+        XCTAssertTrue(calculation.isCancelled)
+        XCTAssertTrue(agyCalculation.isCancelled)
+        XCTAssertEqual(store.snapshot?.channel, .codex)
+        store.selectChannel(.antigravity)
+        await eventually { store.snapshot?.channel == .antigravity && !store.isChannelLoading }
+        XCTAssertEqual(store.snapshot?.todayTokens, 400)
+    }
+
+    func testExpiredStartupQuotaIsNeverDisplayedWhileFreshQueryIsPending() async {
+        let client = CachingChannelDashboardDataClient(initialChannels: [.codex: Task {
+            let quota = QuotaSnapshot(
+                id: "7d", title: "7d", remaining: 0.5, resetText: "", resetsAt: .distantPast
+            )
+            return .fixture(todayTokens: 50, quotas: [quota], channel: .codex)
+        }])
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        await client.pauseNextChannelQuery()
+        store.selectChannel(.codex)
+        await eventually { await client.channelQueryIsPaused }
+        XCTAssertNil(store.snapshot)
+        await client.resumeChannelQuery()
+        await eventually { store.snapshot?.todayTokens == 400 && !store.isChannelLoading }
+    }
+
+    func testMissingStartupCodexFallsBackOnlyIfStillSelected() async {
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        let client = CachingChannelDashboardDataClient(initialChannels: [.codex: Task {
+            for await _ in blocked { break }
+            return nil
+        }])
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        store.selectChannel(.codex)
+        store.selectChannel(.all)
+        release.finish()
+        XCTAssertEqual(store.snapshot?.todayTokens, 1_000)
+        store.selectChannel(.codex)
+        await eventually { store.snapshot?.todayTokens == 400 && !store.isChannelLoading }
+        let count = await client.channelQueryCount
+        XCTAssertEqual(count, 1)
+    }
+
     func testChannelSwitchIgnoresOlderQueriesAndRefreshKeepsAggregateForReminders() async {
         let client = ChannelDashboardDataClient()
         let store = DashboardStore(client: client, automaticRefreshEnabled: false)
@@ -799,7 +920,7 @@ final class DashboardStoreTests: XCTestCase {
         guard case let .loaded(cached, _) = try await client.loadCached() else { return XCTFail("Expected local fallback") }
         XCTAssertEqual(cached.visibleQuotas.first?.remainingPercent, 57)
         XCTAssertNil(cached.antigravityPlanInference, "Orca's default-account fallback must not infer a plan")
-        guard case let .loaded(fresh, _)? = try await client.refreshAntigravityQuota() else { return XCTFail("Expected CLI quota") }
+        guard case let .loaded(fresh, _)? = try await client.refreshQuotas() else { return XCTFail("Expected CLI quota") }
         XCTAssertEqual(fresh.visibleQuotas.first?.remainingPercent, 65)
         XCTAssertEqual(fresh.visibleQuotas.first?.observationSource, "AGY CLI 最近观测")
         XCTAssertEqual(fresh.antigravityPlanInference?.kind, .advancedModel)
@@ -808,7 +929,7 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(agyOnly.antigravityPlanInference?.kind, .advancedModel)
         XCTAssertTrue(agyOnly.visibleQuotas(showsFiveHour: false, showsWeekly: false).isEmpty)
         XCTAssertEqual(agyOnly.antigravityPlanInference?.kind, .advancedModel, "Quota display preferences must not affect inference")
-        let throttled = try await client.refreshAntigravityQuota()
+        let throttled = try await client.refreshQuotas()
         XCTAssertNil(throttled)
 
         let emptyCLI = try LiveDashboardDataClient(
@@ -820,7 +941,7 @@ final class DashboardStoreTests: XCTestCase {
                 .init(hasAdvancedGeminiModel: true, observedAt: now, expiresAt: now.addingTimeInterval(600))
             }
         )
-        guard case .empty? = try await emptyCLI.refreshAntigravityQuota() else {
+        guard case .empty? = try await emptyCLI.refreshQuotas() else {
             return XCTFail("A successful empty CLI response must not be mixed with Orca's possibly different account")
         }
 
@@ -833,7 +954,7 @@ final class DashboardStoreTests: XCTestCase {
                 .init(hasAdvancedGeminiModel: true, observedAt: now, expiresAt: now.addingTimeInterval(600))
             }
         )
-        guard case let .loaded(fallback, _)? = try await failedCLI.refreshAntigravityQuota() else {
+        guard case let .loaded(fallback, _)? = try await failedCLI.refreshQuotas() else {
             return XCTFail("A failed CLI read should fall back to the local quota")
         }
         XCTAssertEqual(fallback.visibleQuotas.first?.remainingPercent, 57)
@@ -1339,7 +1460,16 @@ private actor CachingChannelDashboardDataClient: DashboardDataClient {
     private(set) var channelQueryCount = 0
     var channelQueryIsPaused: Bool { channelContinuation != nil }
 
-    init(quota: QuotaSnapshot? = nil) { self.quota = quota }
+    private let initialChannels: [UsageChannel: Task<DashboardSnapshot?, Never>]
+
+    init(quota: QuotaSnapshot? = nil, initialChannels: [UsageChannel: Task<DashboardSnapshot?, Never>] = [:]) {
+        self.quota = quota
+        self.initialChannels = initialChannels
+    }
+
+    func loadInitial() async throws -> InitialDashboardData {
+        InitialDashboardData(aggregate: try await loadCached(), channels: initialChannels)
+    }
 
     func loadCached() async throws -> DashboardDataResult {
         .loaded(.fixture(todayTokens: refreshed ? 1_100 : 1_000), .fixture)
@@ -1361,7 +1491,7 @@ private actor CachingChannelDashboardDataClient: DashboardDataClient {
     }
 
     func backfillHistory() async throws -> DashboardDataResult { try await loadCached() }
-    func rebuildFromLocalData(progress: @escaping CodexImportProgressHandler) async throws -> DashboardDataResult {
+    func rebuildFromLocalData(progress: @escaping ImportProgressHandler) async throws -> DashboardDataResult {
         try await loadCached()
     }
 
@@ -1397,7 +1527,7 @@ private actor ContendedChannelDashboardDataClient: DashboardDataClient {
     }
 
     func backfillHistory() async throws -> DashboardDataResult { try await loadCached() }
-    func rebuildFromLocalData(progress: @escaping CodexImportProgressHandler) async throws -> DashboardDataResult {
+    func rebuildFromLocalData(progress: @escaping ImportProgressHandler) async throws -> DashboardDataResult {
         try await loadCached()
     }
 
@@ -1435,7 +1565,7 @@ private actor ChannelDashboardDataClient: DashboardDataClient {
     }
 
     func backfillHistory() async throws -> DashboardDataResult { try await loadCached() }
-    func rebuildFromLocalData(progress: @escaping CodexImportProgressHandler) async throws -> DashboardDataResult {
+    func rebuildFromLocalData(progress: @escaping ImportProgressHandler) async throws -> DashboardDataResult {
         try await loadCached()
     }
 
@@ -1457,7 +1587,7 @@ private actor FakeDashboardDataClient: DashboardDataClient {
     private let pauseRefresh: Bool
     private let pauseBackfill: Bool
     private let pauseRebuild: Bool
-    private let rebuildProgressUpdates: [CodexImportProgress]
+    private let rebuildProgressUpdates: [ImportProgress]
     private var refreshContinuations: [CheckedContinuation<Void, Never>] = []
     private var backfillContinuations: [CheckedContinuation<Void, Never>] = []
     private var rebuildContinuations: [CheckedContinuation<Void, Never>] = []
@@ -1477,7 +1607,7 @@ private actor FakeDashboardDataClient: DashboardDataClient {
         pauseRefresh: Bool = false,
         pauseBackfill: Bool = false,
         pauseRebuild: Bool = false,
-        rebuildProgressUpdates: [CodexImportProgress] = []
+        rebuildProgressUpdates: [ImportProgress] = []
     ) {
         self.loadResult = loadResult
         currentResult = loadResult
@@ -1519,7 +1649,7 @@ private actor FakeDashboardDataClient: DashboardDataClient {
     }
 
     func rebuildFromLocalData(
-        progress: @escaping CodexImportProgressHandler
+        progress: @escaping ImportProgressHandler
     ) async throws -> DashboardDataResult {
         for update in rebuildProgressUpdates {
             await progress(update)

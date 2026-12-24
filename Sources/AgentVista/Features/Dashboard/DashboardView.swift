@@ -121,8 +121,9 @@ struct DashboardView: View {
     @ToolbarContentBuilder
     private var dashboardToolbarItems: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            UsageChannelButton(store: store, provider: .codex, compact: false)
-            UsageChannelButton(store: store, provider: .antigravity, compact: false)
+            ForEach(UsageProvider.allCases, id: \.self) { provider in
+                UsageChannelButton(store: store, provider: provider, compact: false)
+            }
 
             Button {
                 Task { await store.refresh() }
@@ -258,8 +259,9 @@ struct UsageChannelPicker: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            UsageChannelButton(store: store, provider: .codex, compact: compact)
-            UsageChannelButton(store: store, provider: .antigravity, compact: compact)
+            ForEach(UsageProvider.allCases, id: \.self) { provider in
+                UsageChannelButton(store: store, provider: provider, compact: compact)
+            }
         }
         .fixedSize()
     }
@@ -271,7 +273,7 @@ private struct UsageChannelButton: View {
     let compact: Bool
 
     private var title: String {
-        provider == .codex ? "Codex" : "Antigravity"
+        provider.displayName
     }
 
     private var selected: Bool {
@@ -723,7 +725,7 @@ struct DashboardQuotaGroup: Identifiable {
         quotas: [QuotaSnapshot],
         showsWeekly: Bool
     ) -> [DashboardQuotaGroup] {
-        [UsageProvider.codex, .antigravity].compactMap { provider in
+        UsageProvider.allCases.compactMap { provider in
             guard channel.includes(provider) else { return nil }
             let providerQuotas = quotas.filter { $0.provider == provider }
             let unavailableText: String?

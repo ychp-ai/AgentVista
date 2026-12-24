@@ -211,7 +211,7 @@ struct ReplyTraceNode: Identifiable, Equatable, Sendable {
 
     var supportsContent: Bool {
         kind == .usage || kind == .reasoning || kind == .message
-            || (kind == .tool && threadID.hasPrefix("agy:") && sourceItemID != nil)
+            || (kind == .tool && UsageProvider(threadID: threadID) == .antigravity && sourceItemID != nil)
     }
 
     var duration: Int64? { endedAt.map { max(0, $0 - startedAt) } }

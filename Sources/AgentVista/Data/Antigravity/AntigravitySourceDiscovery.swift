@@ -18,7 +18,7 @@ struct AntigravitySource: Equatable, Sendable {
     let conversationID: String
     let url: URL
     let dataRoot: URL
-    let kind: CodexSourceKind
+    let kind: UsageSourceKind
     let appDataDirectory: String?
     let deviceID: Int64
     let inode: Int64
@@ -44,7 +44,7 @@ struct AntigravitySourceDiscovery {
     }
 
     func scan(scope: ImportScope, now: Date = Date(), calendar: Calendar = .current) -> AntigravitySourceInventory {
-        var rootsToScan: [(URL, CodexSourceKind, String?)] = [
+        var rootsToScan: [(URL, UsageSourceKind, String?)] = [
             (roots.ide, .antigravityIDE, nil),
             (roots.cli, .antigravityCLI, nil)
         ]
@@ -77,7 +77,7 @@ struct AntigravitySourceDiscovery {
                       let size = attributes[.size] as? NSNumber,
                       let modified = attributes[.modificationDate] as? Date else { continue }
                 let source = AntigravitySource(
-                    fileID: "agy-file:\(id)", threadID: "agy:\(id)", conversationID: id,
+                    fileID: "agy-file:\(id)", threadID: UsageProvider.antigravity.threadID(for: id), conversationID: id,
                     url: url, dataRoot: root, kind: kind, appDataDirectory: appDataDirectory,
                     deviceID: Int64(bitPattern: device.uint64Value), inode: Int64(bitPattern: inode.uint64Value),
                     fileSize: size.int64Value,
