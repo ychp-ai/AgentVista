@@ -1673,6 +1673,151 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(finalQueryCount, 3)
     }
 
+    func testChannelCanFinishWhileAggregateIsAnalyzingCommittedUsage() async throws {
+        try await verifyInteractiveReadDuringAnalysis(afterImport: false)
+    }
+
+    func testChannelCanFinishWhileRefreshAnalyzesItsFinalSnapshot() async throws {
+        try await verifyInteractiveReadDuringAnalysis(afterImport: true)
+    }
+
+    private func verifyInteractiveReadDuringAnalysis(afterImport: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try seedLocalUsageWithWeeklyQuota(at: directory.appendingPathComponent("usage.sqlite"))
+        let pause = AnalysisPause(channel: .all)
+        defer { pause.resume() }
+        let client = try pause.client(in: directory)
+        let aggregate = Task {
+            if afterImport { return try await client.refreshUsage() }
+            return try await client.loadCached()
+        }
+        await fulfillment(of: [pause.entered], timeout: 2)
+        let completed = expectation(description: "channel finishes before aggregate analysis resumes")
+        let interactive = Task {
+            defer { completed.fulfill() }
+            return try await client.loadCached(channel: .codex)
+        }
+        await fulfillment(of: [completed], timeout: 1)
+        pause.resume()
+        guard case .loaded(let all, _) = try await aggregate.value,
+              case .loaded(let codex, _) = try await interactive.value else {
+            return XCTFail("Expected both committed snapshots")
+        }
+        XCTAssertEqual(all.totalTokens, 10)
+        XCTAssertEqual(codex.channel, .codex)
+        XCTAssertEqual(codex.totalTokens, 10)
+        XCTAssertEqual(codex.weeklyQuota?.remaining, 0.75)
+    }
+
+    func testOverlappingAnalysisUsesUsageAndSourceFactsFromTheSameCommit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pause = AnalysisPause(channel: .codex)
+        defer { pause.resume() }
+        let client = try pause.client(in: directory)
+        let channel = Task { try await client.loadCached(channel: .codex) }
+        await fulfillment(of: [pause.entered], timeout: 2)
+
+        // Commit after the channel collected its inputs but before it computed its result.
+        try seedLocalUsageWithWeeklyQuota(at: directory.appendingPathComponent("usage.sqlite"))
+        let completed = expectation(description: "new aggregate sees the later commit")
+        let aggregate = Task {
+            defer { completed.fulfill() }
+            return try await client.loadCached()
+        }
+        await fulfillment(of: [completed], timeout: 1)
+        pause.resume()
+        guard case .loaded(let old, let before) = try await channel.value,
+              case .loaded(let new, let after) = try await aggregate.value else {
+            return XCTFail("Expected snapshots on either side of the commit")
+        }
+        XCTAssertEqual(old.totalTokens, 0)
+        XCTAssertNil(old.weeklyQuota)
+        XCTAssertEqual(before.cli, .missing)
+        XCTAssertEqual(new.totalTokens, 10)
+        XCTAssertEqual(new.weeklyQuota?.remaining, 0.75)
+        XCTAssertEqual(after.cli, .connected)
+    }
+
+    func testCancelledAnalysisDiscardsLateResultAndAdmitsTheNextChannel() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ready = expectation(description: "Codex result is waiting to return")
+        let (waiting, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let client = try LiveDashboardDataClient(
+            codexRootURL: directory, databaseURL: directory.appendingPathComponent("usage.sqlite"),
+            analyze: { query in
+                let result = try query.snapshot()
+                if query.channel == .codex {
+                    ready.fulfill()
+                    for await _ in waiting {}
+                }
+                return result
+            }
+        )
+        let codex = Task { try await client.loadCached(channel: .codex) }
+        await fulfillment(of: [ready], timeout: 2)
+        let second = expectation(description: "only one channel analysis can hold input rows")
+        second.isInverted = true
+        let antigravity = Task {
+            let result = try await client.loadCached(channel: .antigravity)
+            second.fulfill()
+            return result
+        }
+        await fulfillment(of: [second], timeout: 0.1)
+        codex.cancel()
+        release.finish()
+        let resumed = try await antigravity.value
+        guard case .failure(let error) = await codex.result, error is CancellationError else {
+            return XCTFail("A cancelled query must discard even a fully computed snapshot")
+        }
+        guard case .loaded(let next, _) = resumed else {
+            return XCTFail("Expected the next channel to acquire the slot")
+        }
+        XCTAssertEqual(next.channel, .antigravity)
+    }
+
+    func testCancelledRebuildLeavesAggregateAvailableWhileChannelAnalysisIsPaused() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try seedLocalUsageWithWeeklyQuota(at: directory.appendingPathComponent("usage.sqlite"))
+        let pause = AnalysisPause(channel: .codex)
+        defer { pause.resume() }
+        let client = try pause.client(in: directory)
+        let channel = Task { try await client.loadCached(channel: .codex) }
+        await fulfillment(of: [pause.entered], timeout: 2)
+
+        let reset = expectation(description: "reset must wait for the old analysis")
+        reset.isInverted = true
+        let rebuild = Task {
+            try await client.rebuildFromLocalData { progress in
+                if progress.stage == .resetting { reset.fulfill() }
+            }
+        }
+        await fulfillment(of: [reset], timeout: 0.1)
+        rebuild.cancel()
+        let cancelled = expectation(description: "rebuild can leave the queue")
+        Task {
+            if case .failure(let error) = await rebuild.result, error is CancellationError { cancelled.fulfill() }
+        }
+        await fulfillment(of: [cancelled], timeout: 1)
+
+        let completed = expectation(description: "no leaked aggregate reservation")
+        let aggregate = Task {
+            defer { completed.fulfill() }
+            return try await client.loadCached()
+        }
+        await fulfillment(of: [completed], timeout: 1)
+        pause.resume()
+        _ = try await channel.value
+        guard case .loaded(let snapshot, _) = try await aggregate.value else {
+            return XCTFail("Cancelling a queued reset must leave committed usage intact")
+        }
+        XCTAssertEqual(snapshot.totalTokens, 10)
+    }
+
     func testRebuildDoesNotExposePartiallyReplayedHistory() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -2224,6 +2369,31 @@ private actor SuspendedSleeper {
         cancellationCount += 1
         continuation.resume(throwing: CancellationError())
     }
+}
+
+/// Holds the real calculation after all SQLite inputs have been collected.
+private final class AnalysisPause: Sendable {
+    let entered = XCTestExpectation(description: "analysis received prepared data")
+    private let channel: UsageChannel
+    private let (waiting, release) = AsyncStream<Void>.makeStream()
+
+    init(channel: UsageChannel) { self.channel = channel }
+
+    func client(in directory: URL) throws -> LiveDashboardDataClient {
+        try LiveDashboardDataClient(
+            codexRootURL: directory, databaseURL: directory.appendingPathComponent("usage.sqlite"),
+            now: { Date(timeIntervalSince1970: 1_000) }, calendar: .fixture,
+            analyze: { [self] query in
+                if query.channel == channel {
+                    entered.fulfill()
+                    for await _ in waiting {}
+                }
+                return try query.snapshot()
+            }
+        )
+    }
+
+    func resume() { release.finish() }
 }
 
 private enum DashboardQueryTaskContext {

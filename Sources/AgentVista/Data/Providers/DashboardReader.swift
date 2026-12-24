@@ -8,15 +8,14 @@ actor DashboardReader {
         store = try UsageReader(readOnlyURL: databaseURL)
     }
 
-    func load(
+    func prepare(
         now: Date, calendar: Calendar, usageCalendar: Calendar, firstSubscriptionDate: Date?,
-        channel: UsageChannel, prewarm: Bool,
+        channel: UsageChannel,
         quota: (quotas: [QuotaSnapshot], planInference: AntigravityPlanInference?),
-        metadata: UsageThreadMetadata, status: DashboardSourceStatus,
-        importResults: [UsageProvider: ImportResult], antigravityEnabled: Bool
-    ) throws -> InitialDashboardData {
+        metadata: UsageThreadMetadata, status: DashboardSourceStatus, antigravityEnabled: Bool
+    ) throws -> DashboardReadSnapshot {
         try Task.checkCancellation()
-        let (query, facts, kinds) = try store.inReadSnapshot {
+        return try store.inReadSnapshot {
             let query = try DashboardQueryService(store: store).prepare(
                 now: now, calendar: calendar, usageCalendar: usageCalendar,
                 firstSubscriptionDate: firstSubscriptionDate, channel: channel,
@@ -24,21 +23,46 @@ actor DashboardReader {
                 metadata: metadata
             )
             try Task.checkCancellation()
-            return try (query, store.sourceFacts(), store.antigravitySessionKinds())
+            return try DashboardReadSnapshot(
+                query: query, facts: store.sourceFacts(), kinds: store.antigravitySessionKinds(),
+                status: status, antigravityEnabled: antigravityEnabled
+            )
         }
+    }
+}
 
-        // Release the WAL snapshot before calculating rankings or spawning startup tasks.
+/// All database inputs come from one committed snapshot. No connection or reader
+/// actor is retained while the caller computes rankings, trends and startup data.
+struct DashboardReadSnapshot: Sendable {
+    typealias Analysis = @Sendable (PreparedDashboardQuery) async throws -> DashboardSnapshot
+
+    let query: PreparedDashboardQuery
+    let facts: StoredSourceFacts
+    let kinds: Set<UsageSourceKind>
+    let status: DashboardSourceStatus
+    let antigravityEnabled: Bool
+
+    // Keep cancellation and task priority while leaving both database actors.
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    func result(
+        prewarm: Bool, importResults: [UsageProvider: ImportResult], analyze: Analysis
+    ) async throws -> InitialDashboardData {
+        try Task.checkCancellation()
         var channels: [UsageChannel: Task<DashboardSnapshot?, Never>] = [:]
         if prewarm {
             for provider in UsageProvider.allCases {
-                channels[UsageChannel(providers: [provider])] = Task.detached(priority: .utility) {
+                channels[UsageChannel(providers: [provider])] = Task.detached(priority: .utility) { [query] in
                     try? query.startupSnapshot(for: provider)
                 }
             }
         }
         do {
+            let snapshot = try await analyze(query)
+            try Task.checkCancellation()
             let result = try status.result(
-                for: query.snapshot(), facts: facts, agyKinds: kinds,
+                for: snapshot, facts: facts, agyKinds: kinds,
                 importResults: importResults, antigravityEnabled: antigravityEnabled
             )
             return InitialDashboardData(aggregate: result, channels: channels)

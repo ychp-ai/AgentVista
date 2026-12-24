@@ -103,6 +103,81 @@ final class DashboardQueryBenchmark: XCTestCase {
         }
     }
 
+    // Start an uncached channel read as soon as the aggregate acquires the reader.
+    // Compare idle and active WAL traffic without changing the measured usage rows.
+    @MainActor
+    func testConcurrentChannelQueries() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("fixture.sqlite")
+        _ = try UsageStore(databaseURL: url)
+        let db = try SQLiteDatabase(url: url)
+        try seed(db)
+        try db.execute(sql: "CREATE TABLE benchmark_writes (payload BLOB NOT NULL)")
+        let (entries, signal) = AsyncStream<Double>.makeStream()
+        defer { signal.finish() }
+        var times = entries.makeAsyncIterator()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: root.appendingPathComponent("synthetic-codex"), databaseURL: url,
+            now: { Date(timeIntervalSince1970: 1_810_368_000) }, calendar: UsageCalendar.utc,
+            firstSubscriptionDate: { Date(timeIntervalSince1970: 1_800_000_030) },
+            beforeQuery: { signal.yield(ProcessInfo.processInfo.systemUptime) }
+        )
+        func now() -> Double { ProcessInfo.processInfo.systemUptime }
+        func ms(_ seconds: Double) -> Int { Int((seconds * 1000).rounded()) }
+        _ = try await client.loadCached()
+        _ = await times.next()
+        let cases: [(UsageChannel, Int, String)] = [(.codex, 7_500_000, "codex"), (.antigravity, 2_500_000, "antigravity")]
+        for writing in [false, true] {
+            let writer = Task.detached { () throws -> Int in
+                guard writing else { return 0 }
+                let conn = try SQLiteDatabase(url: url)
+                var commits = 0
+                while !Task.isCancelled {
+                    try conn.execute(sql: "INSERT INTO benchmark_writes VALUES(zeroblob(4096))")
+                    commits += 1
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                return commits
+            }
+            defer { writer.cancel() }
+            for run in 1...5 {
+                for (channel, expected, name) in cases {
+                    let solo = now()
+                    guard case .loaded(let baseline, _) = try await client.loadCached(channel: channel) else {
+                        return XCTFail("Expected a baseline")
+                    }
+                    let soloMS = ms(now() - solo)
+                    _ = await times.next()
+                    XCTAssertEqual(baseline.totalTokens, expected)
+                    let all = Task { try await client.loadCached() }
+                    guard let first = await times.next() else { return XCTFail("Expected all to have acquired reader") }
+                    let click = now()
+                    guard case .loaded(let result, _) = try await client.loadCached(channel: channel) else {
+                        return XCTFail("Expected a channel result")
+                    }
+                    let done = now()
+                    guard let start = await times.next() else { return XCTFail("Expected channel to have acquired reader") }
+                    guard case .loaded(let aggregate, _) = try await all.value else { return XCTFail("Missing aggregate") }
+                    XCTAssertEqual(aggregate.totalTokens, 10_000_000)
+                    XCTAssertEqual(result.totalTokens, expected)
+                    XCTAssertEqual(result.workspaceUsage.allTime.totalTokens, expected)
+                    XCTAssertEqual(result.modelUsage.allTime.totalTokens, expected)
+                    XCTAssertEqual(result.channel, channel)
+                    print("DASH_QUEUE writer=\(writing) run=\(run) channel=\(name) solo=\(soloMS) delay=\(ms(click-first)) wait=\(ms(start-click)) work=\(ms(done-start)) total=\(ms(done-click))")
+                }
+            }
+            writer.cancel()
+            let count = try await writer.value
+            print("DASH_QUEUE writer=\(writing) commits=\(count)")
+            if writing { XCTAssertGreaterThan(count, 0) }
+        }
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        print("DASH_QUEUE peakRSS=\(usage.ru_maxrss)")
+    }
+
     func testFullHistory() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
