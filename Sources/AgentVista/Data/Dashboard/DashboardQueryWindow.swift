@@ -74,11 +74,15 @@ extension ArraySlice where Element == StoredUsageQueryRow {
     /// The store orders rows by timestamp and fingerprint. Return the first
     /// index at the cutoff, including all equal timestamps in the next range.
     func lowerBound(at milliseconds: Int64) -> Index {
+        lowerBound { $0.observedAtMilliseconds < milliseconds }
+    }
+
+    func lowerBound(while precedes: (Element) -> Bool) -> Index {
         var lower = startIndex
         var upper = endIndex
         while lower < upper {
             let middle = lower + (upper - lower) / 2
-            if self[middle].observedAtMilliseconds < milliseconds {
+            if precedes(self[middle]) {
                 lower = middle + 1
             } else {
                 upper = middle

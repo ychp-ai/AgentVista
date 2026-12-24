@@ -24,22 +24,13 @@ extension UsageStore {
             let versions = try database.query(sql: "SELECT version FROM schema_migrations ORDER BY version")
                 .map { try SQLiteRow(table: "schema_migrations", values: $0).requiredInt64("version") }
 
-            guard versions.last ?? 0 <= 19 else {
+            guard versions.last ?? 0 <= 20 else {
                 throw UsageStoreError.unsupportedSchemaVersion(versions.last ?? 0)
             }
-            if versions.contains(19) {
-                try validateVersionTwoSchema()
-                try validateVersionThreeSchema()
-                try validateVersionFiveSchema()
-                try validateVersionSevenSchema()
-                try validateVersionTenSchema()
-                try validateVersionElevenSchema()
-                try validateVersionTwelveSchema()
-                try validateVersionThirteenSchema()
-                try validateVersionFifteenSchema()
-                try validateVersionSeventeenSchema()
-                try validateVersionEighteenSchema()
-                try validateVersionNineteenSchema()
+            // A known v19 schema must not replay destructive legacy migrations
+            // just because an earlier migration marker is absent.
+            if versions.contains(19) || versions.contains(20) {
+                try migrateFromVersionNineteen(versions)
                 return
             }
 
@@ -170,25 +161,34 @@ extension UsageStore {
                 }
                 try database.execute(sql: "INSERT INTO schema_migrations(version) VALUES (18)")
             }
-            if !versions.contains(19) {
-                for statement in Self.versionNineteenStatements {
-                    try database.execute(sql: statement)
-                }
-                try database.execute(sql: "INSERT INTO schema_migrations(version) VALUES (19)")
+            for statement in Self.versionNineteenStatements {
+                try database.execute(sql: statement)
             }
-            try validateVersionTwoSchema()
-            try validateVersionThreeSchema()
-            try validateVersionFiveSchema()
-            try validateVersionSevenSchema()
-            try validateVersionTenSchema()
-            try validateVersionElevenSchema()
-            try validateVersionTwelveSchema()
-            try validateVersionThirteenSchema()
-            try validateVersionFifteenSchema()
-            try validateVersionSeventeenSchema()
-            try validateVersionEighteenSchema()
-            try validateVersionNineteenSchema()
+            try database.execute(sql: "INSERT INTO schema_migrations(version) VALUES (19)")
+            try migrateFromVersionNineteen(versions)
         }
+    }
+
+    private func migrateFromVersionNineteen(_ versions: [Int64]) throws {
+        if !versions.contains(20) {
+            for statement in Self.versionTwentyStatements {
+                try database.execute(sql: statement)
+            }
+            try database.execute(sql: "INSERT INTO schema_migrations(version) VALUES (20)")
+        }
+        try validateVersionTwoSchema()
+        try validateVersionThreeSchema()
+        try validateVersionFiveSchema()
+        try validateVersionSevenSchema()
+        try validateVersionTenSchema()
+        try validateVersionElevenSchema()
+        try validateVersionTwelveSchema()
+        try validateVersionThirteenSchema()
+        try validateVersionFifteenSchema()
+        try validateVersionSeventeenSchema()
+        try validateVersionEighteenSchema()
+        try validateVersionNineteenSchema()
+        try validateVersionTwentySchema()
     }
 
     private func dropVersionOneStorage() throws {
@@ -416,6 +416,25 @@ extension UsageStore {
         "ALTER TABLE source_files ADD COLUMN validation_fingerprint TEXT"
     ]
 
+    // Revisions are only compared within one reader's lifetime. Pre-migration
+    // days start at zero, so the upgrade never has to scan existing events.
+    private static let versionTwentyStatements: [String] = {
+        func bump(_ row: String) -> String {
+            """
+            INSERT INTO usage_day_revisions(day_start_ms, revision)
+            VALUES (CASE WHEN \(row).observed_at_ms < 0 THEN -9223372036854775808
+                         ELSE \(row).observed_at_ms / 86400000 * 86400000 END, 1)
+            ON CONFLICT(day_start_ms) DO UPDATE SET revision = revision + 1;
+            """
+        }
+        return [
+            "CREATE TABLE usage_day_revisions(day_start_ms INTEGER PRIMARY KEY, revision INTEGER NOT NULL)",
+            "CREATE TRIGGER usage_day_insert AFTER INSERT ON usage_events BEGIN \(bump("NEW")) END",
+            "CREATE TRIGGER usage_day_delete AFTER DELETE ON usage_events BEGIN \(bump("OLD")) END",
+            "CREATE TRIGGER usage_day_update AFTER UPDATE ON usage_events BEGIN \(bump("OLD")) \(bump("NEW")) END"
+        ]
+    }()
+
     private static let versionFifteenStatements = [
         """
         CREATE TABLE IF NOT EXISTS workspace_aliases(
@@ -640,6 +659,21 @@ extension UsageStore {
         let required = Set(["source_modified_at_ms", "validation_line_offset", "validation_fingerprint"])
         let missing = required.subtracting(try schemaColumns(table: "source_files")).sorted()
         if !missing.isEmpty { throw UsageStoreError.rebuildRequired(table: "source_files", missingColumns: missing) }
+    }
+
+    private func validateVersionTwentySchema() throws {
+        let table = "usage_day_revisions"
+        let missing = Set(["day_start_ms", "revision"]).subtracting(try schemaColumns(table: table))
+        if !missing.isEmpty {
+            throw UsageStoreError.rebuildRequired(table: table, missingColumns: missing.sorted())
+        }
+        let triggers = try database.query(
+            sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'usage_events'"
+        ).compactMap { $0["name"]?.string }
+        let required = Set(["usage_day_insert", "usage_day_delete", "usage_day_update"])
+        if !required.isSubset(of: triggers) {
+            throw UsageStoreError.rebuildRequired(table: table, missingColumns: required.subtracting(triggers).sorted())
+        }
     }
 
     private func validateVersionFifteenSchema() throws {

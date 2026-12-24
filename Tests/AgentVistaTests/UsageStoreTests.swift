@@ -3,6 +3,35 @@ import XCTest
 @testable import AgentVista
 
 final class UsageStoreTests: XCTestCase {
+    func testUsageDayRevisionsFollowCommittedInsertsTimeMovesAndDeletes() throws {
+        let url = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try UsageStore(databaseURL: url)
+        let reader = try UsageReader(readOnlyURL: url)
+        func revisions() throws -> [Int64: Int64] {
+            var revisions: [Int64: Int64] = [:]
+            for row in try reader.database.query(sql: "SELECT day_start_ms, revision FROM usage_day_revisions") {
+                revisions[try XCTUnwrap(row["day_start_ms"]?.int64)] = try XCTUnwrap(row["revision"]?.int64)
+            }
+            return revisions
+        }
+        try writer.commit(providerBatch(.codex, id: "first", total: 100))
+        let original = try revisions()
+        XCTAssertEqual(original.count, 1)
+        XCTAssertThrowsError(try writer.database.inTransaction {
+            try writer.database.execute(sql: "DELETE FROM usage_events")
+            throw CancellationError()
+        })
+        XCTAssertEqual(try revisions(), original)
+        try writer.database.execute(sql: "UPDATE usage_events SET observed_at_ms = observed_at_ms + 86400000")
+        let moved = try revisions()
+        let day = try XCTUnwrap(original.keys.first)
+        XCTAssertNotEqual(moved[day], original[day])
+        XCTAssertNotNil(moved[day + 86_400_000])
+        try writer.database.execute(sql: "DELETE FROM usage_events")
+        XCTAssertNotEqual(try revisions()[day + 86_400_000], moved[day + 86_400_000])
+    }
+
     func testWriterCanCommitWithoutInvalidatingAnActiveReadSnapshot() throws {
         let url = temporaryDatabaseURL()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -336,19 +365,50 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(try query.snapshot(now: now, calendar: .current, channel: .antigravity).planName, "Plus")
     }
 
+    func testVersionNineteenUpgradePreservesUsageAndTracksFirstEditWithoutBackfill() throws {
+        let url = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try UsageStore(databaseURL: url)
+        try original.commit(providerBatch(.codex, id: "first", total: 100))
+        try downgradeToVersionNineteen(original.database)
+        let migrated = try UsageStore(databaseURL: url)
+        XCTAssertEqual(try migrated.schemaVersions().last, 20)
+        XCTAssertEqual(try migrated.totalUsage(), 100)
+        XCTAssertNotNil(try migrated.fileCheckpoint(fileID: "first"))
+        XCTAssertTrue(try migrated.database.query(sql: "SELECT * FROM usage_day_revisions").isEmpty)
+        try migrated.database.execute(sql: "DELETE FROM usage_events")
+        XCTAssertEqual(try migrated.database.query(sql: "SELECT * FROM usage_day_revisions").count, 1)
+        try migrated.database.execute(sql: "DROP TRIGGER usage_day_update")
+        XCTAssertThrowsError(try UsageStore(databaseURL: url))
+    }
+
+    func testVersionNineteenUpgradeDoesNotReplayOldResetsForSparseMigrationHistory() throws {
+        let url = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "first", total: 100))
+        try downgradeToVersionNineteen(store.database)
+        try store.database.execute(sql: "DELETE FROM schema_migrations WHERE version = 4")
+        let migrated = try UsageStore(databaseURL: url)
+        XCTAssertEqual(try migrated.totalUsage(), 100)
+        XCTAssertNotNil(try migrated.fileCheckpoint(fileID: "first"))
+        XCTAssertEqual(try migrated.schemaVersions().last, 20)
+    }
+
     func testVersionEighteenMigrationPreservesEventsAndCheckpoints() throws {
         let url = temporaryDatabaseURL()
         let store = try UsageStore(databaseURL: url)
         try store.commit(providerBatch(.codex, id: "codex", total: 100))
         try store.commit(providerBatch(.antigravity, id: "agy", total: 200))
         let database = try SQLiteDatabase(url: url)
+        try downgradeToVersionNineteen(database)
         for column in ["source_modified_at_ms", "validation_line_offset", "validation_fingerprint"] {
             try database.execute(sql: "ALTER TABLE source_files DROP COLUMN \(column)")
         }
         try database.execute(sql: "DELETE FROM schema_migrations WHERE version = 19")
 
         let migrated = try UsageStore(databaseURL: url)
-        XCTAssertEqual(try migrated.schemaVersions().last, 19)
+        XCTAssertEqual(try migrated.schemaVersions().last, 20)
         XCTAssertEqual(try migrated.totalUsage(), 300)
         XCTAssertEqual(try migrated.hourlyUsage().map(\.totalTokens).sorted(), [100, 200])
         XCTAssertNotNil(try migrated.fileCheckpoint(fileID: "codex"))
@@ -377,7 +437,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions().last, 19)
+        XCTAssertEqual(try migrated.schemaVersions().last, 20)
         for table in ["source_files", "thread_checkpoints", "usage_events", "activity_events",
                       "session_state_events", "sessions", "quota_snapshots", "hourly_usage"] {
             XCTAssertTrue(try migrated.schemaColumns(table: table).contains("provider"), table)
@@ -728,14 +788,14 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertFalse(columns.contains("response"))
     }
 
-    func testMigrationCreatesExactVersionNineteenLocalOnlyStorageSurface() throws {
+    func testMigrationCreatesExactVersionTwentyLocalOnlyStorageSurface() throws {
         let url = temporaryDatabaseURL()
         _ = try UsageStore(databaseURL: url)
         let store = try UsageStore(databaseURL: url)
 
         XCTAssertEqual(
             try store.schemaVersions(),
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+            Array(1...20)
         )
         XCTAssertEqual(
             Set(try store.schemaColumns(table: "source_files")),
@@ -791,7 +851,7 @@ final class UsageStoreTests: XCTestCase {
                 "schema_migrations", "source_files", "thread_checkpoints", "usage_events",
                 "hourly_usage", "quota_snapshots", "session_state_events", "sessions",
                 "source_status", "activity_events", "workspace_catalog", "workspace_aliases",
-                "workspace_configurations", "workspace_configuration_bindings"
+                "workspace_configurations", "workspace_configuration_bindings", "usage_day_revisions"
             ])
         )
         XCTAssertEqual(
@@ -823,7 +883,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions().last, 19)
+        XCTAssertEqual(try migrated.schemaVersions().last, 20)
         XCTAssertEqual(try migrated.workspaceCatalog()[workspace.id], workspace)
         XCTAssertEqual(try migrated.totalUsage(), 120)
         XCTAssertEqual(try migrated.usageEventCount(), 1)
@@ -878,7 +938,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migratedStore = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migratedStore.schemaVersions().last, 19)
+        XCTAssertEqual(try migratedStore.schemaVersions().last, 20)
         XCTAssertFalse(try migratedStore.schemaTables().contains("account_rate_limit_cache"))
     }
 
@@ -1180,7 +1240,7 @@ final class UsageStoreTests: XCTestCase {
 
         let store = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try store.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+        XCTAssertEqual(try store.schemaVersions(), Array(1...20))
         XCTAssertNil(try store.fileCheckpoint(fileID: "legacy"))
         XCTAssertTrue(try store.schemaColumns(table: "source_files").contains("input_tokens"))
         XCTAssertTrue(try store.schemaColumns(table: "source_files").contains("activity_committed_offset"))
@@ -1213,7 +1273,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+        XCTAssertEqual(try migrated.schemaVersions(), Array(1...20))
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertEqual(try migrated.usageEventCount(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
@@ -1245,7 +1305,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+        XCTAssertEqual(try migrated.schemaVersions(), Array(1...20))
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertEqual(try migrated.usageEventCount(), 0)
         XCTAssertEqual(try migrated.quotaEventCount(), 0)
@@ -1272,7 +1332,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+        XCTAssertEqual(try migrated.schemaVersions(), Array(1...20))
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertEqual(try migrated.usageEventCount(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
@@ -1296,7 +1356,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+        XCTAssertEqual(try migrated.schemaVersions(), Array(1...20))
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
     }
@@ -1322,7 +1382,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+        XCTAssertEqual(try migrated.schemaVersions(), Array(1...20))
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
         XCTAssertTrue(try migrated.schemaColumns(table: "usage_events").contains("turn_id"))
@@ -1351,7 +1411,7 @@ final class UsageStoreTests: XCTestCase {
 
         let migrated = try UsageStore(databaseURL: url)
 
-        XCTAssertEqual(try migrated.schemaVersions(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+        XCTAssertEqual(try migrated.schemaVersions(), Array(1...20))
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
         XCTAssertTrue(try migrated.schemaColumns(table: "usage_events").contains("workspace_id"))
@@ -1387,7 +1447,7 @@ final class UsageStoreTests: XCTestCase {
 
         XCTAssertEqual(
             try migrated.schemaVersions(),
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+            Array(1...20)
         )
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
@@ -1423,7 +1483,7 @@ final class UsageStoreTests: XCTestCase {
 
         XCTAssertEqual(
             try migrated.schemaVersions(),
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+            Array(1...20)
         )
         XCTAssertEqual(try migrated.totalUsage(), 0)
         XCTAssertNil(try migrated.fileCheckpoint(fileID: "file-1"))
@@ -1725,7 +1785,16 @@ final class UsageStoreTests: XCTestCase {
         )
     }
 
+    private func downgradeToVersionNineteen(_ database: SQLiteDatabase) throws {
+        for operation in ["insert", "update", "delete"] {
+            try database.execute(sql: "DROP TRIGGER usage_day_\(operation)")
+        }
+        try database.execute(sql: "DROP TABLE usage_day_revisions")
+        try database.execute(sql: "DELETE FROM schema_migrations WHERE version = 20")
+    }
+
     private func downgradeToVersionSeventeen(_ database: SQLiteDatabase) throws {
+        try downgradeToVersionNineteen(database)
         for column in ["source_modified_at_ms", "validation_line_offset", "validation_fingerprint"] {
             try database.execute(sql: "ALTER TABLE source_files DROP COLUMN \(column)")
         }

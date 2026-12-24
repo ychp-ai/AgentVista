@@ -1,6 +1,7 @@
 import Foundation
 
-struct DashboardQueryService {
+final class DashboardQueryService {
+    private var history: DashboardUsageHistory?
     private let store: UsageReader
 
     init(store: UsageReader) {
@@ -17,14 +18,18 @@ struct DashboardQueryService {
         antigravityPlanInference: AntigravityPlanInference? = nil,
         metadata: UsageThreadMetadata = UsageThreadMetadata()
     ) throws -> DashboardSnapshot {
-        try prepare(
-            now: now, calendar: calendar, usageCalendar: usageCalendar,
-            firstSubscriptionDate: firstSubscriptionDate, channel: channel,
-            antigravityQuotas: antigravityQuotas, antigravityPlanInference: antigravityPlanInference,
-            metadata: metadata
-        ).snapshot()
+        let query = try store.inReadSnapshot {
+            try prepare(
+                now: now, calendar: calendar, usageCalendar: usageCalendar,
+                firstSubscriptionDate: firstSubscriptionDate, channel: channel,
+                antigravityQuotas: antigravityQuotas, antigravityPlanInference: antigravityPlanInference,
+                metadata: metadata
+            )
+        }
+        return try query.snapshot()
     }
 
+    /// The caller pins revisions, event rows and all other inputs in one read snapshot.
     func prepare(
         now: Date, calendar: Calendar, usageCalendar: Calendar?, firstSubscriptionDate: Date?,
         channel: UsageChannel, antigravityQuotas: [QuotaSnapshot],
@@ -34,7 +39,15 @@ struct DashboardQueryService {
             now: now, calendar: calendar, usageCalendar: usageCalendar,
             firstSubscriptionDate: firstSubscriptionDate
         )
-        let rows = try DashboardUsageRows(store.usageEvents(channel: channel), window: window)
+        let events: [StoredUsageQueryRow]
+        if channel == .all {
+            let current = try DashboardUsageHistory.read(store: store, previous: history)
+            history = current
+            events = current.events
+        } else {
+            events = try store.usageEvents(channel: channel)
+        }
+        let rows = DashboardUsageRows(events, window: window)
         let activity = try ActivityRankingQuery(store: store, window: window, channel: channel)
         let workspace = try WorkspaceUsageQuery(store: store, window: window, channel: channel)
         let quota = try DashboardQuotaQuery(store: store).analyze(
@@ -42,7 +55,8 @@ struct DashboardQueryService {
         )
         return PreparedDashboardQuery(
             window: window, channel: channel, rows: rows, activity: activity, workspace: workspace,
-            quota: quota, antigravityPlanInference: antigravityPlanInference, metadata: metadata
+            quota: quota, antigravityPlanInference: antigravityPlanInference, metadata: metadata,
+            historyAnalysis: channel == .all ? history?.analysis : nil
         )
     }
 }
@@ -58,6 +72,7 @@ struct PreparedDashboardQuery: Sendable {
     let quota: DashboardQuotaAnalysis
     let antigravityPlanInference: AntigravityPlanInference?
     let metadata: UsageThreadMetadata
+    let historyAnalysis: DashboardHistoryAnalysis?
 
     func snapshot() throws -> DashboardSnapshot {
         try analyze(rows: rows, activity: activity, quota: quota, channel: channel)
@@ -80,11 +95,17 @@ struct PreparedDashboardQuery: Sendable {
         rows: DashboardUsageRows, activity: ActivityRankingQuery, quota: DashboardQuotaAnalysis, channel: UsageChannel
     ) throws -> DashboardSnapshot {
         try Task.checkCancellation()
-        let workspaces = try workspace.analyze(
-            rows: rows, window: window, channel: channel, metadata: metadata, activityCounts: activity.counts
+        // Startup projections share the aggregate rows but have independent rankings.
+        let analysis = channel == .all ? historyAnalysis : nil
+        let rankings = try DashboardHistoryAnalysis.rankings(
+            rows: rows, window: window, channel: channel, workspace: workspace,
+            metadata: metadata, activity: activity, cache: analysis
         )
+        let workspaces = rankings.workspace
         try Task.checkCancellation()
-        let trends = UsageTrendAnalysis(rows: rows, window: window, consumption: quota.consumption)
+        let trends = UsageTrendAnalysis(
+            rows: rows, window: window, consumption: quota.consumption, history: analysis
+        )
         return DashboardSnapshot(
             planName: quota.planName,
             updatedText: "刚刚刷新",
@@ -94,14 +115,14 @@ struct PreparedDashboardQuery: Sendable {
             quotaHistory: quota.history,
             rollingSevenDayQuotaConsumption: quota.consumption.total(from: quota.history.start),
             outputTokenRate: workspaces.outputTokenRate,
-            models: try ModelUsageAnalysis.models(from: rows.sevenDays),
+            models: rankings.models,
             dailyUsage: try trends.days(quotaDays: quota.days),
             subscriptionCycleUsage: try trends.subscriptionCycles(),
             activityRankings: try activity.rankings(),
             workspaceUsage: workspaces.rankings,
-            modelUsage: try ModelUsageAnalysis.rankings(for: rows),
+            modelUsage: rankings.modelUsage,
             issues: quota.issues,
-            providerUsage: try ModelUsageAnalysis.providerSummaries(for: rows),
+            providerUsage: rankings.providerUsage,
             channel: channel,
             antigravityPlanInference: antigravityPlanInference
         )

@@ -4,6 +4,7 @@ struct UsageTrendAnalysis {
     let rows: DashboardUsageRows
     let window: DashboardQueryWindow
     let consumption: QuotaConsumptionHistory
+    var history: DashboardHistoryAnalysis? = nil
 
     func periods(worktimeByPeriodID: [String: Int64]) throws -> [PeriodUsage] {
         var periods = try [
@@ -169,22 +170,29 @@ struct UsageTrendAnalysis {
         return result
     }
 
-    /// Consume the ordered events once per series. Only the current bucket's
-    /// model totals are retained. Calendar arithmetic happens once per bucket.
+    /// Date comparisons preserve fractional subscription boundaries. Cache only
+    /// the raw totals for identical rows, never the label or quota attribution.
     private func consume(
         _ remaining: inout UsageEventSlice,
         before end: Date,
         context: String
     ) throws -> (UsageAggregate, ModelUsageRanking) {
+        let upper = remaining.lowerBound {
+            Date(timeIntervalSince1970: Double($0.observedAtMilliseconds) / 1_000) < end
+        }
+        let rows = remaining[..<upper]
+        remaining = remaining[upper...]
+        if let totals = history?.trendTotals(for: rows.indices) { return totals }
+
         var aggregate = UsageAggregate()
         var models: [String: UsageAggregate] = [:]
-        while let row = remaining.first,
-              Date(timeIntervalSince1970: Double(row.observedAtMilliseconds) / 1_000) < end {
+        for row in rows {
             try aggregate.add(row, context: context)
             try models[row.model, default: UsageAggregate()].add(row, context: context)
-            remaining.removeFirst()
         }
-        return (aggregate, ModelUsageAnalysis.modelRanking(from: models, overall: aggregate.total))
+        let totals = (aggregate, ModelUsageAnalysis.modelRanking(from: models, overall: aggregate.total))
+        history?.saveTrendTotals(totals, for: rows.indices)
+        return totals
     }
 
     private func subscriptionCycleID(for date: Date, calendar: Calendar) -> String {

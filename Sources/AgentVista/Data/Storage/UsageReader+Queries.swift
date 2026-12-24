@@ -193,6 +193,15 @@ extension UsageReader {
         }
     }
 
+    func usageDayRevisions() throws -> [Int64: Int64] {
+        let table = "usage_day_revisions"
+        return try database.query(sql: "SELECT day_start_ms, revision FROM usage_day_revisions")
+            .reduce(into: [:]) { revisions, values in
+                let row = SQLiteRow(table: table, values: values)
+                revisions[try row.requiredInt64("day_start_ms")] = try row.requiredInt64("revision")
+            }
+    }
+
     func usageEvents(
         fromMilliseconds: Int64? = nil,
         toMilliseconds: Int64? = nil,

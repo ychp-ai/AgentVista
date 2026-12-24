@@ -3,6 +3,167 @@ import XCTest
 @testable import AgentVista
 
 final class DashboardQueryServiceTests: XCTestCase {
+    func testUnchangedHistorySharesRowsAcrossRefreshesButRefreshesCutoffAndMetadata() throws {
+        let store = try makeStore()
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        try store.commit(batch(events: [
+            usage("first", at: now, total: 2), usage("future", at: now.addingTimeInterval(2), total: 3)
+        ], quotas: []))
+        let service = DashboardQueryService(store: store)
+        func prepare(_ date: Date) throws -> PreparedDashboardQuery {
+            try store.inReadSnapshot {
+                try service.prepare(
+                    now: date, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: nil,
+                    channel: .all, antigravityQuotas: [], antigravityPlanInference: nil, metadata: .init()
+                )
+            }
+        }
+        let first = try prepare(now)
+        XCTAssertEqual(try first.snapshot().workspaceUsage.allTime.totalTokens, 2)
+        try store.commit(batch(events: [], quotas: [], activityEvents: [
+            activity("action", kind: .tool, name: "updated", at: now)
+        ]))
+        let next = try prepare(now.addingTimeInterval(3))
+        first.rows.all.withUnsafeBufferPointer { original in
+            next.rows.all.withUnsafeBufferPointer { refreshed in
+                XCTAssertEqual(original.baseAddress, refreshed.baseAddress)
+            }
+        }
+        let snapshot = try next.snapshot()
+        XCTAssertEqual(snapshot.activityRankings.today.tools.first?.name, "updated")
+        XCTAssertEqual(snapshot.workspaceUsage.allTime.totalTokens, 5)
+        XCTAssertEqual(snapshot.modelUsage.allTime.totalTokens, 5)
+        XCTAssertEqual(try first.snapshot().modelUsage.allTime.totalTokens, 2)
+    }
+
+    func testHistoryReusesRankingsOnlyForUnchangedInputs() throws {
+        let store = try makeStore()
+        let service = DashboardQueryService(store: store)
+        let calendar = UsageCalendar.utc
+        let midnight = calendar.startOfDay(for: Date(timeIntervalSince1970: 2_000_000_000))
+        let now = midnight.addingTimeInterval(-60)
+        try store.commit(batch(events: [usage("same", at: now, total: 7, turnID: "turn")], quotas: []))
+        let first = try service.snapshot(now: now, calendar: calendar)
+        let second = try service.snapshot(now: now.addingTimeInterval(30), calendar: calendar)
+        func assertShared<T>(_ lhs: [T], _ rhs: [T]) {
+            XCTAssertFalse(lhs.isEmpty)
+            lhs.withUnsafeBufferPointer { original in
+                rhs.withUnsafeBufferPointer { refreshed in
+                    XCTAssertEqual(original.baseAddress, refreshed.baseAddress)
+                }
+            }
+        }
+        assertShared(first.workspaceUsage.allTime.entries, second.workspaceUsage.allTime.entries)
+        assertShared(first.modelUsage.allTime.entries, second.modelUsage.allTime.entries)
+        let renamed = try service.snapshot(
+            now: now, calendar: calendar,
+            metadata: .init(displayTitlesByThreadID: ["thread-1": "New title"])
+        )
+        XCTAssertEqual(renamed.workspaceUsage.allTime.entries.first?.conversations.first?.displayTitle, "New title")
+        let tomorrow = try service.snapshot(now: midnight, calendar: calendar)
+        XCTAssertEqual(tomorrow.workspaceUsage.today.totalTokens, 0)
+        XCTAssertEqual(tomorrow.modelUsage.today.totalTokens, 0)
+        XCTAssertEqual(tomorrow.modelUsage.allTime.totalTokens, 7)
+    }
+
+    func testAppendingTodayReusesClosedDayAndCycleButBackfillInvalidatesBoth() throws {
+        let store = try makeStore()
+        let service = DashboardQueryService(store: store)
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let old = now.addingTimeInterval(-100 * 86_400)
+        let anchor = old.addingTimeInterval(-60)
+        func query() throws -> DashboardSnapshot {
+            try service.snapshot(now: now, calendar: UsageCalendar.utc, firstSubscriptionDate: anchor)
+        }
+        try store.commit(batch(events: [usage("old", at: old, total: 2)], quotas: []))
+        let initial = try query()
+        try store.commit(batch(events: [usage("today", at: now, total: 4)], quotas: []))
+        let appended = try query()
+        for (before, after) in [(initial.dailyUsage, appended.dailyUsage),
+                                (initial.subscriptionCycleUsage, appended.subscriptionCycleUsage)] {
+            let closed = try XCTUnwrap(before.first?.modelEntries)
+            let reused = try XCTUnwrap(after.first?.modelEntries)
+            XCTAssertFalse(closed.isEmpty)
+            closed.withUnsafeBufferPointer { original in
+                reused.withUnsafeBufferPointer { current in
+                    XCTAssertEqual(original.baseAddress, current.baseAddress)
+                }
+            }
+            XCTAssertEqual(after.last?.total, 4)
+        }
+        try store.commit(batch(events: [usage("backfill", at: old, total: 8)], quotas: []))
+        let corrected = try query()
+        XCTAssertEqual(corrected.dailyUsage.first?.total, 10)
+        XCTAssertEqual(corrected.subscriptionCycleUsage.first?.total, 10)
+        XCTAssertEqual(corrected.workspaceUsage.allTime.totalTokens, 14)
+    }
+
+    func testOldReplyRollupsMatchFreshReadsAfterAppendRepairAndReset() throws {
+        let store = try makeStore()
+        let service = DashboardQueryService(store: store)
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let old = now.addingTimeInterval(-100 * 86_400)
+        let first = batch(events: [
+            usage("a", at: old, total: 2, turnID: "one"),
+            usage("b", at: old, total: 4, turnID: "one"),
+            usage("c", at: old.addingTimeInterval(1), total: 8, turnID: "one")
+        ], quotas: [])
+        func check(_ total: Int) throws {
+            let snapshot = try service.snapshot(now: now, calendar: UsageCalendar.utc)
+            let reference = try DashboardQueryService(store: store).snapshot(now: now, calendar: UsageCalendar.utc)
+            XCTAssertEqual(snapshot.workspaceUsage.allTime.totalTokens, total)
+            XCTAssertEqual(snapshot.workspaceUsage, reference.workspaceUsage)
+            XCTAssertEqual(snapshot.modelUsage, reference.modelUsage)
+            XCTAssertEqual(snapshot.dailyUsage.map(\.total), reference.dailyUsage.map(\.total))
+        }
+        try store.commit(first)
+        try check(14)
+        try store.commit(batch(events: [usage("today", at: now, total: 16, turnID: "one")], quotas: []))
+        try check(30)
+        try store.database.execute(sql: "UPDATE usage_events SET workspace_id = 'fixed' WHERE fingerprint = 'b'")
+        try check(30)
+        try store.replaceSourceFile(with: first)
+        try check(14)
+        try store.resetImportedData()
+        try check(0)
+    }
+
+    func testHistoryRepairsSparseDaysAndPreservesTiesAndOlderSnapshots() throws {
+        let store = try makeStore()
+        let service = DashboardQueryService(store: store)
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let old = now.addingTimeInterval(-100 * 86400)
+        try store.commit(batch(events: [
+            usage("old", at: old, total: 2), usage("middle", at: now.addingTimeInterval(-86400), total: 4),
+            usage("last", at: now, total: 8)
+        ], quotas: []))
+        func read() throws -> PreparedDashboardQuery {
+            try store.inReadSnapshot {
+                try service.prepare(
+                    now: now, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: nil,
+                    channel: .all, antigravityQuotas: [], antigravityPlanInference: nil, metadata: .init()
+                )
+            }
+        }
+        let first = try read()
+        _ = try first.snapshot()
+        try store.commit(batch(events: [
+            usage("backfill", at: old, total: 16), usage("append", at: now, total: 32)
+        ], quotas: []))
+        let next = try read()
+        XCTAssertEqual(next.rows.all.map(\.fingerprint), ["backfill", "old", "middle", "append", "last"])
+        XCTAssertEqual(try next.snapshot().workspaceUsage.allTime.totalTokens, 62)
+        try store.database.execute(sql: "UPDATE usage_events SET model = 'repaired' WHERE fingerprint = 'old'")
+        let repaired = try read()
+        XCTAssertEqual(try repaired.snapshot().modelUsage.allTime.entries.count, 2)
+        try store.database.execute(sql: "DELETE FROM usage_events WHERE fingerprint IN ('old', 'backfill')")
+        XCTAssertEqual(try read().snapshot().workspaceUsage.allTime.totalTokens, 44)
+        XCTAssertEqual(try first.snapshot().workspaceUsage.allTime.totalTokens, 14)
+        XCTAssertEqual(try next.snapshot().modelUsage.allTime.entries.count, 1)
+        XCTAssertEqual(try next.startupSnapshot(for: .antigravity).modelUsage.allTime.totalTokens, 0)
+        XCTAssertEqual(try read().snapshot().modelUsage.allTime.totalTokens, 44)
+    }
+
     func testMonthlyTrendKeepsTiedEventsAtLeapDayAndAtQueryCutoff() throws {
         let calendar = UsageCalendar.utc
         let formatter = ISO8601DateFormatter()
@@ -1046,11 +1207,11 @@ final class DashboardQueryServiceTests: XCTestCase {
             ]
         ))
 
-        let ranking = try DashboardQueryService(store: store)
-            .snapshot(now: now, calendar: .current)
-            .workspaceUsage.allTime
-
+        let service = DashboardQueryService(store: store)
+        let ranking = try service.snapshot(now: now, calendar: .current).workspaceUsage.allTime
         XCTAssertEqual(ranking.totalAIWorktimeMilliseconds, 30_000)
+        let later = try service.snapshot(now: now.addingTimeInterval(10), calendar: .current)
+        XCTAssertEqual(later.workspaceUsage.allTime.totalAIWorktimeMilliseconds, 40_000)
         let replies = ranking.entries.flatMap(\.conversations).flatMap(\.replies)
         XCTAssertEqual(replies.first { $0.id == "stale-turn" }?.aiWorktimeMilliseconds, 0)
         XCTAssertEqual(replies.first { $0.id == "active-turn" }?.aiWorktimeMilliseconds, 30_000)
@@ -2704,6 +2865,9 @@ final class DashboardQueryServiceTests: XCTestCase {
             usage("temporary", at: now.addingTimeInterval(-1), total: 40,
                   workspace: WorkspaceIdentity(id: "temporary", name: "Temporary", rootCount: 1))
         ], quotas: []))
+        let service = DashboardQueryService(store: store)
+        let original = try service.snapshot(now: now, calendar: .current)
+        XCTAssertEqual(original.workspaceUsage.allTime.entries.first?.id, "temporary")
         try store.upsertWorkspaceConfiguration(
             StoredWorkspaceConfiguration(
                 id: "configured-project", name: "Target",
@@ -2714,7 +2878,7 @@ final class DashboardQueryServiceTests: XCTestCase {
         )
         try store.setWorkspaceAlias(sourceWorkspaceID: "temporary", targetWorkspaceID: "old-target-roots")
 
-        let entry = try XCTUnwrap(DashboardQueryService(store: store)
+        let entry = try XCTUnwrap(service
             .snapshot(now: now, calendar: .current).workspaceUsage.allTime.entries.first)
 
         XCTAssertEqual(entry.id, "configured-project")

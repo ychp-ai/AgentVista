@@ -205,6 +205,53 @@ final class DashboardQueryBenchmark: XCTestCase {
         try measureStages(store: store, now: now, start: start, calendar: calendar)
     }
 
+    // Compare the same committed inputs with a new service and a long-lived
+    // reader. Change the cutoff every time, even on unrelated WAL commits.
+    func testRepeatedFullHistory() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try UsageStore(databaseURL: url)
+        let db = writer.database
+        try seed(db)
+        try db.execute(sql: "CREATE TABLE benchmark_writes (n INTEGER)")
+        let reader = try UsageReader(readOnlyURL: url)
+        let service = DashboardQueryService(store: reader)
+        var now = Date(timeIntervalSince1970: 1_810_368_000)
+        func measure(_ query: DashboardQueryService) throws -> (DashboardSnapshot, Int) {
+            let begin = ProcessInfo.processInfo.systemUptime
+            let snapshot = try query.snapshot(
+                now: now, calendar: UsageCalendar.utc, firstSubscriptionDate: Date(timeIntervalSince1970: 1_800_000_030)
+            )
+            return (snapshot, Int(1000 * (ProcessInfo.processInfo.systemUptime - begin)))
+        }
+        _ = try measure(service)
+        for run in 1...5 {
+            now.addTimeInterval(1)
+            try db.execute(sql: """
+                INSERT INTO usage_events(
+                    fingerprint, observed_at_ms, thread_id, turn_id, source_kind, provider, model,
+                    plan, plan_raw, plan_is_inferred, uncached_input_tokens, cached_input_tokens,
+                    visible_output_tokens, reasoning_tokens, total_tokens, source_file_id, source_offset)
+                VALUES (?, ?, 'tail', 'active', 'cli', 'codex', 'gpt-5.5',
+                    'plus', 'plus', 0, 50, 20, 20, 10, 100, 'fixture', ?)
+                """, bindings: [.text("append-\(run)"), .integer(DashboardQueryWindow.milliseconds(for: now)), .integer(Int64(run))])
+            let (changed, appendMS) = try measure(service)
+            let (reference, coldMS) = try measure(DashboardQueryService(store: reader))
+            try db.execute(sql: "INSERT INTO benchmark_writes VALUES (1)")
+            now.addTimeInterval(1)
+            let (unchanged, reuseMS) = try measure(service)
+            for result in [changed, unchanged] {
+                XCTAssertEqual(result.workspaceUsage.allTime.totalTokens, 10_000_000 + 100 * run)
+                XCTAssertTrue(result.workspaceUsage == reference.workspaceUsage)
+                XCTAssertTrue(result.modelUsage == reference.modelUsage)
+                XCTAssertEqual(result.providerUsage.map(\.allTimeTokens), reference.providerUsage.map(\.allTimeTokens))
+                XCTAssertEqual(result.dailyUsage.map(\.total), reference.dailyUsage.map(\.total))
+                XCTAssertEqual(result.subscriptionCycleUsage.map(\.total), reference.subscriptionCycleUsage.map(\.total))
+            }
+            print("DASH_BENCH run=\(run) fresh=\(coldMS) append=\(appendMS) unchanged=\(reuseMS)")
+        }
+    }
+
     private func measureStages(store: UsageStore, now: Date, start: Date, calendar: Calendar) throws {
         var last = ProcessInfo.processInfo.systemUptime
         func mark(_ stage: String) {

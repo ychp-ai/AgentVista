@@ -3,9 +3,11 @@ import Foundation
 /// Owns the read-only connection. No actor hops or file reads inside the SQL transaction.
 actor DashboardReader {
     private let store: UsageReader
+    private let service: DashboardQueryService
 
     init(databaseURL: URL) throws {
         store = try UsageReader(readOnlyURL: databaseURL)
+        service = DashboardQueryService(store: store)
     }
 
     func prepare(
@@ -16,7 +18,7 @@ actor DashboardReader {
     ) throws -> DashboardReadSnapshot {
         try Task.checkCancellation()
         return try store.inReadSnapshot {
-            let query = try DashboardQueryService(store: store).prepare(
+            let query = try service.prepare(
                 now: now, calendar: calendar, usageCalendar: usageCalendar,
                 firstSubscriptionDate: firstSubscriptionDate, channel: channel,
                 antigravityQuotas: quota.quotas, antigravityPlanInference: quota.planInference,

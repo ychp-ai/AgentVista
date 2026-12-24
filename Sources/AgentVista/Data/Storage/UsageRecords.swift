@@ -85,7 +85,7 @@ struct StoredActivityCount: Equatable, Sendable {
     let count: Int64
 }
 
-struct StoredDashboardActivityCount: Sendable {
+struct StoredDashboardActivityCount: Equatable, Sendable {
     let provider: UsageProvider
     let threadID: String
     let turnID: String?
@@ -97,14 +97,14 @@ struct StoredDashboardActivityCount: Sendable {
     let allTime: Int
 }
 
-struct StoredSpawnActivity: Sendable {
+struct StoredSpawnActivity: Equatable, Sendable {
     let provider: UsageProvider
     let threadID: String
     let turnID: String
     let observedAtMilliseconds: Int64
 }
 
-struct StoredSession: Sendable {
+struct StoredSession: Equatable, Sendable {
     let threadID: String
     let sourceKind: UsageSourceKind
     let createdAtMilliseconds: Int64?
@@ -295,7 +295,7 @@ struct StoredUsageQueryRow: Sendable {
     var sourceKind: UsageSourceKind = .unknown
 }
 
-struct StoredTurnLifecycleQueryRow: Sendable {
+struct StoredTurnLifecycleQueryRow: Equatable, Sendable {
     let threadID: String
     let turnID: String
     let observedAtMilliseconds: Int64

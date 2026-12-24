@@ -2,7 +2,7 @@ import Foundation
 
 /// Read under the client's database gate. Analysis can then run on immutable values
 /// while the next import owns the connection.
-struct WorkspaceUsageQuery: Sendable {
+struct WorkspaceUsageQuery: Equatable, Sendable {
     private let scope: UsageChannel
     private let configurations: [String: StoredWorkspaceConfiguration]
     private let aliases: [String: String]
@@ -23,9 +23,16 @@ struct WorkspaceUsageQuery: Sendable {
         spawns = try store.spawnActivities(toMilliseconds: window.end, channel: channel)
     }
 
+    // Only active turns can have open intervals in ReplyAnalysis. Closed
+    // intervals end at lifecycle rows already limited to the current cutoff.
+    var hasActiveTurn: Bool {
+        sessions.contains { $0.activity == .running && $0.activeTurnID != nil }
+    }
+
     func analyze(
         rows: DashboardUsageRows, window: DashboardQueryWindow, channel: UsageChannel,
-        metadata: UsageThreadMetadata, activityCounts: [StoredDashboardActivityCount]
+        metadata: UsageThreadMetadata, activityCounts: [StoredDashboardActivityCount],
+        history: DashboardHistoryAnalysis? = nil
     ) throws -> WorkspaceAnalysisResult {
         let workspaceAliases = WorkspaceIdentityResolver.makeWorkspaceUsageAliases(
             from: rows.historical, explicitAliases: aliases, catalog: catalog,
@@ -72,6 +79,6 @@ struct WorkspaceUsageQuery: Sendable {
             assignedWorkspaces: assignedWorkspaces,
             activityCounts: activityCounts
         )
-        return try analysis.analyze(rows.historical)
+        return try analysis.analyze(rows.historical, history: history)
     }
 }

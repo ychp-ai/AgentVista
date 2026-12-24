@@ -18,7 +18,9 @@ struct WorkspaceUsageAnalysis {
 
     private var calendar: Calendar { window.calendar }
 
-    func analyze(_ historicalRows: UsageEventSlice) throws -> WorkspaceAnalysisResult {
+    func analyze(
+        _ historicalRows: UsageEventSlice, history: DashboardHistoryAnalysis? = nil
+    ) throws -> WorkspaceAnalysisResult {
         let trendDayStarts = try (0..<7).map { offset in
             guard let day = calendar.date(byAdding: .day, value: offset, to: window.sevenDayStart) else {
                 throw DashboardQueryError.invalidCalendarBoundary
@@ -30,7 +32,7 @@ struct WorkspaceUsageAnalysis {
         var boundaries = trendDayStarts + [window.todayStartMilliseconds, window.thirtyDayStartMilliseconds]
         let cycleStart = window.subscriptionCycle.map { DashboardQueryWindow.milliseconds(for: $0.start) }
         if let cycleStart { boundaries.append(cycleStart) }
-        let rollups = try rollupWorkspaceRows(historicalRows, boundaries: boundaries)
+        let rollups = try rollupWorkspaceRows(historicalRows, boundaries: boundaries, history: history)
         // Rows inside each partition follow first occurrence, not last usage time.
         // Only the offsets recorded while crossing boundaries are valid cuts.
         func since(_ start: Int64) -> UsageEventSlice {
@@ -76,18 +78,22 @@ struct WorkspaceUsageAnalysis {
 
     private func rollupWorkspaceRows(
         _ rows: UsageEventSlice,
-        boundaries: [Int64]
+        boundaries: [Int64],
+        history: DashboardHistoryAnalysis?
     ) throws -> (rows: [StoredUsageQueryRow], offsets: [Int64: Int]) {
         var offsets: [Int64: Int] = [:]
         let starts = Array(Set(boundaries)).sorted()
+        let prefixEnd = starts.first.map { rows.lowerBound(at: $0) } ?? rows.startIndex
+        let prefix = history?.workspacePrefix(count: prefixEnd)
+        let startIndex = prefix == nil ? rows.startIndex : prefixEnd
         var nextBoundary = 0
         var positions: [WorkspaceRollupKey: Int] = [:]
         var rollups: [WorkspaceUsageRollup] = []
         // usageEvents() returns rows in timestamp order, so each boundary is crossed once.
-        for index in rows.indices {
+        for index in startIndex..<rows.endIndex {
             let row = rows[index]
             while nextBoundary < starts.count && row.observedAtMilliseconds >= starts[nextBoundary] {
-                offsets[starts[nextBoundary]] = rollups.count
+                offsets[starts[nextBoundary]] = (prefix?.count ?? 0) + rollups.count
                 positions.removeAll()
                 nextBoundary += 1
             }
@@ -99,7 +105,14 @@ struct WorkspaceUsageAnalysis {
                 rollups.append(try WorkspaceUsageRollup(row: row, index: index))
             }
         }
-        return (rollups.map { $0.row(in: rows) }, offsets)
+        var result = prefix ?? []
+        result.reserveCapacity(result.count + rollups.count)
+        for rollup in rollups { result.append(rollup.row(in: rows)) }
+        if let history, prefix == nil, prefixEnd > 0, let first = starts.first {
+            let end = offsets[first] ?? result.endIndex
+            history.saveWorkspacePrefix(count: prefixEnd, rows: result[..<end])
+        }
+        return (result, offsets)
     }
 
     private func workspace(for row: StoredUsageQueryRow) -> WorkspaceUsageKey {

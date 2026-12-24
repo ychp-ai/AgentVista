@@ -67,6 +67,7 @@
 		A000000000000000000000A3 /* AntigravityImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A3 /* AntigravityImporterTests.swift */; };
 		A00000000000000000000026 /* CodexImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000026 /* CodexImporterTests.swift */; };
 		A00000000000000000000027 /* DashboardQueryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000027 /* DashboardQueryService.swift */; };
+		D40000000000000000000020 /* DashboardUsageHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000020 /* DashboardUsageHistory.swift */; };
 		A000000000000000000000C0 /* AntigravityQuotaSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C0 /* AntigravityQuotaSource.swift */; };
 		A000000000000000000000C1 /* AntigravityUsageSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C1 /* AntigravityUsageSource.swift */; };
 		A000000000000000000000C2 /* CodexReplyTraceReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C2 /* CodexReplyTraceReader.swift */; };
@@ -196,6 +197,7 @@
 		B000000000000000000000A3 /* AntigravityImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/AntigravityImporterTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000026 /* CodexImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/CodexImporterTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000027 /* DashboardQueryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000020 /* DashboardUsageHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/DashboardUsageHistory.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000C0 /* AntigravityQuotaSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Antigravity/AntigravityQuotaSource.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000C1 /* AntigravityUsageSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Antigravity/AntigravityUsageSource.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000C2 /* CodexReplyTraceReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexReplyTraceReader.swift; sourceTree = SOURCE_ROOT; };
@@ -350,6 +352,7 @@
 				B00000000000000000000025 /* CodexImporter.swift */,
 				B0000000000000000000009F /* ForkUsageDeduplicator.swift */,
 				B00000000000000000000027 /* DashboardQueryService.swift */,
+				D50000000000000000000020 /* DashboardUsageHistory.swift */,
 				B000000000000000000000C0 /* AntigravityQuotaSource.swift */,
 				B000000000000000000000C1 /* AntigravityUsageSource.swift */,
 				B000000000000000000000C2 /* CodexReplyTraceReader.swift */,
@@ -583,6 +586,7 @@
 				A00000000000000000000025 /* CodexImporter.swift in Sources */,
 				A0000000000000000000009F /* ForkUsageDeduplicator.swift in Sources */,
 				A00000000000000000000027 /* DashboardQueryService.swift in Sources */,
+				D40000000000000000000020 /* DashboardUsageHistory.swift in Sources */,
 				A000000000000000000000C0 /* AntigravityQuotaSource.swift in Sources */,
 				A000000000000000000000C1 /* AntigravityUsageSource.swift in Sources */,
 				A000000000000000000000C2 /* CodexReplyTraceReader.swift in Sources */,
