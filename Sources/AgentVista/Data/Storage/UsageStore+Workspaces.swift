@@ -127,26 +127,42 @@ extension UsageStore {
         }
     }
 
-    func unboundWorkspaceUsage() throws -> [StoredWorkspaceBindingUsage] {
-        let rows = try database.query(sql: """
-            SELECT DISTINCT workspace_id, thread_id, turn_id, source_file_id, source_offset
-            FROM usage_events AS usage
-            WHERE workspace_id <> 'unknown' AND workspace_is_inferred = 0 AND turn_id IS NOT NULL
-              AND NOT EXISTS (
-                SELECT 1 FROM workspace_configuration_bindings AS binding
-                WHERE binding.workspace_id = usage.workspace_id
-              )
-            """)
-        return try rows.map { values in
-            let row = SQLiteRow(table: "usage_events", values: values)
-            return StoredWorkspaceBindingUsage(
-                workspaceID: try row.requiredString("workspace_id"),
-                threadID: try row.requiredString("thread_id"),
-                turnID: try row.requiredString("turn_id"),
-                sourceFileID: try row.requiredString("source_file_id"),
-                sourceOffset: try row.requiredInt64("source_offset")
-            )
+    func boundWorkspaceIDs() throws -> Set<String> {
+        let rows = try database.query(sql: "SELECT DISTINCT workspace_id FROM workspace_configuration_bindings")
+        return try Set(rows.map {
+            try SQLiteRow(table: "workspace_configuration_bindings", values: $0).requiredString("workspace_id")
+        })
+    }
+
+    /// Use the (provider, source_file_id) index and stay below SQLite's parameter limit.
+    func unboundCodexWorkspaceUsage(fileIDs: Set<String>) throws -> [StoredWorkspaceBindingUsage] {
+        let ids = Array(fileIDs)
+        var pending: [StoredWorkspaceBindingUsage] = []
+        for start in stride(from: 0, to: ids.count, by: 400) {
+            let chunk = ids[start..<min(start + 400, ids.count)]
+            let parameters = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let rows = try database.query(sql: """
+                SELECT DISTINCT workspace_id, thread_id, turn_id, source_file_id, source_offset
+                FROM usage_events AS usage
+                WHERE provider = 'codex' AND source_file_id IN (\(parameters))
+                  AND workspace_id <> 'unknown' AND workspace_is_inferred = 0 AND turn_id IS NOT NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM workspace_configuration_bindings AS binding
+                    WHERE binding.workspace_id = usage.workspace_id
+                  )
+                """, bindings: chunk.map(SQLiteValue.text))
+            for values in rows {
+                let row = SQLiteRow(table: "usage_events", values: values)
+                pending.append(StoredWorkspaceBindingUsage(
+                    workspaceID: try row.requiredString("workspace_id"),
+                    threadID: try row.requiredString("thread_id"),
+                    turnID: try row.requiredString("turn_id"),
+                    sourceFileID: try row.requiredString("source_file_id"),
+                    sourceOffset: try row.requiredInt64("source_offset")
+                ))
+            }
         }
+        return pending
     }
 
     func addWorkspaceConfigurationBindings(_ workspaceIDs: Set<String>, configurationID: String) throws {

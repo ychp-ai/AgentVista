@@ -99,7 +99,7 @@ final class SQLiteDatabase {
         return result
     }
 
-    private func forEachRow(
+    func forEachRow(
         sql: String,
         bindings: [SQLiteValue],
         body: ([String: SQLiteValue]) throws -> Bool

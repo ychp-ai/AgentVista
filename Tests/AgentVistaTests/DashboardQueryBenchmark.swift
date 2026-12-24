@@ -178,6 +178,125 @@ final class DashboardQueryBenchmark: XCTestCase {
         print("DASH_QUEUE peakRSS=\(usage.ru_maxrss)")
     }
 
+    private actor ReadCounter {
+        private var value = 0
+
+        func record() { value += 1 }
+
+        func drain() -> Int {
+            defer { value = 0 }
+            return value
+        }
+    }
+
+    private func seedSourceFiles(_ writer: UsageStore) throws {
+        try seed(writer.database)
+        try writer.database.execute(sql: """
+            UPDATE usage_events SET source_file_id =
+              (CASE WHEN provider='codex' THEN 'file:' ELSE 'agy-file:' END) || thread_id
+            """)
+    }
+
+    private func bindAllWorkspaces(_ writer: UsageStore) throws {
+        for n in 0..<50 {
+            let id = String(format: "%064d", n)
+            try writer.upsertWorkspaceConfiguration(
+                .init(id: id, name: "workspace-\(n)", directories: [], updatedAtMilliseconds: 1),
+                matchingWorkspaceIDs: [id], isCurrent: true
+            )
+        }
+    }
+
+    func testCodexBindingCandidates() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try UsageStore(databaseURL: url)
+        try seedSourceFiles(writer)
+        let ids = Set((0..<1_000).map { n in
+            (n % 4 == 3 ? "agy-file:" : "file:") + String(format: "thread-%036d", n)
+        })
+        for bound in [false, true] {
+            if bound { try bindAllWorkspaces(writer) }
+            for run in 0...5 {
+                let start = ProcessInfo.processInfo.systemUptime
+                let candidates = try writer.unboundCodexWorkspaceUsage(fileIDs: ids)
+                let grouped = Dictionary(grouping: candidates, by: \.sourceFileID)
+                let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1_000
+                let agy = grouped.filter { $0.key.hasPrefix("agy-file:") }.values.reduce(0) { $0 + $1.count }
+                XCTAssertEqual(candidates.count, bound ? 0 : 75_000)
+                XCTAssertEqual(agy, 0)
+                print("DASH_BIND bound=\(bound) run=\(run) count=\(candidates.count) agy=\(agy) ms=\(Int(elapsed.rounded()))")
+            }
+        }
+    }
+
+    @MainActor
+    func testSelectedChannelRefresh() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let codex = root.appendingPathComponent("codex")
+        let roots = AntigravitySourceRoots(home: root)
+        for dir in [codex, roots.ide, roots.cli, roots.orca] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let url = root.appendingPathComponent("temp.sqlite")
+        let writer = try UsageStore(databaseURL: url)
+        try seedSourceFiles(writer)
+        let counts = ReadCounter()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: codex, databaseURL: url,
+            now: { Date(timeIntervalSince1970: 1_810_368_000) }, calendar: UsageCalendar.utc,
+            firstSubscriptionDate: { Date(timeIntervalSince1970: 1_800_000_030) },
+            antigravityRoots: roots,
+            antigravityPreferences: { AntigravityPreferences(isCollectionEnabled: true) },
+            beforeQuery: { await counts.record() }
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        func clock() -> Double { ProcessInfo.processInfo.systemUptime }
+        func settle(_ channel: UsageChannel) async throws {
+            let start = clock()
+            while (store.isChannelLoading || store.snapshot?.channel != channel) && clock() - start < 8 {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            XCTAssertFalse(store.isChannelLoading)
+            XCTAssertEqual(store.snapshot?.channel, channel)
+        }
+        await store.loadCached()
+        for channel in [UsageChannel.codex, .antigravity, .all] {
+            store.selectChannel(channel)
+            try await settle(channel)
+        }
+        let cases: [(UsageChannel, String, Int)] = [(.all, "all", 10_000_000),
+            (.codex, "codex", 7_500_000), (.antigravity, "antigravity", 2_500_000)]
+        for bound in [false, true] {
+            if bound { try bindAllWorkspaces(writer) }
+            for run in 0...5 {
+                for offset in 0..<3 {
+                    let (channel, name, expected) = cases[(run + offset) % 3]
+                    store.selectChannel(channel)
+                    try await settle(channel)
+                    _ = await counts.drain()
+                    let t0 = clock()
+                    await store.refreshUsage()
+                    let t1 = clock()
+                    try await settle(channel)
+                    let t2 = clock()
+                    let calls = await counts.drain()
+                    XCTAssertEqual(store.snapshot?.totalTokens, expected)
+                    XCTAssertEqual(store.snapshot?.modelUsage.allTime.totalTokens, expected)
+                    XCTAssertEqual(store.snapshot?.workspaceUsage.allTime.totalTokens, expected)
+                    XCTAssertEqual(store.aggregateSnapshot?.totalTokens, 10_000_000)
+                    if case .loaded = store.state {} else { XCTFail("Expected a healthy refresh") }
+                    XCTAssertEqual(calls, 1)
+                    print("DASH_REFRESH bound=\(bound) run=\(run) channel=\(name) reads=\(calls) before=\(Int(((t1-t0)*1000).rounded())) after=\(Int(((t2-t1)*1000).rounded())) total=\(Int(((t2-t0)*1000).rounded()))")
+                }
+            }
+        }
+        var memory = rusage()
+        getrusage(RUSAGE_SELF, &memory)
+        print("DASH_MEMORY selected_refresh peakRSS=\(memory.ru_maxrss)")
+    }
+
     func testFullHistory() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -271,9 +390,9 @@ final class DashboardQueryBenchmark: XCTestCase {
             rows: rows, window: window, channel: .all, metadata: .init(), activityCounts: activity.counts
         )
         mark("workspace")
-        let quota = try DashboardQuotaQuery(store: store).analyze(
-            rows: rows, window: window, channel: .all, antigravityQuotas: []
-        )
+        let quota = try DashboardQuotaQuery(
+            store: store, channel: .all, rows: rows, window: window, antigravityQuotas: []
+        ).analyze()
         mark("quota")
         let trends = UsageTrendAnalysis(rows: rows, window: window, consumption: quota.consumption)
         _ = try trends.periods(worktimeByPeriodID: workspace.worktimeByPeriodID)

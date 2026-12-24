@@ -35,7 +35,7 @@ struct WorkspaceUsageAnalysis {
         let rollups = try rollupWorkspaceRows(historicalRows, boundaries: boundaries, history: history)
         // Rows inside each partition follow first occurrence, not last usage time.
         // Only the offsets recorded while crossing boundaries are valid cuts.
-        func since(_ start: Int64) -> UsageEventSlice {
+        func since(_ start: Int64) -> ArraySlice<StoredUsageQueryRow> {
             let index = rollups.offsets[start] ?? rollups.rows.endIndex
             return rollups.rows[index...]
         }
@@ -90,8 +90,8 @@ struct WorkspaceUsageAnalysis {
         var positions: [WorkspaceRollupKey: Int] = [:]
         var rollups: [WorkspaceUsageRollup] = []
         // usageEvents() returns rows in timestamp order, so each boundary is crossed once.
-        for index in startIndex..<rows.endIndex {
-            let row = rows[index]
+        for (offset, row) in rows[startIndex...].enumerated() {
+            let index = startIndex + offset
             while nextBoundary < starts.count && row.observedAtMilliseconds >= starts[nextBoundary] {
                 offsets[starts[nextBoundary]] = (prefix?.count ?? 0) + rollups.count
                 positions.removeAll()
@@ -122,7 +122,7 @@ struct WorkspaceUsageAnalysis {
     }
 
     private func workspaceTrend(
-        from trendRows: UsageEventSlice
+        from trendRows: ArraySlice<StoredUsageQueryRow>
     ) throws -> [WorkspaceUsageKey: [Int64: Int64]] {
         var dailyTotals: [WorkspaceUsageKey: [Int64: Int64]] = [:]
         for row in trendRows {
@@ -142,8 +142,8 @@ struct WorkspaceUsageAnalysis {
     }
 
     private func workspaceRanking(
-        from rows: UsageEventSlice,
-        trendRows: UsageEventSlice,
+        from rows: ArraySlice<StoredUsageQueryRow>,
+        trendRows: ArraySlice<StoredUsageQueryRow>,
         trendDayStarts: [Int64],
         dailyTotals: [WorkspaceUsageKey: [Int64: Int64]] = [:],
         worktimeFromMilliseconds: Int64?,
@@ -438,7 +438,7 @@ private struct WorkspaceUsageRollup {
 private struct ProjectUsageIdentityGraph {
     private var parents: [ProjectUsageIdentityNode: ProjectUsageIdentityNode] = [:]
 
-    mutating func addProjects(in rows: UsageEventSlice) {
+    mutating func addProjects(in rows: ArraySlice<StoredUsageQueryRow>) {
         for row in rows {
             let pathNode = ProjectUsageIdentityNode(
                 name: row.project.name,

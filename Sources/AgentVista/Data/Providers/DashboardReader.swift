@@ -44,6 +44,18 @@ struct DashboardReadSnapshot: Sendable {
     let status: DashboardSourceStatus
     let antigravityEnabled: Bool
 
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    func project(_ provider: UsageProvider) async throws -> DashboardDataResult {
+        let snapshot = try query.channelSnapshot(for: provider, reuseRankings: true)
+        try Task.checkCancellation()
+        return try status.result(
+            for: snapshot, facts: facts, agyKinds: kinds, importResults: [:],
+            antigravityEnabled: antigravityEnabled
+        )
+    }
+
     // Keep cancellation and task priority while leaving both database actors.
     #if compiler(>=6.2)
     @concurrent
@@ -54,9 +66,13 @@ struct DashboardReadSnapshot: Sendable {
         try Task.checkCancellation()
         var channels: [UsageChannel: Task<DashboardSnapshot?, Never>] = [:]
         if prewarm {
+            // Finish the shared attribution before starting the projections so
+            // no startup task blocks on another task's computation.
+            _ = query.quota
+            try Task.checkCancellation()
             for provider in UsageProvider.allCases {
                 channels[UsageChannel(providers: [provider])] = Task.detached(priority: .utility) { [query] in
-                    try? query.startupSnapshot(for: provider)
+                    try? query.channelSnapshot(for: provider)
                 }
             }
         }

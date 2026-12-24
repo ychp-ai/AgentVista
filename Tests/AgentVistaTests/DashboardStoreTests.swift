@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Foundation
 import XCTest
+import os
 @testable import AgentVista
 
 @MainActor
@@ -1635,6 +1636,86 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.planName, "Plus")
         XCTAssertEqual(snapshot.visibleQuotas.map(\.id), ["7d"])
         XCTAssertEqual(snapshot.weeklyQuota?.remaining ?? -1, 0.75, accuracy: 0.000_001)
+    }
+
+    func testRefreshProjectionReadsFreshInputsAcrossQuotaResetAndMidnight() async throws {
+        for boundary in [2_000.0, 86_400.0] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let url = root.appendingPathComponent("usage.sqlite")
+            defer { try? FileManager.default.removeItem(at: root) }
+            try seedLocalUsageWithWeeklyQuota(at: url)
+            let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: boundary - 1))
+            let probe = LiveSerializationProbe()
+            let client = try LiveDashboardDataClient(
+                codexRootURL: root, databaseURL: url, now: { clock.withLock { $0 } },
+                calendar: UsageCalendar.utc, beforeQuery: { await probe.recordQueryEntry() }
+            )
+            let update = try await client.refreshForDisplay()
+            let project = try XCTUnwrap(update.project)
+            clock.withLock { $0 = Date(timeIntervalSince1970: boundary + 1) }
+            guard case .loaded(let snapshot, _) = try await project(.codex) else {
+                return XCTFail("Expected a current Codex snapshot")
+            }
+            XCTAssertTrue(snapshot.quotas.isEmpty)
+            XCTAssertTrue(snapshot.issues.contains(.expiredQuota(id: "7d")))
+            let reads = await probe.queryEntryCount
+            XCTAssertEqual(reads, 2)
+        }
+    }
+
+    func testLaterImportInvalidatesPendingChannelProjection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("usage.sqlite")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seedLocalUsageWithWeeklyQuota(at: url)
+        let probe = LiveSerializationProbe()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: root, databaseURL: url, now: { Date(timeIntervalSince1970: 1_000) },
+            calendar: .fixture, beforeQuery: { await probe.recordQueryEntry() }
+        )
+        let update = try await client.refreshForDisplay()
+        let project = try XCTUnwrap(update.project)
+        try SQLiteDatabase(url: url).execute(sql: "DELETE FROM quota_snapshots")
+        _ = try await client.backfillHistory()
+        guard case .loaded(let snapshot, _) = try await project(.codex) else {
+            return XCTFail("Expected the Codex snapshot after backfill")
+        }
+        XCTAssertTrue(snapshot.quotas.isEmpty)
+        let reads = await probe.queryEntryCount
+        XCTAssertEqual(reads, 3)
+    }
+
+    func testSelectedChannelUsesOneDatabaseReadPerForegroundRefresh() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("usage.sqlite")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seedLocalUsageWithWeeklyQuota(at: url)
+        let probe = LiveSerializationProbe()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: root, databaseURL: url,
+            now: { Date(timeIntervalSince1970: 1_000) }, calendar: .fixture,
+            beforeQuery: { await probe.recordQueryEntry() }
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        func settle(_ channel: UsageChannel) async throws {
+            for _ in 0..<500 where store.isChannelLoading {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            XCTAssertFalse(store.isChannelLoading)
+            XCTAssertEqual(store.snapshot?.channel, channel)
+        }
+        for channel in [UsageChannel.codex, .antigravity] {
+            store.selectChannel(channel)
+            try await settle(channel)
+            let before = await probe.queryEntryCount
+            await store.refreshUsage()
+            try await settle(channel)
+            let after = await probe.queryEntryCount
+            XCTAssertEqual(after - before, 1)
+            XCTAssertEqual(store.aggregateSnapshot?.totalTokens, 10)
+            XCTAssertEqual(store.snapshot?.totalTokens, channel == .codex ? 10 : 0)
+            XCTAssertEqual(store.snapshot?.quotas.count, channel == .codex ? 1 : 0)
+        }
     }
 
     func testCachedAndChannelQueriesFinishWhileImportIsPaused() async throws {

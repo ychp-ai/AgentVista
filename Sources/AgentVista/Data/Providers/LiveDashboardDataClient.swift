@@ -16,6 +16,9 @@ actor LiveDashboardDataClient: DashboardDataClient {
     // predecessor's analysis, leaving the next read available to a channel.
     // Acquisition order: writer (imports only), aggregate and/or channel, reader.
     private enum Resource { case writer, aggregate, channel, reader }
+    // A projection can wait behind a channel query. A later import, new
+    // metadata read or quota refresh invalidates its captured inputs.
+    private var projectionVersion: UInt64 = 0
     private var writerHasExclusiveAccess = false
     private var waiters: [Resource: [OperationWaiter]] = [:]
 
@@ -86,34 +89,40 @@ actor LiveDashboardDataClient: DashboardDataClient {
         let slot: Resource = channel == .all ? .aggregate : .channel
         try await acquire(slot)
         defer { release(slot) }
+        if channel == .all { projectionVersion &+= 1 }
         let input = try await prepare(channel: channel)
         return try await input.result(prewarm: prewarm, importResults: importResults, analyze: analyze)
     }
 
     func refreshEarlySources(scope: ImportScope) async throws -> DashboardDataResult? {
-        try await acquire(.writer)
+        try await beginWrite()
         defer { finishWrite() }
         let results = try await sources.run(.refresh(scope), earlyOnly: true)
         guard !results.isEmpty else { return nil }
         try sourceStatus.record(results, refreshedAt: scope == .foreground ? now() : nil, in: writer)
-        return try await loadCachedAfterImport(results)
+        return try await loadCachedAfterImport(results).aggregate
     }
 
     func refreshQuotas() async throws -> DashboardDataResult? {
         guard try await quotaSource.refresh() else { return nil }
+        projectionVersion &+= 1
         return try await loadCached()
     }
 
     func refreshUsage() async throws -> DashboardDataResult {
+        try await refreshForDisplay().aggregate
+    }
+
+    func refreshForDisplay() async throws -> DashboardUpdate {
         try await refresh(scope: .foreground)
     }
 
     func backfillHistory() async throws -> DashboardDataResult {
-        try await refresh(scope: .history)
+        try await refresh(scope: .history).aggregate
     }
 
-    private func refresh(scope: ImportScope) async throws -> DashboardDataResult {
-        try await acquire(.writer)
+    private func refresh(scope: ImportScope) async throws -> DashboardUpdate {
+        try await beginWrite()
         defer { finishWrite() }
         try Task.checkCancellation()
         let results = try await sources.run(.refresh(scope, beforeReset: {
@@ -126,7 +135,7 @@ actor LiveDashboardDataClient: DashboardDataClient {
     func rebuildFromLocalData(
         progress: @escaping ImportProgressHandler
     ) async throws -> DashboardDataResult {
-        try await acquire(.writer)
+        try await beginWrite()
         defer { finishWrite() }
         try Task.checkCancellation()
         // A reset and replay spans many transactions. Hide the intermediate
@@ -139,18 +148,53 @@ actor LiveDashboardDataClient: DashboardDataClient {
             await progress(.finalizing(total: total))
         }
         try sourceStatus.record(results, refreshedAt: nil, in: writer)
-        return try await loadCachedAfterImport(results)
+        return try await loadCachedAfterImport(results).aggregate
     }
 
     private func loadCachedAfterImport(
         _ results: [UsageProvider: ImportResult]
-    ) async throws -> DashboardDataResult {
-        guard writerHasExclusiveAccess else {
-            return try await load(channel: .all, importResults: results).aggregate
-        }
-        // The reset already holds both slots. Reacquiring either would deadlock.
+    ) async throws -> DashboardUpdate {
+        // A replay already owns both slots and must never reacquire one.
+        let exclusive = writerHasExclusiveAccess
+        if !exclusive { try await acquire(.aggregate) }
+        defer { if !exclusive { release(.aggregate) } }
+        let version = projectionVersion
         let input = try await prepare(channel: .all)
-        return try await input.result(prewarm: false, importResults: results, analyze: analyze).aggregate
+        let result = try await input.result(prewarm: false, importResults: results, analyze: analyze).aggregate
+        guard !exclusive, case .loaded = result else { return DashboardUpdate(aggregate: result) }
+        return DashboardUpdate(aggregate: result) { channel in
+            try await self.project(channel, from: input, version: version)
+        }
+    }
+
+    private func project(
+        _ channel: UsageChannel, from input: DashboardReadSnapshot, version: UInt64
+    ) async throws -> DashboardDataResult {
+        try await acquire(.channel)
+        defer { release(.channel) }
+        try Task.checkCancellation()
+        let date = now()
+        let window = input.query.window
+        if version == projectionVersion, channel.providers.count == 1, let provider = channel.providers.first,
+           (0..<60).contains(date.timeIntervalSince(window.now)),
+           calendar.isDate(date, inSameDayAs: window.now),
+           usageCalendar.isDate(date, inSameDayAs: window.now),
+           firstSubscriptionDate() == window.firstSubscriptionDate,
+           window.firstSubscriptionDate.flatMap({
+               SubscriptionCycleCalculator.cycle(containing: date, firstSubscribedAt: $0, calendar: calendar)
+           }) == window.subscriptionCycle,
+           sources.isEnabled(.antigravity) == input.antigravityEnabled,
+           !input.query.quota.snapshots.contains(where: { $0.resetsAt.map { $0 <= date } ?? false }),
+           input.query.antigravityPlanInference.map({ $0.isCurrent(at: date) }) ?? true {
+            return try await input.project(provider)
+        }
+        let current = try await prepare(channel: channel)
+        return try await current.result(prewarm: false, importResults: [:], analyze: analyze).aggregate
+    }
+
+    private func beginWrite() async throws {
+        try await acquire(.writer)
+        projectionVersion &+= 1
     }
 
     // Only a writer can reserve both slots. Drain old analyses before deleting

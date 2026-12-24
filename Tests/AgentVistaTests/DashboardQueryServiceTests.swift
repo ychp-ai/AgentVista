@@ -24,8 +24,8 @@ final class DashboardQueryServiceTests: XCTestCase {
             activity("action", kind: .tool, name: "updated", at: now)
         ]))
         let next = try prepare(now.addingTimeInterval(3))
-        first.rows.all.withUnsafeBufferPointer { original in
-            next.rows.all.withUnsafeBufferPointer { refreshed in
+        first.rows.all.blocks[0].rows.withUnsafeBufferPointer { original in
+            next.rows.all.blocks[0].rows.withUnsafeBufferPointer { refreshed in
                 XCTAssertEqual(original.baseAddress, refreshed.baseAddress)
             }
         }
@@ -128,6 +128,33 @@ final class DashboardQueryServiceTests: XCTestCase {
         try check(0)
     }
 
+    func testDayBlockRangesMatchFlatRowsAcrossPartialDaysAndLargeReplays() throws {
+        let store = try makeStore()
+        let days = (0..<10).map { Date(timeIntervalSince1970: Double($0) * 86_400) }
+        let first = days.enumerated().map { i, day in
+            usage("early-\(i)", at: day, total: Int64(i + 1))
+        }
+        try store.commit(batch(events: first, quotas: []))
+        let original = try DashboardUsageHistory.read(store: store, previous: nil)
+        let later = days.enumerated().map { i, day in
+            usage("late-\(i)", at: day.addingTimeInterval(36_000), total: Int64(i + 11), model: "other")
+        }
+        try store.commit(batch(events: later, quotas: []))
+        let rows = try DashboardUsageHistory.read(store: store, previous: original).events
+        let flat = try store.usageEvents()
+        XCTAssertEqual(rows.blocks.count, days.count)
+        XCTAssertEqual(rows.count, 20)
+        XCTAssertEqual(try original.events.totals().aggregate().total, 55)
+        for lo in 0...flat.count {
+            for hi in lo...flat.count {
+                let slice = rows[lo..<hi]
+                let expected = flat[lo..<hi]
+                XCTAssertEqual(slice.map(\.totalTokens), expected.map(\.totalTokens))
+                XCTAssertEqual(try slice.totals().aggregate(for: .codex).total, expected.reduce(0) { $0 + $1.totalTokens })
+            }
+        }
+    }
+
     func testHistoryRepairsSparseDaysAndPreservesTiesAndOlderSnapshots() throws {
         let store = try makeStore()
         let service = DashboardQueryService(store: store)
@@ -152,6 +179,15 @@ final class DashboardQueryServiceTests: XCTestCase {
         ], quotas: []))
         let next = try read()
         XCTAssertEqual(next.rows.all.map(\.fingerprint), ["backfill", "old", "middle", "append", "last"])
+        // The changed first day shifts the middle day's indices but must not
+        // copy its data. The last block contains another simultaneous edit.
+        XCTAssertEqual(next.rows.all.blocks.count, 3)
+        first.rows.all.blocks[1].rows.withUnsafeBufferPointer { original in
+            next.rows.all.blocks[1].rows.withUnsafeBufferPointer { current in
+                XCTAssertEqual(original.baseAddress, current.baseAddress)
+            }
+        }
+        XCTAssertEqual(next.rows.all[1..<4].map(\.fingerprint), ["old", "middle", "append"])
         XCTAssertEqual(try next.snapshot().workspaceUsage.allTime.totalTokens, 62)
         try store.database.execute(sql: "UPDATE usage_events SET model = 'repaired' WHERE fingerprint = 'old'")
         let repaired = try read()
@@ -160,7 +196,7 @@ final class DashboardQueryServiceTests: XCTestCase {
         XCTAssertEqual(try read().snapshot().workspaceUsage.allTime.totalTokens, 44)
         XCTAssertEqual(try first.snapshot().workspaceUsage.allTime.totalTokens, 14)
         XCTAssertEqual(try next.snapshot().modelUsage.allTime.entries.count, 1)
-        XCTAssertEqual(try next.startupSnapshot(for: .antigravity).modelUsage.allTime.totalTokens, 0)
+        XCTAssertEqual(try next.channelSnapshot(for: .antigravity).modelUsage.allTime.totalTokens, 0)
         XCTAssertEqual(try read().snapshot().modelUsage.allTime.totalTokens, 44)
     }
 

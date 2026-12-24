@@ -1,20 +1,41 @@
 import Foundation
+import os
 
-struct DashboardQuotaQuery {
-    let store: UsageReader
+/// Only the initializer touches SQLite. The prepared query and its two startup
+/// projections share one attribution calculation after releasing the reader.
+struct DashboardQuotaQuery: Sendable {
+    private let rows: DashboardUsageRows
+    private let window: DashboardQueryWindow
+    private let history: [StoredQuotaEvent]
+    private let fallbackPlan: PlanKind?
+    private let antigravityQuotas: [QuotaSnapshot]
+    private let resolved = OSAllocatedUnfairLock<DashboardQuotaAnalysis?>(initialState: nil)
 
-    func analyze(rows: DashboardUsageRows, window: DashboardQueryWindow,
-                 channel: UsageChannel, antigravityQuotas: [QuotaSnapshot]) throws -> DashboardQuotaAnalysis {
-        // A filtered Antigravity view still displays the last explicit Codex plan,
-        // but must not read Codex quota events or count other providers' tokens.
+    init(
+        store: UsageReader, channel: UsageChannel, rows: DashboardUsageRows,
+        window: DashboardQueryWindow, antigravityQuotas: [QuotaSnapshot]
+    ) throws {
+        self.rows = rows
+        self.window = window
         let includesCodex = channel.includes(.codex)
-        return try DashboardQuotaAnalysis(
-            window: window,
-            rows: rows,
-            history: includesCodex ? store.quotaHistory() : [],
-            fallbackPlan: includesCodex ? nil : store.latestExplicitCodexPlan(),
-            antigravityQuotas: channel.includes(.antigravity) ? antigravityQuotas : []
-        )
+        history = includesCodex ? try store.quotaHistory() : []
+        // Antigravity still displays the account plan without reading Codex quota events.
+        fallbackPlan = includesCodex ? nil : try store.latestExplicitCodexPlan()
+        self.antigravityQuotas = channel.includes(.antigravity) ? antigravityQuotas : []
+    }
+
+    var isResolved: Bool { resolved.withLock { $0 != nil } }
+
+    func analyze() -> DashboardQuotaAnalysis {
+        resolved.withLock { cached in
+            if let cached { return cached }
+            let result = DashboardQuotaAnalysis(
+                window: window, rows: rows, history: history,
+                fallbackPlan: fallbackPlan, antigravityQuotas: antigravityQuotas
+            )
+            cached = result
+            return result
+        }
     }
 }
 

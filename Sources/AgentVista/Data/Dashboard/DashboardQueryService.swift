@@ -39,23 +39,23 @@ final class DashboardQueryService {
             now: now, calendar: calendar, usageCalendar: usageCalendar,
             firstSubscriptionDate: firstSubscriptionDate
         )
-        let events: [StoredUsageQueryRow]
+        let events: UsageEventSlice
         if channel == .all {
             let current = try DashboardUsageHistory.read(store: store, previous: history)
             history = current
             events = current.events
         } else {
-            events = try store.usageEvents(channel: channel)
+            events = try DashboardUsageHistory.readEvents(store: store, channel: channel)
         }
         let rows = DashboardUsageRows(events, window: window)
         let activity = try ActivityRankingQuery(store: store, window: window, channel: channel)
         let workspace = try WorkspaceUsageQuery(store: store, window: window, channel: channel)
-        let quota = try DashboardQuotaQuery(store: store).analyze(
-            rows: rows, window: window, channel: channel, antigravityQuotas: antigravityQuotas
+        let quota = try DashboardQuotaQuery(
+            store: store, channel: channel, rows: rows, window: window, antigravityQuotas: antigravityQuotas
         )
         return PreparedDashboardQuery(
             window: window, channel: channel, rows: rows, activity: activity, workspace: workspace,
-            quota: quota, antigravityPlanInference: antigravityPlanInference, metadata: metadata,
+            quotaQuery: quota, antigravityPlanInference: antigravityPlanInference, metadata: metadata,
             historyAnalysis: channel == .all ? history?.analysis : nil
         )
     }
@@ -69,34 +69,36 @@ struct PreparedDashboardQuery: Sendable {
     let rows: DashboardUsageRows
     let activity: ActivityRankingQuery
     let workspace: WorkspaceUsageQuery
-    let quota: DashboardQuotaAnalysis
+    let quotaQuery: DashboardQuotaQuery
     let antigravityPlanInference: AntigravityPlanInference?
     let metadata: UsageThreadMetadata
     let historyAnalysis: DashboardHistoryAnalysis?
 
+    var quota: DashboardQuotaAnalysis { quotaQuery.analyze() }
+
     func snapshot() throws -> DashboardSnapshot {
-        try analyze(rows: rows, activity: activity, quota: quota, channel: channel)
+        try Task.checkCancellation()
+        return try analyze(rows: rows, activity: activity, quota: quota, channel: channel, analysis: historyAnalysis)
     }
 
-    func startupSnapshot(for provider: UsageProvider) throws -> DashboardSnapshot {
+    func channelSnapshot(for provider: UsageProvider, reuseRankings: Bool = false) throws -> DashboardSnapshot {
         precondition(channel == .all)
         try Task.checkCancellation()
-        let providerRows = rows.all.contains { $0.provider != provider }
-            ? DashboardUsageRows(rows.all.filter { $0.provider == provider }, window: window) : rows
+        let providerRows = try DashboardUsageRows(rows.all.selecting(provider), window: window)
         let providerActivity = ActivityRankingQuery(counts: activity.counts.filter { $0.provider == provider })
         return try analyze(
             rows: providerRows, activity: providerActivity,
             quota: DashboardQuotaAnalysis(aggregate: quota, provider: provider, now: window.now),
-            channel: UsageChannel(providers: [provider])
+            channel: UsageChannel(providers: [provider]),
+            analysis: reuseRankings ? historyAnalysis?.analysis(for: provider) : nil
         )
     }
 
     private func analyze(
-        rows: DashboardUsageRows, activity: ActivityRankingQuery, quota: DashboardQuotaAnalysis, channel: UsageChannel
+        rows: DashboardUsageRows, activity: ActivityRankingQuery, quota: DashboardQuotaAnalysis,
+        channel: UsageChannel, analysis: DashboardHistoryAnalysis?
     ) throws -> DashboardSnapshot {
         try Task.checkCancellation()
-        // Startup projections share the aggregate rows but have independent rankings.
-        let analysis = channel == .all ? historyAnalysis : nil
         let rankings = try DashboardHistoryAnalysis.rankings(
             rows: rows, window: window, channel: channel, workspace: workspace,
             metadata: metadata, activity: activity, cache: analysis

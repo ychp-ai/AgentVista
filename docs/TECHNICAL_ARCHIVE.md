@@ -59,15 +59,21 @@ AgentVista 是一个本地优先的 macOS 应用。生产代码编译进同一�
 ```mermaid
 flowchart TB
     M["线程元数据"] --> Q["DashboardQueryService.prepare<br/>确定时间范围，读取并整理数据"]
-    CI["CodexImporter<br/>累计值转增量<br/>去重、周额度"] --> DB[("UsageStore 写入<br/>SQLite · WAL")]
+    CI["CodexImporter<br/>发现、选文件和协调回放"] --> F["CodexRolloutImporter<br/>累计值转增量、去重和周额度"]
+    CI --> W["工作区同步与历史绑定修复"]
+    F --> DB[("UsageStore 写入<br/>SQLite · WAL")]
+    W --> DB
     AI["AntigravityImporter<br/>提取单步用量<br/>识别工具和技能"] --> DB
     DB --> D["DashboardReader<br/>只读快照"]
     D --> Q
     G["AntigravityQuotaSource<br/>CLI 观测或 Orca 回退"] --> Q
     Q -->|释放只读连接| I["DashboardReadSnapshot<br/>已准备的查询和来源状态"]
-    I --> P["PreparedDashboardQuery<br/>在内存中统计用量、排行和趋势"]
+    I --> P["PreparedDashboardQuery<br/>在内存中计算额度归因、用量、排行和趋势"]
     P -->|DashboardSnapshot| R["DashboardSourceStatus<br/>结合来源健康状态"]
-    R -->|DashboardDataResult| S["DashboardStore<br/>MainActor"]
+    R -->|汇总结果| U["DashboardUpdate"]
+    I -. 普通刷新按需复用 .-> U
+    U --> S["DashboardStore<br/>MainActor"]
+    R -->|单渠道结果| S
     S -->|所选渠道| UI["看板与菜单栏"]
     S -->|全部渠道| B["周额度提醒<br/>套餐设置"]
 ```
@@ -86,7 +92,7 @@ flowchart TB
 
 - **原始日志和索引只读**。索引帮助发现会话，并提供展示名称、归档状态和父子关系等信息。索引不可用时仍可从文件发现记录。统计导入遵守[字段白名单](#6-事件白名单与隐私边界)。
 - **写入串行，按批提交**。[UsageStore](../Sources/AgentVista/Data/Storage/UsageStore.swift) 负责写连接。每个导入批次在同一事务内写入事件、聚合、会话状态和检查点。只有首次插入的用量事件才增加小时汇总。失败时整个批次回滚，下一次从已提交的检查点继续。
-- **增量导入期间可查询**。[DashboardReader](../Sources/AgentVista/Data/Providers/DashboardReader.swift) 独占另一个只读连接。SQLite 使用 WAL，每次看板查询以一次读事务核对用量版本，读取需要更新的明细、活动、工作区、会话、额度及库内来源状态。首次读取确定可见的已提交批次，后续提交留到下一次查询。读事务在排行、趋势计算和渠道预热之前结束。外部线程元数据和 CLI 观测在事务外准备，Antigravity 元数据取自最近完成的扫描。
+- **增量导入期间可查询**。[DashboardReader](../Sources/AgentVista/Data/Providers/DashboardReader.swift) 独占另一个只读连接。SQLite 使用 WAL，每次独立的看板查询以一次读事务核对用量版本，读取需要更新的明细、活动、工作区、会话、额度及库内来源状态。首次读取确定可见的已提交批次，后续提交留到下一次查询。读事务在额度归因、排行、趋势计算和渠道预热之前结束。外部线程元数据和 CLI 观测在事务外准备，Antigravity 元数据取自最近完成的扫描。
 - **汇总与单渠道可以交错执行**。客户端各允许一条汇总查询和一条渠道查询进入准备与分析流程。同类请求在读取明细前排队，避免积压多份历史数据。一次只有一个请求准备输入。准备结束就交还读取权，另一类查询可在上一条计算排行时开始读取。排队中的第二条汇总要等第一条分析结束，渠道查询可以先读。详见[并发查询基准](#174-汇总与单渠道并发查询)。
 - **重建期间暂停查询**。手动重建和 Codex 日志截断回放先取得写入权，再依次等待汇总、渠道查询结束。清理前必须取得两个查询名额，重建结果分析完成后才一并释放。等待第二个名额时取消会归还第一个名额。
 - **普通导入与读取独立排队**。普通导入只在生成结果时申请汇总查询，单渠道读取可以与它的最终分析重叠。只读任务不申请写入权。等待中的操作可取消，Antigravity CLI 请求在队列外运行。
@@ -218,7 +224,8 @@ Sources/AgentVista/
 | `CodexEventDecoder` | 只解码统计白名单事件和字段，忽略消息正文 |
 | `UsageAccumulator` | 将累计计数转换为非重叠 Token 增量 |
 | `SessionStateReducer` | 归约活动、归档和子代理关系等正交事实 |
-| `CodexImporter` | 串行协调发现、读取、解码、去重和原子提交 |
+| `CodexImporter` / `CodexRolloutImporter` | 前者串行协调发现、回放与进度，后者处理单文件读取、解码和原子提交 |
+| `CodexWorkspaceResolver` / `CodexWorkspaceBindingRepair` | 同步根目录及配置，按文件与事件证据修复工作区绑定 |
 | `AntigravitySourceDiscovery` / `AntigravityImporter` | 发现 IDE / CLI / Orca 记录并按来源增量导入 |
 | `AntigravityIndexReader` / `AntigravityEventDecoder` | 只读会话索引，提取步骤元数据、用量和调用标识 |
 | `AntigravityCLIQuotaReader` / `OrcaQuotaReader` | 查询 CLI 额度与模型，必要时读取 Orca 默认额度记录 |
@@ -229,8 +236,10 @@ Sources/AgentVista/
 | `AppIdentityMigration` | 迁移旧版统计库和受支持的偏好 |
 | `UsageStore` | 负责 SQLite 迁移、事件提交、聚合、检查点、工作区和来源状态写入 |
 | `DashboardReader` / `UsageReader` | 在同一只读事务内取得查询输入和库内来源状态 |
-| `DashboardReadSnapshot` | 持有可跨任务传递的只读输入，在数据库 actor 外计算快照、合并来源状态并发起启动预热 |
+| `DashboardReadSnapshot` | 持有可跨任务传递的只读输入，在数据库 actor 外计算快照、合并来源状态、发起启动预热并按需计算所选渠道 |
 | `DashboardQueryService` | 按所选渠道读取用量，协调分析并组装 `DashboardSnapshot` |
+| `DashboardUsageHistory` / `UsageEventSlice` | 核对日修订号，共享未变日期的用量与统计小计 |
+| `DashboardQuotaQuery` | 固定额度输入，供汇总和单渠道在读事务外共享计算 |
 | `SessionQueryService` | 提供不含对话内容的会话筛选与新鲜度查询 |
 | `ProjectDetailView` | 展示项目概览、关联目录、任务明细、回复明细，以及任务级和回复级完整 Skill / 工具调用列表 |
 | `ProjectDetailWindowController` | 管理锁定原看板的项目详情窗口，以及窗口外侧的非激活悬浮面板 |
@@ -513,6 +522,14 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 
 普通增量按最多约 4 MiB 分批提交、单行上限 8 MiB，尾部半行保留；单文件整体替换为保持事务完整性仍需读取该文件的全部完整行。文件修改时间和最后一条可识别记录的白名单字段摘要用于发现同大小改写以及部分改写后增长的情况；该摘要不能证明更早的记录都未改写，若更早内容改变而校验记录保持不变，需手动重建该来源。文件替换时，旧数据清理与新事件、汇总和检查点提交在同一事务内完成。
 
+#### 工作区同步与历史绑定修复
+
+[CodexImporter](../Sources/AgentVista/Data/Codex/CodexImporter.swift) 控制发现、选文件、回放、进度及分叉去重。一次刷新先由 [CodexWorkspaceResolver](../Sources/AgentVista/Data/Codex/CodexWorkspaceResolver.swift) 同步项目配置和目录，再由 [CodexWorkspaceBindingRepair](../Sources/AgentVista/Data/Codex/CodexWorkspaceBindingRepair.swift) 检查历史关联。随后 [CodexRolloutImporter](../Sources/AgentVista/Data/Codex/CodexRolloutImporter.swift) 逐文件归约事件、构造批次并提交检查点。三者沿用同一写入顺序。
+
+- 修复只查询此次发现的 Codex 文件。每批最多 400 个文件 ID，利用来源与文件 ID 索引筛出未绑定、非推测、有轮次的记录。空文件集跳过候选查询。
+- 首次扫描、用量日期修订号、已绑定工作区集合、配置映射或别名变化时复核所有已发现文件。其他轮次仅检查新增或大小、修改时间变化的文件。修订号跨渠道共享，其他渠道新增用量也可能触发复核，但不会读出该渠道的候选明细。
+- 文件签名还包含候选工作区、偏移、线程和轮次。命中时可以省去再次解码文件。配置或别名变化、重建时清除相应签名，读取失败的文件下轮重试。修复核对行尾偏移、线程、轮次和根目录集合，仅补充有依据的目录、别名与绑定，不改用量和文件检查点。
+
 ### 11.2 Codex 事件去重
 
 标准化事件使用稳定 SHA-256 指纹。Token 指纹以线程、计数分段和累计计数等稳定事实为基础，防止同线程的文件复制、归档移动和重复扫描造成重复统计。
@@ -607,11 +624,17 @@ Codex 导入器的重建和截断恢复只清理 Codex 数据。单文件失效�
 
 看板查询分成准备数据和计算快照两个阶段。`DashboardReader.prepare` 在读事务内调用 `DashboardQueryService.prepare`，将统计输入、来源事实和会话类型一起交给 `DashboardReadSnapshot`。外部来源状态与采集开关在进入读事务前取值。随后客户端释放读取权，在数据库 actor 外调用 `PreparedDashboardQuery.snapshot()`。这一步沿用发起请求的任务优先级和取消状态。即使计算期间发生新提交，当前结果仍使用原先取得的输入。返回前再次检查取消状态。
 
-启动时的 `startupSnapshot(for:)` 先在内存筛出单渠道数据，再进入同一分析流程。两份预热任务共用首次汇总的准备数据，不另行申请连接。`DashboardQueryService.snapshot` 封装了常规查询的两个阶段，供测试和基准直接调用。
+[PreparedDashboardQuery](../Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift) 的 `channelSnapshot(for:reuseRankings:)` 从同一批输入按来源筛选用量、活动和会话，再独立计算归属、排行、工时和趋势。汇总不会等待单渠道计算完成。`DashboardQueryService.snapshot` 封装独立查询的准备与分析两个阶段。
 
-`DashboardReader` 为同一只读连接保留一个 `DashboardQueryService`。首次汇总按 `observed_at_ms, fingerprint` 顺序读取全部事件。[DashboardUsageHistory](../Sources/AgentVista/Data/Dashboard/DashboardUsageHistory.swift) 在后续读事务中先比较 `usage_day_revisions`。修订号不变时复用原数组。最多 8 个日期变化时，通过时间索引重读这些日期并按原顺序替换对应区间。变化更多或修订记录缺失时重新读取全部事件，避免大量零散查询。复用仅限当前进程，常驻内存随明细规模增长。切换单渠道时仍由 SQLite 按来源筛选，启动预热也独立计算各自的排行。
+- **启动**时，两个预热任务共享首次汇总的输入。正常切换时可以命中界面缓存，未命中则独立按来源查询。
+- **普通前台刷新**成功后，`DashboardUpdate` 随汇总结果交付一次按需计算。仅选中单渠道时才使用，仍需取得渠道查询名额。当前查询未结束时只保留最新一次待处理更新。切换选择或重建会取消旧请求。界面缓存只保存结果，不长期持有筛选后的明细。
+- **失效**时沿用独立查询。复用要求间隔在 0 至 60 秒内（不含 60 秒），本地日期、统计日期、订阅锚点与周期一致，采集开关和额度仍有效。新导入、更新额度或重新加载汇总元数据会使排队中的旧请求失效。部分更新、重建及偏好变更后的补查也走独立查询。
 
-活动、会话、工作区配置和额度记录每次按需读取。`hourly_usage` 缺少线程、回复和项目等维度，无法独立生成看板快照。
+`DashboardReader` 为同一只读连接保留一个 `DashboardQueryService`。首次汇总按 `observed_at_ms, fingerprint` 顺序流式读入 UTC 日分块。[DashboardUsageHistory](../Sources/AgentVista/Data/Dashboard/DashboardUsageHistory.swift) 比较 `usage_day_revisions`。版本不变时复用原输入。最多 8 个日期变化时只重读有变化的日期，重新计算各块起始下标，未变日期共享原有存储。变更更多或缺失修订记录时全量重读。在途请求仍持有旧版本。单渠道独立查询也按日分块，仅汇总常驻历史明细。
+
+[UsageEventSlice](../Sources/AgentVista/Data/Dashboard/UsageEventSlice.swift) 以连续下标访问日期块。完整日期按渠道和模型缓存四类 Token 及总数，遇到非 UTC 日界、订阅起点或查询截止时刻，仅部分覆盖的日期按明细计算。用量合并时检查整数溢出，合并完成后再定价。`DashboardQuotaQuery` 在读事务内取得额度观测和必要的套餐信息。释放读取权后，汇总与其单渠道结果共享一次额度归因、历史消耗和曲线计算。
+
+活动、会话、工作区配置和额度记录在独立查询时按需读取。`hourly_usage` 缺少线程、回复和项目等维度，无法独立生成看板快照。
 
 [`DashboardQueryWindow`](../Sources/AgentVista/Data/Dashboard/DashboardQueryWindow.swift) 固定本次查询时间、本地日期、统计日期和订阅周期边界。`DashboardUsageRows` 将有序事件划分为各时间段。累计概览和渠道累计保留全部已导入事件，趋势、项目与模型排行截至查询时刻。
 
@@ -625,7 +648,7 @@ Codex 导入器的重建和截断恢复只清理 Codex 数据。单文件失效�
 | `UsageTrendAnalysis` | 组装概览周期，计算日趋势和订阅周期趋势 |
 | `ActivityRankingQuery` | 按线程、回复和名称一次查询四个时间段的活动次数，供回复明细和技能、工具排行共用 |
 
-`DashboardUsageRows` 用二分查找重新确定各周期起点和查询截止位置。每版明细拥有独立的 `DashboardHistoryAnalysis`，分析在读事务外执行。旧请求完成时只能写入它所持有的那一版。复用规则如下。
+`DashboardUsageRows` 用二分查找重新确定各周期起点和查询截止位置。每版明细拥有独立的 `DashboardHistoryAnalysis`，汇总和前台刷新涉及的两个渠道各自保存分析结果，分析在读事务外执行。旧请求完成时只能写入它所持有的那一版。复用规则如下。
 
 - 本地日历、各周期起点和截止范围一致时可复用模型与渠道统计。工作区排行还要求配置、别名、目录、会话、生命周期、子代理、活动计数与线程元数据一致。有进行中的回复时重新计算工时。任务标题仅留在内存。
 - 日趋势和订阅趋势按实际行区间复用 Token 和模型小计，最多保留 2,048 个非空区间。日期标签、额度归因和订阅边界每次重新计算，订阅周期仍从首次订阅时间推算。
@@ -675,6 +698,8 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 弹窗按渠道分卡展示套餐、额度和重置时间，下方给出今日 Token 和最近输出速率。展开后可查看四类 Token 和可用的 Codex 周额度趋势。内容区超过屏幕可用高度时可滚动，底部操作固定。
 
 ### 14.2 详细看板
+
+[DashboardView](../Sources/AgentVista/Features/Dashboard/DashboardView.swift) 保存选中周期、分析标签和展开状态，组合概览、额度区及分析面板。[DashboardQuotaPresentation](../Sources/AgentVista/Features/Dashboard/DashboardQuotaPresentation.swift) 统一处理可见额度、渠道分组、缺失提示与套餐标题。完整和紧凑概览共用这些规则。窗口尺寸桥接、加载骨架和各面板的绘制分开维护，入口见[项目结构](PROJECT_STRUCTURE.md#数据流与入口)。
 
 看板从早期 `1040 × 700` 滚动原型收敛为紧凑原生布局：
 
@@ -837,7 +862,17 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 | 追加一条用量 | 225 | 196、196、216、198、214 | 198 |
 | 仅无关表发生写入 | 52 | 47、46、46、46、46 | 46 |
 
-只有用量不变且排行输入匹配时才能直接复用排行。追加明细仍需重组有序数组，更新受影响的汇总和排行。首次读取、跨多日回放、进行中的回复和大量会话元数据都会影响实际耗时。
+以上记录对应分日存储前的实现。该版本追加明细时需要重组有序数组。当前实现只替换变化的日期块，仍须更新受影响的汇总和排行。首次读取、跨多日回放、进行中的回复和大量会话元数据都会影响实际耗时。
+
+**按日分块后的复测**。使用本地留存的上版和本次 Release 测试构建，连续运行 `testFullHistory` 和 `testRepeatedFullHistory`。运行顺序为本版、上版、上版、本版，重复两组。每版每种场景合计 20 次。下表为 `testRepeatedFullHistory` 中位耗时，单位为毫秒。
+
+| 路径 | 上版 | 本版 |
+| --- | ---: | ---: |
+| 新建查询服务 | 406 | 390 |
+| 追加一条用量 | 202.5 | 164 |
+| 仅无关表发生写入 | 47 | 44 |
+
+`testFullHistory` 结束前记录的宿主进程峰值，四轮上版为 256.0 至 259.5 MiB，本版为 242.0 至 256.5 MiB。首轮本版追加耗时中位数为 229 毫秒，轮间波动明显。以上结果用于比较这组固定输入。追加数据仍可能触发工作区排行和额度归因重算，无法保证每次都更快。
 
 ### 17.2 重启后首次切换渠道
 
@@ -887,6 +922,25 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 四组渠道请求等待缩短约 43% 至 44%。两份查询输入可同时驻留，计算期间也可能竞争 CPU。测试宿主峰值驻留内存（`peakRSS`，含样本生成）从 262.5、263.5 MiB 增至 318.4、319.2 MiB。该测量刻意让请求重叠，结果受机器负载和历史规模影响，不代表日常使用的常驻内存或每次切换的耗时。
 
+### 17.5 单渠道刷新与工作区修复
+
+**刷新至所选渠道就绪**。在 [17.1 的 Release 命令](#171-全量查询基准)中将 `testFullHistory` 替换为 `testSelectedChannelRefresh`。固定 UTC 时间和订阅锚点，启用两个渠道，在临时库生成 7.5 万条 Codex 和 2.5 万条 Antigravity 用量、2 万条活动和 3,000 条额度记录。使用空来源目录，分别模拟 50 个工作区都未绑定和全部绑定的情况。先加载汇总并切换一次每个渠道，随后轮换选中渠道，测量从 `DashboardStore.refreshUsage()` 开始到加载标记消失且所选快照就绪的时间。测试校验渠道、用量、项目与模型用量合计、来源状态及读取次数。
+
+2026-12-24 在同一台 arm64 Mac 上，每组预热后采样 5 次，独立运行两轮。表中为 10 次测量的中位耗时，单位为毫秒。基线为 `cd0809e` 上相同输入和计时边界的测试记录。
+
+| 工作区绑定 | 选中范围 | 原耗时 | 本次耗时 |
+| --- | --- | ---: | ---: |
+| 全部绑定 | 全部渠道 | 100 | 97.5 |
+| 全部绑定 | Codex | 461.5 | 138 |
+| 全部绑定 | Antigravity | 243.5 | 105 |
+| 均未绑定 | 全部渠道 | 202.5 | 73.5 |
+| 均未绑定 | Codex | 612.5 | 78 |
+| 均未绑定 | Antigravity | 319 | 75.5 |
+
+本次 60 次采样每次均只进入一次看板读取准备流程，一次准备会执行多条 SQL。两轮独立测试宿主峰值分别为 329.8 和 324.0 MiB，包含建库、预热及各次查询。用量没有持续增长，复用率较高。结果受系统负载影响，不含真实日志解析、外部额度请求或 SwiftUI 绘制，不能代替冷启动首次切换的测量。
+
+**修复候选**。将用例替换为 `testCodexBindingCandidates`，直接测量数据库筛选与按文件分组。传入全部 1,000 个文件 ID，未绑定时取出 75,000 条 Codex 记录，Antigravity 从 25,000 条降到零。全部绑定时无候选。综合测试中，预热后 5 次中位耗时分别为 100 和 26 毫秒。真实刷新只传待复核文件，文件集合为空时跳过候选查询。此处不计日志解码和绑定写入。
+
 ## 18. 构建与发布
 
 本地开发入口为 `script/build_and_run.sh`，支持运行、LLDB、日志、Telemetry 和启动验证。脚本会在构建前以及打开 App 前各停止一次旧进程，并通过 LaunchServices 的默认单实例语义启动，避免重叠的验证流程使用 `open -n` 留下多个 AgentVista 实例。
@@ -922,6 +976,7 @@ GitHub 已为每个 Release 标签自动提供 ZIP 和 tar.gz 源码快照，因
 
 | 日期 | 决策 |
 | --- | --- |
+| 2026-12-24 | 普通前台刷新复用汇总输入，历史明细按日分块，额度归因移出读事务。拆分 Codex 文件导入、工作区修复及详细看板，按渠道和文件筛选修复候选 |
 | 2026-12-24 | v20 记录用量变化的日期，汇总刷新复用历史明细、区间小计和满足条件的排行。详见[全量查询基准](#171-全量查询基准) |
 | 2026-12-24 | 看板读库和内存分析分离。汇总与单渠道可交错执行，重建与截断回放独占两个查询名额，详见[并发查询基准](#174-汇总与单渠道并发查询) |
 | 2026-12-21 | 接入 Antigravity IDE、CLI 和 Orca 托管会话，增加按渠道查询、独立额度池、CLI 套餐推测、Gemini 定价与调用链（迁移 v18–v19） |

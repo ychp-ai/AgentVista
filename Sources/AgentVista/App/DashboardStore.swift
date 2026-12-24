@@ -30,7 +30,7 @@ final class DashboardStore {
     private var backfillTask: Task<Void, Never>?
     private var channelTask: Task<Void, Never>?
     private var quotaRefreshTask: Task<Void, Never>?
-    private var channelRefreshPending = false
+    private var pendingChannelUpdate: DashboardUpdate?
     private var allChannelResult: DashboardDataResult?
 
     init(
@@ -110,7 +110,7 @@ final class DashboardStore {
     private func cancelChannelQuery() {
         channelTask?.cancel()
         channelTask = nil
-        channelRefreshPending = false
+        pendingChannelUpdate = nil
     }
 
     private func showSelectedChannel() {
@@ -141,7 +141,7 @@ final class DashboardStore {
         selectChannel(selectedChannel.toggling(provider))
     }
 
-    private func refreshSelectedChannel(clearCurrent: Bool) {
+    private func refreshSelectedChannel(clearCurrent: Bool, update: DashboardUpdate? = nil) {
         let channel = selectedChannel
         if channelCache.isPrewarming(channel) {
             // The startup read can satisfy the first switch without waiting for the importer.
@@ -152,7 +152,7 @@ final class DashboardStore {
         if channelTask != nil {
             // A refresh may finish while a channel query is reading an older snapshot.
             // Let that query finish before scheduling one follow-up with newer data.
-            channelRefreshPending = true
+            pendingChannelUpdate = update
             return
         }
         if clearCurrent { state = .loading }
@@ -161,12 +161,17 @@ final class DashboardStore {
         let queryRevision = publication.revision
         channelTask = Task { @MainActor [weak self, client] in
             do {
-                let result = try await client.loadCached(channel: channel)
+                let result: DashboardDataResult
+                if let project = update?.project {
+                    result = try await project(channel)
+                } else {
+                    result = try await client.loadCached(channel: channel)
+                }
                 guard !Task.isCancelled, let self, self.selectedChannel == channel else { return }
                 self.channelTask = nil
                 self.isChannelLoading = false
                 if channel == .all {
-                    self.publish(result)
+                    self.publish(DashboardUpdate(aggregate: result))
                 } else {
                     self.channelCache.store(result, for: channel, revision: queryRevision)
                     self.apply(result)
@@ -183,9 +188,9 @@ final class DashboardStore {
     }
 
     private func runPendingChannelRefresh() {
-        guard channelRefreshPending else { return }
-        channelRefreshPending = false
-        refreshSelectedChannel(clearCurrent: false)
+        guard let update = pendingChannelUpdate else { return }
+        pendingChannelUpdate = nil
+        refreshSelectedChannel(clearCurrent: false, update: update)
     }
 
     func menuBarLabel(configuration: MenuBarLabelConfiguration) -> String {
@@ -219,7 +224,7 @@ final class DashboardStore {
                 guard let self, self.selectedChannel == channel, self.channelTask == nil else { return }
                 self.showSelectedChannel()
             }
-            if accepted { publish(initial.aggregate) }
+            if accepted { publish(DashboardUpdate(aggregate: initial.aggregate)) }
         } catch {
             guard publication.acceptsRead(started) else {
                 finishObsoleteInitialRead()
@@ -263,13 +268,13 @@ final class DashboardStore {
         let started = publication.version
         isRefreshing = true
         defer { isRefreshing = false }
-        var result: DashboardDataResult
+        var result: DashboardUpdate
         do {
-            result = try await client.refreshUsage()
+            result = try await client.refreshForDisplay()
             // Confirm a transient partial read before publishing it to the UI.
-            if case .stale = result {
+            if case .stale = result.aggregate {
                 try Task.checkCancellation()
-                result = try await client.refreshUsage()
+                result = try await client.refreshForDisplay()
             }
         } catch {
             guard publication.acceptsForeground(started) else { return }
@@ -292,7 +297,9 @@ final class DashboardStore {
             defer { self?.quotaRefreshTask = nil }
             do {
                 guard let result = try await client.refreshQuotas(), let self else { return }
-                try await self.publication.receive(result, from: .quota, since: started, publish: self.publish)
+                try await self.publication.receive(
+                    DashboardUpdate(aggregate: result), from: .quota, since: started, publish: self.publish
+                )
             } catch {
                 // The local quota fallback and usage import remain available.
             }
@@ -327,7 +334,9 @@ final class DashboardStore {
             let result = try await client.rebuildFromLocalData { [weak self] progress in
                 await self?.updateRebuildProgress(progress)
             }
-            try await publication.receive(result, from: .rebuild, since: started, publish: publish)
+            try await publication.receive(
+                DashboardUpdate(aggregate: result), from: .rebuild, since: started, publish: publish
+            )
         } catch {
             guard !Task.isCancelled else { return }
             publication.advanceRevision()
@@ -386,7 +395,9 @@ final class DashboardStore {
         let started = publication.version
         do {
             guard let result = try await client.refreshEarlySources(scope: scope) else { return }
-            try await publication.receive(result, from: .backgroundImport, since: started, publish: publish)
+            try await publication.receive(
+                DashboardUpdate(aggregate: result), from: .backgroundImport, since: started, publish: publish
+            )
         } catch {
             // The normal refresh reports source failures and still tries Codex.
         }
@@ -401,7 +412,7 @@ final class DashboardStore {
                 let result = try await client.backfillHistory()
                 guard let self else { return }
                 try await self.publication.receive(
-                    result, from: .backgroundImport, since: started, publish: self.publish
+                    DashboardUpdate(aggregate: result), from: .backgroundImport, since: started, publish: self.publish
                 )
             } catch {
                 // Foreground state remains authoritative when optional history work fails.
@@ -409,7 +420,8 @@ final class DashboardStore {
         }
     }
 
-    private func publish(_ result: DashboardDataResult) {
+    private func publish(_ update: DashboardUpdate) {
+        let result = update.aggregate
         publication.advanceRevision()
         let resolvedResult: DashboardDataResult
         if case .unsupported = result, let aggregateSnapshot, let sourceSummary {
@@ -434,7 +446,7 @@ final class DashboardStore {
             return
         }
         if selectedChannel != .all {
-            refreshSelectedChannel(clearCurrent: false)
+            refreshSelectedChannel(clearCurrent: false, update: update)
             return
         }
         cancelChannelQuery()

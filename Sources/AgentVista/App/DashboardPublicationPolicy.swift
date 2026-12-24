@@ -46,8 +46,8 @@ final class DashboardPublicationPolicy {
     }
 
     func receive(
-        _ result: DashboardDataResult, from source: Source, since started: Version,
-        publish: (DashboardDataResult) -> Void
+        _ result: DashboardUpdate, from source: Source, since started: Version,
+        publish: (DashboardUpdate) -> Void
     ) async throws {
         guard !Task.isCancelled else { return }
         let canPublish: Bool
@@ -65,11 +65,11 @@ final class DashboardPublicationPolicy {
         }
     }
 
-    func reloadForPreferences(publish: (DashboardDataResult) -> Void) async throws {
+    func reloadForPreferences(publish: (DashboardUpdate) -> Void) async throws {
         try await reload(for: nil, publish: publish)
     }
 
-    private func reload(for source: Source?, publish: (DashboardDataResult) -> Void) async throws {
+    private func reload(for source: Source?, publish: (DashboardUpdate) -> Void) async throws {
         repeat {
             let started = version
             let outcome: Result<DashboardDataResult, Error>
@@ -81,7 +81,7 @@ final class DashboardPublicationPolicy {
             guard !Task.isCancelled else { return }
             if source == .backgroundImport && started.foreground != version.foreground { return }
             if acceptsRead(started) {
-                publish(try outcome.get())
+                publish(DashboardUpdate(aggregate: try outcome.get()))
                 return
             }
             // Preference edits during replay have no independent reader. If an

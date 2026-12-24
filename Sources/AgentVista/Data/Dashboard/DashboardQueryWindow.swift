@@ -68,31 +68,7 @@ struct DashboardQueryWindow {
     }
 }
 
-typealias UsageEventSlice = ArraySlice<StoredUsageQueryRow>
-
-extension ArraySlice where Element == StoredUsageQueryRow {
-    /// The store orders rows by timestamp and fingerprint. Return the first
-    /// index at the cutoff, including all equal timestamps in the next range.
-    func lowerBound(at milliseconds: Int64) -> Index {
-        lowerBound { $0.observedAtMilliseconds < milliseconds }
-    }
-
-    func lowerBound(while precedes: (Element) -> Bool) -> Index {
-        var lower = startIndex
-        var upper = endIndex
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2
-            if precedes(self[middle]) {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
-        }
-        return lower
-    }
-}
-
-/// All periods share the original array. Only the cumulative overview and
+/// All periods share the original event buffers. Only the cumulative overview and
 /// provider summaries use unbounded rows when clocks are ahead of now.
 struct DashboardUsageRows {
     let all: UsageEventSlice
@@ -103,7 +79,11 @@ struct DashboardUsageRows {
     let subscription: UsageEventSlice?
 
     init(_ rows: [StoredUsageQueryRow], window: DashboardQueryWindow) {
-        all = rows[...]
+        self.init(UsageEventSlice(rows), window: window)
+    }
+
+    init(_ rows: UsageEventSlice, window: DashboardQueryWindow) {
+        all = rows
         let history = all[..<all.lowerBound(at: window.end)]
         historical = history
         func since(_ start: Int64) -> UsageEventSlice {

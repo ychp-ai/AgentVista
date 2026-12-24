@@ -64,7 +64,7 @@
 
 ### 3.1 额度与周期概览
 
-当前 [`DashboardWindowLayout`](../../Sources/AgentVista/Features/Dashboard/DashboardView.swift) 将概览固定为 310 pt，左侧额度宽 280 pt；四个主标签都复用这一布局。视觉重心集中在额度环和 Token 构成，用户切换到任务或项目后，可浏览的数据仍然很少。
+当前 [`DashboardWindowLayout`](../../Sources/AgentVista/Features/Dashboard/DashboardWindowLayout.swift) 将概览固定为 310 pt，左侧额度宽 280 pt；四个主标签都复用这一布局。视觉重心集中在额度环和 Token 构成，用户切换到任务或项目后，可浏览的数据仍然很少。
 
 ![920 × 690 pt 的今日任务页面，顶部概览占据大量高度，列表显示约四个完整任务行](../images/layout-audit-20261023/audit-main-todayTasks.png)
 

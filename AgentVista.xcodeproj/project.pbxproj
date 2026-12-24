@@ -16,6 +16,12 @@
 		A00000000000000000000006 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000008 /* DesignSystem.swift */; };
 		A00000000000000000000007 /* MenuBarPopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000009 /* MenuBarPopoverView.swift */; };
 		A00000000000000000000008 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000010 /* DashboardView.swift */; };
+		D40000000000000000000030 /* DashboardAnalyticsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000030 /* DashboardAnalyticsPanel.swift */; };
+		D40000000000000000000029 /* DashboardOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000029 /* DashboardOverview.swift */; };
+		D40000000000000000000028 /* DashboardQuotaSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000028 /* DashboardQuotaSection.swift */; };
+		D40000000000000000000027 /* DashboardQuotaPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000027 /* DashboardQuotaPresentation.swift */; };
+		D40000000000000000000026 /* DashboardLoadingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000026 /* DashboardLoadingView.swift */; };
+		D40000000000000000000025 /* DashboardWindowLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000025 /* DashboardWindowLayout.swift */; };
 		A00000000000000000000036 /* UsageCalendarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000036 /* UsageCalendarPanel.swift */; };
 		A00000000000000000000056 /* UsageCalendarModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000056 /* UsageCalendarModel.swift */; };
 		A00000000000000000000091 /* DailyUsageHoverCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000091 /* DailyUsageHoverCard.swift */; };
@@ -64,10 +70,14 @@
 		A00000000000000000000023 /* CodexSourceDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000023 /* CodexSourceDiscovery.swift */; };
 		A00000000000000000000024 /* IncrementalJSONLReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000024 /* IncrementalJSONLReader.swift */; };
 		A00000000000000000000025 /* CodexImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000025 /* CodexImporter.swift */; };
+		D40000000000000000000024 /* CodexRolloutImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000024 /* CodexRolloutImporter.swift */; };
+		D40000000000000000000023 /* CodexWorkspaceBindingRepair.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000023 /* CodexWorkspaceBindingRepair.swift */; };
+		D40000000000000000000022 /* CodexWorkspaceResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000022 /* CodexWorkspaceResolver.swift */; };
 		A000000000000000000000A3 /* AntigravityImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A3 /* AntigravityImporterTests.swift */; };
 		A00000000000000000000026 /* CodexImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000026 /* CodexImporterTests.swift */; };
 		A00000000000000000000027 /* DashboardQueryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000027 /* DashboardQueryService.swift */; };
 		D40000000000000000000020 /* DashboardUsageHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000020 /* DashboardUsageHistory.swift */; };
+		D40000000000000000000021 /* UsageEventSlice.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000021 /* UsageEventSlice.swift */; };
 		A000000000000000000000C0 /* AntigravityQuotaSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C0 /* AntigravityQuotaSource.swift */; };
 		A000000000000000000000C1 /* AntigravityUsageSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C1 /* AntigravityUsageSource.swift */; };
 		A000000000000000000000C2 /* CodexReplyTraceReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000C2 /* CodexReplyTraceReader.swift */; };
@@ -145,6 +155,12 @@
 		B00000000000000000000008 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/DesignSystem.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000009 /* MenuBarPopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/MenuBar/MenuBarPopoverView.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000010 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DashboardView.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000030 /* DashboardAnalyticsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DashboardAnalyticsPanel.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000029 /* DashboardOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DashboardOverview.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000028 /* DashboardQuotaSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DashboardQuotaSection.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000027 /* DashboardQuotaPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DashboardQuotaPresentation.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000026 /* DashboardLoadingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DashboardLoadingView.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000025 /* DashboardWindowLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DashboardWindowLayout.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000036 /* UsageCalendarPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/UsageCalendarPanel.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000056 /* UsageCalendarModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/UsageCalendarModel.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000091 /* DailyUsageHoverCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DailyUsageHoverCard.swift; sourceTree = SOURCE_ROOT; };
@@ -194,10 +210,14 @@
 		B00000000000000000000023 /* CodexSourceDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexSourceDiscovery.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000024 /* IncrementalJSONLReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/IncrementalJSONLReader.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000025 /* CodexImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexImporter.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000024 /* CodexRolloutImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexRolloutImporter.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000023 /* CodexWorkspaceBindingRepair.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexWorkspaceBindingRepair.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000022 /* CodexWorkspaceResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexWorkspaceResolver.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000A3 /* AntigravityImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/AntigravityImporterTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000026 /* CodexImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/CodexImporterTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000027 /* DashboardQueryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift; sourceTree = SOURCE_ROOT; };
 		D50000000000000000000020 /* DashboardUsageHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/DashboardUsageHistory.swift; sourceTree = SOURCE_ROOT; };
+		D50000000000000000000021 /* UsageEventSlice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Dashboard/UsageEventSlice.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000C0 /* AntigravityQuotaSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Antigravity/AntigravityQuotaSource.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000C1 /* AntigravityUsageSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Antigravity/AntigravityUsageSource.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000C2 /* CodexReplyTraceReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexReplyTraceReader.swift; sourceTree = SOURCE_ROOT; };
@@ -299,6 +319,12 @@
 				B00000000000000000000008 /* DesignSystem.swift */,
 				B00000000000000000000009 /* MenuBarPopoverView.swift */,
 				B00000000000000000000010 /* DashboardView.swift */,
+				D50000000000000000000030 /* DashboardAnalyticsPanel.swift */,
+				D50000000000000000000029 /* DashboardOverview.swift */,
+				D50000000000000000000028 /* DashboardQuotaSection.swift */,
+				D50000000000000000000027 /* DashboardQuotaPresentation.swift */,
+				D50000000000000000000026 /* DashboardLoadingView.swift */,
+				D50000000000000000000025 /* DashboardWindowLayout.swift */,
 				B00000000000000000000055 /* UsageTrendChart.swift */,
 				B00000000000000000000036 /* UsageCalendarPanel.swift */,
 				B00000000000000000000056 /* UsageCalendarModel.swift */,
@@ -350,9 +376,13 @@
 				B0000000000000000000009E /* Zstd-LICENSE */,
 				B00000000000000000000024 /* IncrementalJSONLReader.swift */,
 				B00000000000000000000025 /* CodexImporter.swift */,
+				D50000000000000000000024 /* CodexRolloutImporter.swift */,
+				D50000000000000000000023 /* CodexWorkspaceBindingRepair.swift */,
+				D50000000000000000000022 /* CodexWorkspaceResolver.swift */,
 				B0000000000000000000009F /* ForkUsageDeduplicator.swift */,
 				B00000000000000000000027 /* DashboardQueryService.swift */,
 				D50000000000000000000020 /* DashboardUsageHistory.swift */,
+				D50000000000000000000021 /* UsageEventSlice.swift */,
 				B000000000000000000000C0 /* AntigravityQuotaSource.swift */,
 				B000000000000000000000C1 /* AntigravityUsageSource.swift */,
 				B000000000000000000000C2 /* CodexReplyTraceReader.swift */,
@@ -534,6 +564,12 @@
 				A00000000000000000000006 /* DesignSystem.swift in Sources */,
 				A00000000000000000000007 /* MenuBarPopoverView.swift in Sources */,
 				A00000000000000000000008 /* DashboardView.swift in Sources */,
+				D40000000000000000000030 /* DashboardAnalyticsPanel.swift in Sources */,
+				D40000000000000000000029 /* DashboardOverview.swift in Sources */,
+				D40000000000000000000028 /* DashboardQuotaSection.swift in Sources */,
+				D40000000000000000000027 /* DashboardQuotaPresentation.swift in Sources */,
+				D40000000000000000000026 /* DashboardLoadingView.swift in Sources */,
+				D40000000000000000000025 /* DashboardWindowLayout.swift in Sources */,
 				A00000000000000000000055 /* UsageTrendChart.swift in Sources */,
 				A00000000000000000000036 /* UsageCalendarPanel.swift in Sources */,
 				A00000000000000000000056 /* UsageCalendarModel.swift in Sources */,
@@ -584,9 +620,13 @@
 				A0000000000000000000009D /* zstddeclib.c in Sources */,
 				A00000000000000000000024 /* IncrementalJSONLReader.swift in Sources */,
 				A00000000000000000000025 /* CodexImporter.swift in Sources */,
+				D40000000000000000000024 /* CodexRolloutImporter.swift in Sources */,
+				D40000000000000000000023 /* CodexWorkspaceBindingRepair.swift in Sources */,
+				D40000000000000000000022 /* CodexWorkspaceResolver.swift in Sources */,
 				A0000000000000000000009F /* ForkUsageDeduplicator.swift in Sources */,
 				A00000000000000000000027 /* DashboardQueryService.swift in Sources */,
 				D40000000000000000000020 /* DashboardUsageHistory.swift in Sources */,
+				D40000000000000000000021 /* UsageEventSlice.swift in Sources */,
 				A000000000000000000000C0 /* AntigravityQuotaSource.swift in Sources */,
 				A000000000000000000000C1 /* AntigravityUsageSource.swift in Sources */,
 				A000000000000000000000C2 /* CodexReplyTraceReader.swift in Sources */,

@@ -57,7 +57,7 @@ struct UsageTrendAnalysis {
         rows: UsageEventSlice,
         consumption: QuotaConsumption
     ) throws -> PeriodUsage {
-        let aggregate = try UsageAggregate(rows: rows)
+        let aggregate = try rows.totals().aggregate()
         return PeriodUsage(
             id: id,
             title: title,
@@ -102,7 +102,7 @@ struct UsageTrendAnalysis {
             guard let year = components.year, let month = components.month, let dayNumber = components.day else {
                 throw DashboardQueryError.invalidCalendarBoundary
             }
-            let (aggregate, models) = try consume(&remaining, before: next, context: "daily")
+            let (aggregate, models) = try consume(&remaining, before: next)
             result.append(DailyUsage(
                 id: String(format: "%04d-%02d-%02d", year, month, dayNumber),
                 day: String(format: "%d/%d", month, dayNumber),
@@ -150,7 +150,7 @@ struct UsageTrendAnalysis {
             ), end > start else {
                 break
             }
-            let (aggregate, models) = try consume(&remaining, before: end, context: "subscriptionCycle")
+            let (aggregate, models) = try consume(&remaining, before: end)
             result.append(DailyUsage(
                 id: subscriptionCycleID(for: start, calendar: calendar),
                 day: subscriptionCycleLabel(start: start, end: end, calendar: calendar),
@@ -174,8 +174,7 @@ struct UsageTrendAnalysis {
     /// the raw totals for identical rows, never the label or quota attribution.
     private func consume(
         _ remaining: inout UsageEventSlice,
-        before end: Date,
-        context: String
+        before end: Date
     ) throws -> (UsageAggregate, ModelUsageRanking) {
         let upper = remaining.lowerBound {
             Date(timeIntervalSince1970: Double($0.observedAtMilliseconds) / 1_000) < end
@@ -184,13 +183,8 @@ struct UsageTrendAnalysis {
         remaining = remaining[upper...]
         if let totals = history?.trendTotals(for: rows.indices) { return totals }
 
-        var aggregate = UsageAggregate()
-        var models: [String: UsageAggregate] = [:]
-        for row in rows {
-            try aggregate.add(row, context: context)
-            try models[row.model, default: UsageAggregate()].add(row, context: context)
-        }
-        let totals = (aggregate, ModelUsageAnalysis.modelRanking(from: models, overall: aggregate.total))
+        let counts = try rows.totals()
+        let totals = try (counts.aggregate(), counts.ranking())
         history?.saveTrendTotals(totals, for: rows.indices)
         return totals
     }

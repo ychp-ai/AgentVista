@@ -52,8 +52,8 @@
 
 ### 数据流与入口
 
-1. `CodexImporter` 处理本地累计快照和周额度。`AntigravityImporter` 读取会话日志中的单步用量。二者通过 `UsageStore` 保存事件、聚合和检查点。
-2. `LiveDashboardDataClient` 通过 `UsageSources` 串行调度渠道导入。`DashboardReader` 在独立只读连接上准备一份已提交的快照，汇总时按日期修订号更新用量明细。`DashboardReadSnapshot` 在内存中分析，让汇总和单渠道查询能交错执行。`AntigravityQuotaSource` 独立获取 AGY CLI 观测，必要时读取 Orca 默认额度记录。这些额度记录只在内存中使用。
+1. `CodexImporter` 调度工作区同步、历史绑定修复和文件导入。`CodexRolloutImporter` 处理单文件的累计快照和周额度。`AntigravityImporter` 读取会话日志中的单步用量。二者通过 `UsageStore` 保存事件、聚合和检查点。
+2. `LiveDashboardDataClient` 通过 `UsageSources` 串行调度渠道导入。`DashboardReader` 在独立只读连接上准备一份已提交的快照，汇总时按日期修订号替换有变化的日期块。`DashboardReadSnapshot` 在读事务外分析额度、排行和趋势。普通前台刷新通过 `DashboardUpdate` 让当前选中的单渠道复用汇总输入。`AntigravityQuotaSource` 独立获取 AGY CLI 观测，必要时读取 Orca 默认额度记录。这些额度记录只在内存中使用。
 3. `DashboardRefreshCoordinator` 合并刷新请求并安排重建顺序。`DashboardPublicationPolicy` 判断异步结果能否使用，必要时按最新设置重读已入库的数据。`DashboardStore` 向菜单栏、看板与设置发布共享状态。渠道选择只改变查询范围，Codex 周额度提醒始终读取汇总快照。
 4. 用户打开调用链时，`ReplyTraceService` 按线程标识选择来源。节点正文在用户打开「输入 / 输出」后单独读取，不写入统计库。
 
@@ -66,7 +66,8 @@
 | 增量文件读取 | `Sources/AgentVista/Data/Codex/IncrementalJSONLReader.swift` |
 | 隐私白名单解码 | `Sources/AgentVista/Data/Codex/CodexEventDecoder.swift` |
 | Token 增量口径 | `Sources/AgentVista/Data/Codex/UsageAccumulator.swift` |
-| Codex 导入与分叉去重 | `Sources/AgentVista/Data/Codex/CodexImporter.swift`、`ForkUsageDeduplicator.swift` |
+| Codex 导入与分叉去重 | `Sources/AgentVista/Data/Codex/CodexImporter.swift`、`CodexRolloutImporter.swift`、`ForkUsageDeduplicator.swift` |
+| Codex 工作区同步与按文件修复历史绑定 | `CodexWorkspaceResolver.swift`、`CodexWorkspaceBindingRepair.swift` |
 | Antigravity 来源与索引 | `Sources/AgentVista/Data/Antigravity/AntigravitySourceDiscovery.swift`、`AntigravityIndexReader.swift` |
 | Antigravity 解码与导入 | `Sources/AgentVista/Data/Antigravity/AntigravityEventDecoder.swift`、`AntigravityImporter.swift` |
 | Antigravity 额度与模型 | `Sources/AgentVista/Data/Antigravity/AntigravityCLIQuotaReader.swift`、`OrcaQuotaReader.swift` |
@@ -78,10 +79,13 @@
 | 工作区与来源状态 | `UsageStore+Workspaces.swift`、`UsageStore+SourceStatus.swift` |
 | 持久化记录与行解码 | `UsageRecords.swift`、`SQLiteRow.swift` |
 | 看板快照与时间边界 | `Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift`、`DashboardQueryWindow.swift` |
-| 全量查询历史明细与计算复用 | `Sources/AgentVista/Data/Dashboard/DashboardUsageHistory.swift` |
+| 全量查询历史明细与计算复用 | `Sources/AgentVista/Data/Dashboard/DashboardUsageHistory.swift`、`UsageEventSlice.swift`、`UsageAggregate.swift` |
 | 项目与回复分析 | `WorkspaceUsageQuery.swift`、`WorkspaceIdentityResolver.swift`、`WorkspaceUsageAnalysis.swift`、`ReplyAnalysis.swift` |
 | 模型、趋势、活动与额度 | `ModelUsageAnalysis.swift`、`UsageTrendAnalysis.swift`、`ActivityRankingQuery.swift`、`DashboardQuotaAnalysis.swift` |
 | 模型价格规则 | `Sources/AgentVista/Support/ModelPricing.swift` |
+| 详细看板与窗口尺寸 | `Sources/AgentVista/Features/Dashboard/DashboardView.swift`、`DashboardWindowLayout.swift` |
+| 看板概览、加载与分析标签 | `DashboardOverview.swift`、`DashboardLoadingView.swift`、`DashboardAnalyticsPanel.swift` |
+| 额度分组与显示规则 | `DashboardQuotaPresentation.swift`、`DashboardQuotaSection.swift` |
 | 模型用量界面 | `Sources/AgentVista/Features/Dashboard/ModelUsagePanel.swift` |
 | 项目详情界面 | `Sources/AgentVista/Features/Dashboard/ProjectDetailView.swift` |
 | 项目详情与外置悬浮窗口 | `Sources/AgentVista/Features/Dashboard/ProjectDetailWindowController.swift` |
@@ -90,7 +94,7 @@
 | 共享状态与结果发布 | `Sources/AgentVista/App/DashboardStore.swift` |
 | 启动、定时刷新与重建调度 | `Sources/AgentVista/App/DashboardRefreshCoordinator.swift` |
 | 异步结果失效与补查 | `Sources/AgentVista/App/DashboardPublicationPolicy.swift` |
-| 单渠道缓存与启动预热 | `Sources/AgentVista/App/DashboardChannelCache.swift` 管理时效、版本、额度过期与预热任务。`Data/Providers/DashboardReader.swift` 中的 `DashboardReadSnapshot` 负责启动计算 |
+| 单渠道缓存与启动预热 | `Sources/AgentVista/App/DashboardChannelCache.swift` 管理时效、版本、额度过期与预热任务。`Data/Providers/DashboardReader.swift` 中的 `DashboardReadSnapshot` 负责启动预热和普通前台刷新时的按需计算 |
 
 ## 3. 测试 `Tests/AgentVistaTests/`
 
@@ -101,8 +105,8 @@
 - `CodexEventDecoderTests`：事件白名单、字段兼容和隐私边界。
 - `IncrementalJSONLReaderTests`：追加、半行、分块、截断、替换、只读索引兼容和任务名安全回退。
 - `UsageAccumulatorTests`：累计值转增量、回退分段和 Token 分类。
-- `CodexImporterTests`、`UsageStoreTests`：导入幂等、事务、检查点、重建进度、数据库迁移、项目配置同步及历史根集合绑定修复。
-- `DashboardQueryBenchmark` 使用临时 SQLite 合成数据按需测量[全量查询与增量复用](TECHNICAL_ARCHIVE.md#171-全量查询基准)、[重启后首次切换渠道](TECHNICAL_ARCHIVE.md#172-重启后首次切换渠道)、[导入期间的无缓存查询](TECHNICAL_ARCHIVE.md#173-导入期间的无缓存查询)和[汇总与单渠道并发查询](TECHNICAL_ARCHIVE.md#174-汇总与单渠道并发查询)。
+- `CodexImporterTests`、`UsageStoreTests`：导入幂等、事务、检查点、重建进度、数据库迁移、项目配置同步、按来源和文件筛选候选、配置变化后的历史根集合绑定修复。
+- `DashboardQueryBenchmark` 使用临时 SQLite 合成数据按需测量[全量查询与增量复用](TECHNICAL_ARCHIVE.md#171-全量查询基准)、[重启后首次切换渠道](TECHNICAL_ARCHIVE.md#172-重启后首次切换渠道)、[导入期间的无缓存查询](TECHNICAL_ARCHIVE.md#173-导入期间的无缓存查询)、[汇总与单渠道并发查询](TECHNICAL_ARCHIVE.md#174-汇总与单渠道并发查询)和[单渠道刷新与工作区修复](TECHNICAL_ARCHIVE.md#175-单渠道刷新与工作区修复)。
 - `DashboardQueryServiceTests`、`SessionQueryServiceTests`：周期统计、额度、活动/工作区/模型排行、同目录跨工作区归属、归档工作区名称、Git worktree 合并、推测工作区回退、Guardian 指标过滤、任务排序、回复 Token 与 Skill / 工具归属、费用估算和会话查询。
 - `AntigravityImporterTests` 覆盖三类来源发现、索引只读访问、单步计数、文件替换和项目归属修复。
 - `DashboardStoreTests.swift` 中的 `DashboardChannelCacheTests` 覆盖缓存时间边界与首次读取失效。`DashboardStoreTests` 覆盖双渠道筛选、预热取消、自动刷新启停、并发刷新合并、重建等待顺序，以及偏好、额度与导入交错时的补查和过期结果丢弃。

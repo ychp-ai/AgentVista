@@ -360,6 +360,14 @@ final class CodexImporterTests: XCTestCase {
     }
 
     func testRefreshBindsHistoricalUsageAfterRepositoryIdentityChanges() async throws {
+        try await checkHistoricalBindingAfterIdentityChange(warmBeforeConfiguration: false)
+    }
+
+    func testHistoricalBindingRechecksUnchangedFileWhenConfigurationAppears() async throws {
+        try await checkHistoricalBindingAfterIdentityChange(warmBeforeConfiguration: true)
+    }
+
+    private func checkHistoricalBindingAfterIdentityChange(warmBeforeConfiguration: Bool) async throws {
         let roots = ["/synthetic/public-project", "/synthetic/private-project"]
         let fixture = try CodexFixture.make(events: [
             .sessionCLI,
@@ -378,8 +386,6 @@ final class CodexImporterTests: XCTestCase {
         let originalUsage = try XCTUnwrap(store.usageEvents().first)
         let fileID = try XCTUnwrap(imported.discoveredFileIDs?.first)
         let originalOffset = try store.fileCheckpoint(fileID: fileID)?.committedOffset
-        try Data(#"{"local-projects":{"project-a":{"name":"Two directories","rootPaths":["/synthetic/public-project","/synthetic/private-project"],"updatedAt":2000}}}"#.utf8)
-            .write(to: fixture.codexRoot.appending(path: ".codex-global-state.json"))
         let restartedImporter = CodexImporter(
             rootURL: fixture.codexRoot, store: store,
             repositoryResolver: MappingRepositoryIdentityResolver(repositoryIDs: [
@@ -387,6 +393,15 @@ final class CodexImporterTests: XCTestCase {
             ])
         )
 
+        if warmBeforeConfiguration {
+            for _ in 0..<2 {
+                let result = await restartedImporter.refresh(scope: .foreground)
+                XCTAssertTrue(result.isSuccessful)
+                XCTAssertTrue(try store.boundWorkspaceIDs().isEmpty)
+            }
+        }
+        try Data(#"{"local-projects":{"project-a":{"name":"Two directories","rootPaths":["/synthetic/public-project","/synthetic/private-project"],"updatedAt":2000}}}"#.utf8)
+            .write(to: fixture.codexRoot.appending(path: ".codex-global-state.json"))
         let refreshed = await restartedImporter.refresh(scope: .foreground)
         let entry = try XCTUnwrap(DashboardQueryService(store: store)
             .snapshot(now: Date(timeIntervalSince1970: 2_000_000_000), calendar: .current)

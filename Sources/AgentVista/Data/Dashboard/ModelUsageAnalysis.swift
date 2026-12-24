@@ -2,43 +2,34 @@ import Foundation
 
 enum ModelUsageAnalysis {
     static func rankings(for rows: DashboardUsageRows) throws -> ModelUsageSnapshot {
-        ModelUsageSnapshot(
-            today: try modelRanking(from: rows.today),
-            sevenDays: try modelRanking(from: rows.sevenDays),
-            thirtyDays: try modelRanking(from: rows.thirtyDays),
-            subscriptionCycle: try modelRanking(from: rows.subscription ?? []),
-            allTime: try modelRanking(from: rows.historical)
+        try ModelUsageSnapshot(
+            today: rows.today.totals().ranking(),
+            sevenDays: rows.sevenDays.totals().ranking(),
+            thirtyDays: rows.thirtyDays.totals().ranking(),
+            subscriptionCycle: rows.subscription?.totals().ranking() ?? .empty,
+            allTime: rows.historical.totals().ranking()
         )
     }
 
     static func providerSummaries(for rows: DashboardUsageRows) throws -> [ProviderUsageSummary] {
-        try UsageProvider.allCases.compactMap { provider in
-            let all = rows.all.lazy.filter { $0.provider == provider }
-            guard !all.isEmpty else { return nil }
-            func total(_ rows: UsageEventSlice) throws -> Int {
-                var sum: Int64 = 0
-                for row in rows where row.provider == provider {
-                    sum = try checkedAdd(sum, row.totalTokens, context: "provider.total")
-                }
-                return Int(clamping: sum)
+        let all = try rows.all.totals()
+        let today = try rows.today.totals()
+        let week = try rows.sevenDays.totals()
+        let month = try rows.thirtyDays.totals()
+        let subscription = try rows.subscription?.totals()
+        return try UsageProvider.allCases.compactMap { provider in
+            guard let models = all.providers[provider] else { return nil }
+            func total(_ counts: UsageTotals) throws -> Int {
+                try Int(clamping: counts.aggregate(for: provider).total)
             }
-            let pricing = try modelRanking(from: all)
-            return try ProviderUsageSummary(provider: provider, todayTokens: total(rows.today),
-                sevenDayTokens: total(rows.sevenDays), thirtyDayTokens: total(rows.thirtyDays),
-                subscriptionCycleTokens: rows.subscription.map { try total($0) }, allTimeTokens: pricing.totalTokens,
-                estimatedCostUSD: pricing.estimatedCostUSD,
-                referencePricedModelCount: pricing.referencePricedModelCount)
+            let pricing = try modelRanking(from: models, overall: all.aggregate(for: provider).total)
+            return try ProviderUsageSummary(
+                provider: provider, todayTokens: total(today), sevenDayTokens: total(week),
+                thirtyDayTokens: total(month), subscriptionCycleTokens: subscription.map(total),
+                allTimeTokens: pricing.totalTokens, estimatedCostUSD: pricing.estimatedCostUSD,
+                referencePricedModelCount: pricing.referencePricedModelCount
+            )
         }
-    }
-
-    static func modelRanking(from rows: some Sequence<StoredUsageQueryRow>) throws -> ModelUsageRanking {
-        var totals: [String: UsageAggregate] = [:]
-        var overall: Int64 = 0
-        for row in rows {
-            try totals[row.model, default: UsageAggregate()].add(row, context: "model.\(row.model)")
-            overall = try checkedAdd(overall, row.totalTokens, context: "models.total")
-        }
-        return modelRanking(from: totals, overall: overall)
     }
 
     static func modelRanking(from totals: [String: UsageAggregate], overall: Int64) -> ModelUsageRanking {

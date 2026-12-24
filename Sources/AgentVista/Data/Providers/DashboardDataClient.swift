@@ -26,6 +26,15 @@ enum DashboardDataResult: Sendable {
     case unsupported(String)
 }
 
+/// A projection belongs only to this publication. The store never caches the
+/// captured query with its visible snapshot or uses it for later selections.
+typealias DashboardChannelProjection = @Sendable (UsageChannel) async throws -> DashboardDataResult
+
+struct DashboardUpdate: Sendable {
+    let aggregate: DashboardDataResult
+    var project: DashboardChannelProjection?
+}
+
 struct InitialDashboardData: Sendable {
     let aggregate: DashboardDataResult
     let channels: [UsageChannel: Task<DashboardSnapshot?, Never>]
@@ -38,6 +47,7 @@ protocol DashboardDataClient: Sendable {
     func refreshEarlySources(scope: ImportScope) async throws -> DashboardDataResult?
     func refreshQuotas() async throws -> DashboardDataResult?
     func refreshUsage() async throws -> DashboardDataResult
+    func refreshForDisplay() async throws -> DashboardUpdate
     func backfillHistory() async throws -> DashboardDataResult
     func rebuildFromLocalData(
         progress: @escaping ImportProgressHandler
@@ -45,6 +55,10 @@ protocol DashboardDataClient: Sendable {
 }
 
 extension DashboardDataClient {
+    func refreshForDisplay() async throws -> DashboardUpdate {
+        DashboardUpdate(aggregate: try await refreshUsage())
+    }
+
     func loadInitial() async throws -> InitialDashboardData {
         InitialDashboardData(aggregate: try await loadCached(), channels: [:])
     }

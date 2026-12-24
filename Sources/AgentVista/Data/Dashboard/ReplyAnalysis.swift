@@ -51,7 +51,7 @@ struct ReplyAnalysis {
         )
     }
 
-    func latestReplyOutputRate(from rows: UsageEventSlice) throws -> OutputTokenRate? {
+    func latestReplyOutputRate(from rows: ArraySlice<StoredUsageQueryRow>) throws -> OutputTokenRate? {
         try Self.latestReplyOutputRate(
             from: rows, lifecycleFacts: lifecycle, replyAttribution: attribution, threadTitlesByThreadID: titles
         )
@@ -165,7 +165,7 @@ struct ReplyAnalysis {
     }
 
     private static func latestReplyOutputRate(
-        from rows: UsageEventSlice,
+        from rows: ArraySlice<StoredUsageQueryRow>,
         lifecycleFacts: [ThreadTurnKey: TurnLifecycleFact],
         replyAttribution: ThreadReplyAttributionResolver,
         threadTitlesByThreadID: [String: String]

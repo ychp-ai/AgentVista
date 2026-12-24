@@ -191,7 +191,10 @@ final class UsageStoreTests: XCTestCase {
             channel: .codex, metadata: metadata
         )
         try store.commit(providerBatch(.codex, id: "new", total: 400))
-        let preparedCodex = try prepared.startupSnapshot(for: .codex)
+        XCTAssertFalse(prepared.quotaQuery.isResolved)
+        try store.database.execute(sql: "DELETE FROM quota_snapshots")
+        let preparedCodex = try prepared.channelSnapshot(for: .codex)
+        XCTAssertTrue(prepared.quotaQuery.isResolved)
         XCTAssertEqual(preparedCodex.channel, .codex)
         XCTAssertEqual(preparedCodex.totalTokens, 100)
         XCTAssertEqual(preparedCodex.workspaceUsage, expected.workspaceUsage)
@@ -236,7 +239,7 @@ final class UsageStoreTests: XCTestCase {
             now: now, calendar: UsageCalendar.utc, firstSubscriptionDate: .init(timeIntervalSince1970: 1),
             channel: .antigravity, antigravityQuotas: quotas, antigravityPlanInference: plan, metadata: metadata
         )
-        let actual = try query.startupSnapshot(for: .antigravity)
+        let actual = try query.channelSnapshot(for: .antigravity)
         XCTAssertEqual(actual.channel, .antigravity)
         XCTAssertEqual(actual.planName, expected.planName)
         XCTAssertEqual(actual.antigravityPlanInference, plan)
@@ -255,7 +258,29 @@ final class UsageStoreTests: XCTestCase {
         try database.execute(sql: "UPDATE quota_snapshots SET resets_at_ms = 3500000 WHERE provider = 'codex'")
         let expired = try prepare()
         XCTAssertEqual(try expired.snapshot().issues, [.expiredQuota(id: "7d")])
-        XCTAssertTrue(try expired.startupSnapshot(for: .antigravity).issues.isEmpty)
+        XCTAssertTrue(try expired.channelSnapshot(for: .antigravity).issues.isEmpty)
+    }
+
+    func testBindingCandidatesRequireDiscoveredCodexFilesAndExcludeBoundWorkspaces() throws {
+        let url = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "wanted", total: 10))
+        try store.commit(providerBatch(.codex, id: "absent", total: 20))
+        try store.commit(providerBatch(.antigravity, id: "other", total: 30))
+        try store.database.execute(sql: """
+            UPDATE usage_events SET workspace_id = 'project', workspace_is_inferred = 0, turn_id = 'turn'
+            """)
+        XCTAssertTrue(try store.unboundCodexWorkspaceUsage(fileIDs: []).isEmpty)
+        var files = Set((0..<801).map { "empty-\($0)" })
+        files.formUnion(["wanted", "other"])
+        let candidates = try store.unboundCodexWorkspaceUsage(fileIDs: files)
+        XCTAssertEqual(candidates.map(\.sourceFileID), ["wanted"])
+        try store.upsertWorkspaceConfiguration(
+            .init(id: "config", name: "Project", directories: [], updatedAtMilliseconds: 1),
+            matchingWorkspaceIDs: ["project"], isCurrent: true
+        )
+        XCTAssertTrue(try store.unboundCodexWorkspaceUsage(fileIDs: files).isEmpty)
     }
 
     func testChannelFilteringKeepsUsageAndSharedQuotasInTheirCorrectScopes() throws {

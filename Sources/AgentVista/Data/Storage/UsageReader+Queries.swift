@@ -207,6 +207,19 @@ extension UsageReader {
         toMilliseconds: Int64? = nil,
         channel: UsageChannel = .all
     ) throws -> [StoredUsageQueryRow] {
+        var result: [StoredUsageQueryRow] = []
+        try forEachUsageEvent(fromMilliseconds: fromMilliseconds, toMilliseconds: toMilliseconds, channel: channel) {
+            result.append($0)
+        }
+        return result
+    }
+
+    func forEachUsageEvent(
+        fromMilliseconds: Int64? = nil,
+        toMilliseconds: Int64? = nil,
+        channel: UsageChannel = .all,
+        visit: (StoredUsageQueryRow) throws -> Void
+    ) throws {
         var predicates: [String] = []
         var bindings: [SQLiteValue] = []
         appendChannelPredicates(channel, predicates: &predicates, bindings: &bindings)
@@ -219,7 +232,7 @@ extension UsageReader {
             bindings.append(.integer(toMilliseconds))
         }
         let whereClause = predicates.isEmpty ? "" : " WHERE \(predicates.joined(separator: " AND "))"
-        return try database.mapQuery(
+        try database.forEachRow(
             sql: """
             SELECT fingerprint, provider, source_kind, observed_at_ms, thread_id, turn_id, model, plan, plan_raw, plan_is_inferred,
                    uncached_input_tokens, cached_input_tokens, visible_output_tokens,
@@ -231,7 +244,7 @@ extension UsageReader {
             bindings: bindings
         ) { values in
             let row = SQLiteRow(table: "usage_events", values: values)
-            return StoredUsageQueryRow(
+            try visit(StoredUsageQueryRow(
                 fingerprint: try row.requiredString("fingerprint"),
                 provider: try row.requiredEnum("provider", as: UsageProvider.self),
                 observedAtMilliseconds: try row.requiredInt64("observed_at_ms"),
@@ -247,7 +260,8 @@ extension UsageReader {
                 project: try projectIdentity(from: row) ?? .unknown,
                 workspace: try workspaceIdentity(from: row) ?? .unknown,
                 sourceKind: try row.requiredEnum("source_kind", as: UsageSourceKind.self)
-            )
+            ))
+            return true
         }
     }
 

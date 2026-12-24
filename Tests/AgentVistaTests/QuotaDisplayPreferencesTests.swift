@@ -288,6 +288,36 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
         XCTAssertTrue(MenuBarQuotaGroup.groups(channel: .noneSelected, quotas: quotas).isEmpty)
     }
 
+    func testDashboardQuotaPresentationSharesPreferencesMissingWindowsAndPlanLabels() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let snapshot = DashboardSnapshot(
+            planName: "Plus", updatedText: "", periods: [],
+            quotas: [
+                QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.8, resetText: ""),
+                QuotaSnapshot(id: "agy-5h", title: "5 小时", remaining: 0.6, resetText: "",
+                              provider: .antigravity, window: .fiveHour)
+            ],
+            models: [], dailyUsage: []
+        )
+        func display(_ fiveHour: Bool, _ weekly: Bool) -> DashboardQuotaPresentation {
+            DashboardQuotaPresentation(
+                snapshot: snapshot, showsFiveHour: fiveHour, showsWeekly: weekly, antigravityPlan: .pro
+            )
+        }
+        let all = display(true, true)
+        XCTAssertEqual(all.groups.map(\.provider), [.codex, .antigravity])
+        XCTAssertEqual(all.missingWeeklyText, "AGY 7d 暂无额度数据")
+        XCTAssertFalse(all.showsIdentity)
+        XCTAssertEqual(all.title(for: .codex, at: now), "Codex · Plus")
+        XCTAssertEqual(all.title(for: .antigravity, at: now),
+                       AntigravityPlanPreference.pro.providerLabel("Antigravity", inference: nil, at: now))
+        XCTAssertEqual(display(false, true).visibleQuotas.map(\.id), ["7d"])
+        XCTAssertNil(display(true, false).missingWeeklyText)
+        let hidden = display(false, false)
+        XCTAssertTrue(hidden.visibleQuotas.isEmpty)
+        XCTAssertEqual(hidden.unavailableText, "额度显示已关闭")
+    }
+
     func testDashboardQuotaGroupsPreserveProvidersWindowsAndOverflowDetails() {
         let quotas = [
             QuotaSnapshot(id: "agy-gemini-5h", title: "5 小时", remaining: 0.6, resetText: "稍后",

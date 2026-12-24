@@ -4,57 +4,54 @@ import os
 /// One aggregate history per reader. Replacing a day never mutates a prepared
 /// query still being analyzed, including the two startup channel projections.
 struct DashboardUsageHistory {
-    let events: [StoredUsageQueryRow]
+    let events: UsageEventSlice
     private let revisions: [Int64: Int64]
     let analysis: DashboardHistoryAnalysis
 
-    private init(
-        events: [StoredUsageQueryRow], revisions: [Int64: Int64],
-        analysis: DashboardHistoryAnalysis = DashboardHistoryAnalysis()
-    ) {
-        self.events = events
-        self.revisions = revisions
-        self.analysis = analysis
+    private static func dayStart(_ timestamp: Int64) -> Int64 {
+        // Mirror the v20 trigger, including timestamps before the Unix epoch.
+        timestamp < 0 ? Int64.min : timestamp / 86_400_000 * 86_400_000
     }
 
     static func read(store: UsageReader, previous: Self?) throws -> Self {
         let revisions = try store.usageDayRevisions()
-        guard let previous else {
-            return try Self(events: store.usageEvents(), revisions: revisions)
+        if let previous, previous.revisions == revisions { return previous }
+        if let previous, previous.revisions.keys.allSatisfy({ revisions[$0] != nil }) {
+            let changed = revisions.keys.filter { previous.revisions[$0] != revisions[$0] }
+            if let first = changed.min(), changed.count <= 8 {
+                // Copy one reference per retained day, even when an earlier
+                // backfill shifts every subsequent row's flat index.
+                var days: [Int64: UsageEventSlice.Block] = [:]
+                for block in previous.events.blocks {
+                    days[dayStart(block.rows[0].observedAtMilliseconds)] = block
+                }
+                for day in changed {
+                    try Task.checkCancellation()
+                    let rows = try store.usageEvents(fromMilliseconds: day, toMilliseconds: endOfDay(day))
+                    days[day] = UsageEventSlice.Block(rows: rows)
+                }
+                let prefix = previous.events.lowerBound(at: first)
+                return Self(
+                    events: UsageEventSlice(days: days), revisions: revisions,
+                    analysis: previous.analysis.reusingPrefix(through: prefix)
+                )
+            }
         }
-        if previous.revisions == revisions { return previous }
 
-        // Revisions survive empty days. A missing revision or a large replay
-        // warrants a single ordered scan instead of many disjoint index seeks.
-        let changed = revisions.keys.filter { previous.revisions[$0] != revisions[$0] }.sorted()
-        guard let first = changed.first, changed.count <= 8,
-              previous.revisions.keys.allSatisfy({ revisions[$0] != nil }) else {
-            return try Self(events: store.usageEvents(), revisions: revisions)
-        }
-        let original = previous.events[...]
-        var total = original.count
-        let patches = try changed.map { start in
-            try Task.checkCancellation()
-            let end = endOfDay(start)
-            let lower = original.lowerBound(at: start)
-            let upper = end.map { original.lowerBound(at: $0) } ?? original.endIndex
-            let rows = try store.usageEvents(fromMilliseconds: start, toMilliseconds: end)
-            total += rows.count - (upper - lower)
-            return (range: lower..<upper, rows: rows)
-        }
-        var events: [StoredUsageQueryRow] = []
-        events.reserveCapacity(total)
-        var cursor = original.startIndex
-        for patch in patches {
-            events.append(contentsOf: original[cursor..<patch.range.lowerBound])
-            events.append(contentsOf: patch.rows)
-            cursor = patch.range.upperBound
-        }
-        events.append(contentsOf: original[cursor...])
-        return Self(
-            events: events, revisions: revisions,
-            analysis: previous.analysis.reusingPrefix(through: original.lowerBound(at: first))
+        return try Self(
+            events: readEvents(store: store, channel: .all),
+            revisions: revisions, analysis: DashboardHistoryAnalysis()
         )
+    }
+
+    // First load, a large replay or an independent channel query. Stream into
+    // the day buffers without retaining a second copy of the complete history.
+    static func readEvents(store: UsageReader, channel: UsageChannel) throws -> UsageEventSlice {
+        var days: [Int64: [StoredUsageQueryRow]] = [:]
+        try store.forEachUsageEvent(channel: channel) { row in
+            days[dayStart(row.observedAtMilliseconds), default: []].append(row)
+        }
+        return UsageEventSlice(days: days.mapValues { UsageEventSlice.Block(rows: $0) })
     }
 
     private static func endOfDay(_ start: Int64) -> Int64? {
@@ -103,6 +100,19 @@ final class DashboardHistoryAnalysis: Sendable {
 
     private let latest = OSAllocatedUnfairLock<Entry?>(initialState: nil)
 
+    // Cache independent rankings for the two providers. No filtered event
+    // arrays survive the projection. A new history revision starts empty.
+    private let channels = OSAllocatedUnfairLock<[UsageProvider: DashboardHistoryAnalysis]>(initialState: [:])
+
+    func analysis(for provider: UsageProvider) -> DashboardHistoryAnalysis {
+        channels.withLock { cache in
+            if let existing = cache[provider] { return existing }
+            let analysis = DashboardHistoryAnalysis()
+            cache[provider] = analysis
+            return analysis
+        }
+    }
+
     typealias TrendTotals = (UsageAggregate, ModelUsageRanking)
     private let trends = OSAllocatedUnfairLock<[Range<Int>: TrendTotals]>(initialState: [:])
 
@@ -115,7 +125,7 @@ final class DashboardHistoryAnalysis: Sendable {
         prefix.withLock { $0?.count == count ? $0?.rows : nil }
     }
 
-    func saveWorkspacePrefix(count: Int, rows: UsageEventSlice) {
+    func saveWorkspacePrefix(count: Int, rows: ArraySlice<StoredUsageQueryRow>) {
         guard rows.count <= count / 2 else { return }
         let compact = Array(rows)
         prefix.withLock { $0 = (count, compact) }
