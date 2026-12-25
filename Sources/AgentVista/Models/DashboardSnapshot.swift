@@ -33,8 +33,8 @@ struct DashboardSnapshot: Sendable {
     let updatedText: String
     let periods: [PeriodUsage]
     let subscriptionCycle: SubscriptionCycle?
-    let quotas: [QuotaSnapshot]
-    let antigravityPlanInference: AntigravityPlanInference?
+    private(set) var quotas: [QuotaSnapshot]
+    private(set) var antigravityPlanInference: AntigravityPlanInference?
     let quotaHistory: QuotaHistorySnapshot
     let rollingSevenDayQuotaConsumption: QuotaConsumption
     let outputTokenRate: OutputTokenRate?
@@ -101,6 +101,17 @@ struct DashboardSnapshot: Sendable {
 
     var weeklyQuota: QuotaSnapshot? {
         visibleQuotas.first { $0.window == .weekly }
+    }
+
+    /// Only live windows and the CLI plan hint expire. Historical observations
+    /// remain valid at their original observation times.
+    func displayed(at date: Date) -> Self {
+        var value = self
+        if quotas.contains(where: { !$0.isCurrent(at: date) }) {
+            value.quotas = quotas.filter { $0.isCurrent(at: date) }
+        }
+        if antigravityPlanInference?.isCurrent(at: date) == false { value.antigravityPlanInference = nil }
+        return value
     }
 
     var visibleQuotas: [QuotaSnapshot] {
@@ -718,6 +729,10 @@ enum QuotaWindow: String, Sendable {
 }
 
 struct QuotaSnapshot: Identifiable, Equatable, Sendable {
+    func isCurrent(at date: Date) -> Bool {
+        resetsAt.map { $0 > date } ?? true
+    }
+
     let id: String
     let title: String
     let remaining: Double

@@ -4,7 +4,6 @@ import os
 /// Only the initializer touches SQLite. The prepared query and its two startup
 /// projections share one attribution calculation after releasing the reader.
 struct DashboardQuotaQuery: Sendable {
-    private let rows: DashboardUsageRows
     private let window: DashboardQueryWindow
     private let history: [StoredQuotaEvent]
     private let fallbackPlan: PlanKind?
@@ -12,10 +11,9 @@ struct DashboardQuotaQuery: Sendable {
     private let resolved = OSAllocatedUnfairLock<DashboardQuotaAnalysis?>(initialState: nil)
 
     init(
-        store: UsageReader, channel: UsageChannel, rows: DashboardUsageRows,
+        store: UsageReader, channel: UsageChannel,
         window: DashboardQueryWindow, antigravityQuotas: [QuotaSnapshot]
     ) throws {
-        self.rows = rows
         self.window = window
         let includesCodex = channel.includes(.codex)
         history = includesCodex ? try store.quotaHistory() : []
@@ -26,7 +24,7 @@ struct DashboardQuotaQuery: Sendable {
 
     var isResolved: Bool { resolved.withLock { $0 != nil } }
 
-    func analyze() -> DashboardQuotaAnalysis {
+    func analyze(rows: DashboardUsageRows) -> DashboardQuotaAnalysis {
         resolved.withLock { cached in
             if let cached { return cached }
             let result = DashboardQuotaAnalysis(

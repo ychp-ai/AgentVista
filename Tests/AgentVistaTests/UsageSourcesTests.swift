@@ -27,6 +27,24 @@ final class UsageSourcesTests: XCTestCase {
         ])
     }
 
+    func testImmediateConfirmationDependsOnCurrentImportFailures() {
+        func needsConfirmation(_ kinds: [ImportIssueKind]) -> Bool {
+            ImportResult(
+                scope: .foreground, processedFileCount: 0, skippedFileCount: 0,
+                issues: kinds.map { ImportIssue(kind: $0, fileID: nil, detail: "fixture") },
+                indexHealth: .missing, discoveredFileIDs: []
+            ).hasTransientFailure
+        }
+        XCTAssertFalse(needsConfirmation([]))
+        for kind in [ImportIssueKind.decode, .unsupportedFormat, .store] {
+            XCTAssertFalse(needsConfirmation([kind]))
+        }
+        for kind in [ImportIssueKind.discovery, .index, .read] {
+            XCTAssertTrue(needsConfirmation([kind]))
+            XCTAssertTrue(needsConfirmation([.decode, kind]))
+        }
+    }
+
     func testDisabledSourceSkipsImportRebuildAndMetadataReads() async throws {
         let log = SourceLog()
         let sources = UsageSources([

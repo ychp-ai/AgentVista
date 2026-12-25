@@ -290,6 +290,15 @@ struct CodexSourceDiscovery {
         }
     }
 
+    func revalidate(_ file: RolloutFile) throws {
+        let current = try rollout(url: file.url, isArchived: file.isArchived, recordsByPath: [:])
+        guard current.deviceID == file.deviceID, current.inode == file.inode,
+              current.fileSize == file.fileSize,
+              current.modificationTimeMilliseconds == file.modificationTimeMilliseconds else {
+            throw ImportIssue(kind: .read, fileID: file.fileID, detail: "file-changed-during-read")
+        }
+    }
+
     private func rollout(
         url: URL,
         isArchived: Bool,

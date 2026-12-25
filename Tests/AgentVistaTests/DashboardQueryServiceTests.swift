@@ -2334,6 +2334,33 @@ final class DashboardQueryServiceTests: XCTestCase {
         XCTAssertEqual(task.aiWorktimeMilliseconds, 50_000)
     }
 
+    func testProjectOverviewCountIgnoresTaskSelectionAndRemovedFilters() throws {
+        let now = Date(timeIntervalSince1970: 200_000)
+        let project = ProjectIdentity(id: "project-a", name: "Example")
+        let store = try makeStore()
+        try store.commit(batch(events: [
+            usage("first", at: now.addingTimeInterval(-90_000), total: 30,
+                  project: project, threadID: "older", turnID: "first"),
+            usage("second", at: now.addingTimeInterval(-20), total: 40,
+                  project: project, threadID: "recent", turnID: "second"),
+            usage("third", at: now.addingTimeInterval(-10), total: 50,
+                  project: project, threadID: "recent", turnID: "third")
+        ], quotas: []))
+        let usage = try DashboardQueryService(store: store).snapshot(now: now, calendar: UsageCalendar.utc).workspaceUsage
+        let entry = try XCTUnwrap(usage.allTime.entries.first)
+        let earlier = try XCTUnwrap(entry.visibleConversations.first { $0.tokens == 30 })
+        let selection = ProjectReplySelection(entry: entry, conversationID: earlier.id)
+        XCTAssertEqual(selection.rows.count, 1)
+        XCTAssertEqual(entry.visibleReplyCount, 3)
+        let all = ProjectReplySelection(entry: entry, conversationID: nil)
+        XCTAssertEqual(all.rows.map(\.reply.totalTokens), [50, 40, 30])
+        let today = try XCTUnwrap(usage.ranking(for: .today).entries.first)
+        let changed = ProjectReplySelection(entry: today, conversationID: earlier.id)
+        XCTAssertNil(changed.conversation)
+        XCTAssertEqual(changed.rows.count, 2)
+        XCTAssertEqual(today.visibleReplyCount, 2)
+    }
+
     func testGuardianUsageKeepsTokensButIsExcludedFromEveryTaskAndReplyMetric() throws {
         let now = Date(timeIntervalSince1970: 20_000)
         let project = ProjectIdentity(id: "project-a", name: "AgentVista")

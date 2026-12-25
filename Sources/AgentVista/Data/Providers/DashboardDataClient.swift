@@ -32,6 +32,7 @@ typealias DashboardChannelProjection = @Sendable (UsageChannel) async throws -> 
 
 struct DashboardUpdate: Sendable {
     let aggregate: DashboardDataResult
+    var shouldConfirmPartialRead = false
     var project: DashboardChannelProjection?
 }
 
@@ -42,6 +43,7 @@ struct InitialDashboardData: Sendable {
 
 protocol DashboardDataClient: Sendable {
     var cacheContext: DashboardCacheContext { get }
+    var displayDate: Date { get }
     func loadInitial() async throws -> InitialDashboardData
     func loadCached() async throws -> DashboardDataResult
     func loadCached(channel: UsageChannel) async throws -> DashboardDataResult
@@ -56,10 +58,12 @@ protocol DashboardDataClient: Sendable {
 }
 
 extension DashboardDataClient {
+    var displayDate: Date { cacheContext.now }
     var cacheContext: DashboardCacheContext { DashboardCacheContext() }
 
     func refreshForDisplay() async throws -> DashboardUpdate {
-        DashboardUpdate(aggregate: try await refreshUsage())
+        // Clients without source diagnostics retain one confirmation for partial reads.
+        DashboardUpdate(aggregate: try await refreshUsage(), shouldConfirmPartialRead: true)
     }
 
     func loadInitial() async throws -> InitialDashboardData {
@@ -80,6 +84,7 @@ extension DashboardDataClient {
 }
 
 enum LiveDashboardDataError: Error {
+    case pendingForkReconciliation
     case initializationFailed
     case importFailed
     case channelSelectionUnavailable

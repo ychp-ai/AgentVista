@@ -18,6 +18,9 @@ actor DashboardReader {
     ) throws -> DashboardReadSnapshot {
         try Task.checkCancellation()
         return try store.inReadSnapshot {
+            if channel.providers.contains(.codex), try store.hasPendingForkReconciliation() {
+                throw LiveDashboardDataError.pendingForkReconciliation
+            }
             let query = try service.prepare(
                 now: now, calendar: calendar, usageCalendar: usageCalendar,
                 firstSubscriptionDate: firstSubscriptionDate, channel: channel,
@@ -68,7 +71,7 @@ struct DashboardReadSnapshot: Sendable {
         if prewarm {
             // Finish the shared attribution before starting the projections so
             // no startup task blocks on another task's computation.
-            _ = query.quota
+            _ = query.aggregateQuota
             try Task.checkCancellation()
             for provider in UsageProvider.allCases {
                 channels[UsageChannel(providers: [provider])] = Task.detached(priority: .utility) { [query] in

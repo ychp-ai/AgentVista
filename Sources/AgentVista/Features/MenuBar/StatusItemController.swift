@@ -133,7 +133,7 @@ struct StatusItemPresentation: Equatable {
         now: Date = Date()
     ) {
         let selectedQuotas = configuration.showsLivePreview
-            ? snapshot?.visibleQuotas(showsFiveHour: configuration.showsFiveHour, showsWeekly: configuration.showsWeekly) ?? []
+            ? snapshot?.displayed(at: now).visibleQuotas(showsFiveHour: configuration.showsFiveHour, showsWeekly: configuration.showsWeekly) ?? []
             : []
         metrics = selectedQuotas.map { quota in
             let fraction: Double

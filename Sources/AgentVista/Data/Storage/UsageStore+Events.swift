@@ -7,6 +7,18 @@ extension UsageStore {
         }
     }
 
+    /// A cold reader must distinguish committed files from a reconciled scan.
+    /// Write the marker in the same transaction as the potentially copied usage.
+    func commitPendingFork(_ batch: ImportBatch) throws {
+        try database.inTransaction {
+            try commitInCurrentTransaction(batch)
+            try database.execute(sql: """
+                INSERT OR IGNORE INTO source_status(provider, source_kind, state)
+                VALUES ('codex', ?, 'pending')
+                """, bindings: [.text("fork:" + batch.file.fileID)])
+        }
+    }
+
     /// Replacement, including invalidation and new checkpoints, is all-or-nothing.
     func replaceSourceFile(with batch: ImportBatch) throws {
         try database.inTransaction {
@@ -91,40 +103,60 @@ extension UsageStore {
     /// Keep a copy until its original has actually committed. Counters/checkpoints
     /// retain the inherited baseline so subsequent child usage remains an increment.
     func removeCopiedUsageEvents(_ copies: [String: String]) throws {
-        guard !copies.isEmpty else { return }
+        if copies.isEmpty, try !hasPendingForkReconciliation() { return }
         try database.inTransaction {
-            var removed = false
-            for (copy, original) in copies where copy != original {
-                // The original must survive this reconciliation, including nested forks.
-                guard copies[original] == nil else { continue }
-                let rows = try database.query(sql: """
-                    SELECT 1 FROM usage_events WHERE provider = 'codex' AND fingerprint = ?
-                      AND EXISTS (SELECT 1 FROM usage_events WHERE provider = 'codex' AND fingerprint = ?)
-                    """, bindings: [.text(copy), .text(original)])
-                guard !rows.isEmpty else { continue }
-                try database.execute(sql: "DELETE FROM usage_events WHERE provider = 'codex' AND fingerprint = ?", bindings: [.text(copy)])
-                removed = true
-            }
-            guard removed else { return }
-            try database.execute(sql: "DELETE FROM hourly_usage WHERE provider = 'codex'")
-            try database.execute(sql: """
-                INSERT INTO hourly_usage(hour_start_ms, provider, model, plan, uncached_input_tokens,
-                    cached_input_tokens, visible_output_tokens, reasoning_tokens, total_tokens)
-                SELECT observed_at_ms - observed_at_ms % 3600000, provider, model, plan,
-                    SUM(uncached_input_tokens), SUM(cached_input_tokens), SUM(visible_output_tokens),
-                    SUM(reasoning_tokens), SUM(total_tokens)
-                FROM usage_events WHERE provider = 'codex'
-                GROUP BY observed_at_ms - observed_at_ms % 3600000, provider, model, plan
-                """)
+            try reconcileCopies(copies)
+            try Task.checkCancellation()
+            try database.execute(sql: "DELETE FROM source_status WHERE provider = 'codex' AND source_kind GLOB 'fork:*'")
         }
     }
 
+    private func reconcileCopies(_ copies: [String: String]) throws {
+        var removed = false
+        for (copy, original) in copies where copy != original {
+            try Task.checkCancellation()
+            // The original must survive this reconciliation, including nested forks.
+            guard copies[original] == nil else { continue }
+            let rows = try database.query(sql: """
+                SELECT 1 FROM usage_events WHERE provider = 'codex' AND fingerprint = ?
+                  AND EXISTS (SELECT 1 FROM usage_events WHERE provider = 'codex' AND fingerprint = ?)
+                """, bindings: [.text(copy), .text(original)])
+            guard !rows.isEmpty else { continue }
+            try database.execute(sql: "DELETE FROM usage_events WHERE provider = 'codex' AND fingerprint = ?", bindings: [.text(copy)])
+            removed = true
+        }
+        guard removed else { return }
+        try database.execute(sql: "DELETE FROM hourly_usage WHERE provider = 'codex'")
+        try database.execute(sql: """
+            INSERT INTO hourly_usage(hour_start_ms, provider, model, plan, uncached_input_tokens,
+                cached_input_tokens, visible_output_tokens, reasoning_tokens, total_tokens)
+            SELECT observed_at_ms - observed_at_ms % 3600000, provider, model, plan,
+                SUM(uncached_input_tokens), SUM(cached_input_tokens), SUM(visible_output_tokens),
+                SUM(reasoning_tokens), SUM(total_tokens)
+            FROM usage_events WHERE provider = 'codex'
+            GROUP BY observed_at_ms - observed_at_ms % 3600000, provider, model, plan
+            """)
+    }
+
     func resetImportedData(provider: UsageProvider = .codex) throws {
+        try database.inTransaction { try clearImportedData(provider: provider) }
+    }
+
+    /// The previous committed snapshot remains readable until every replacement
+    /// file and its cross-file reconciliation have succeeded. Never suspend here.
+    func replayCodex(_ replay: ((ImportBatch) throws -> Void) throws -> [String: String]) throws {
         try database.inTransaction {
-            for table in ["source_status", "sessions", "session_state_events", "quota_snapshots",
-                          "activity_events", "hourly_usage", "usage_events", "thread_checkpoints", "source_files"] {
-                try database.execute(sql: "DELETE FROM \(table) WHERE provider = ?", bindings: [.text(provider.rawValue)])
-            }
+            try clearImportedData(provider: .codex)
+            let copies = try replay(commitInCurrentTransaction)
+            try reconcileCopies(copies)
+            try Task.checkCancellation()
+        }
+    }
+
+    private func clearImportedData(provider: UsageProvider) throws {
+        for table in ["source_status", "sessions", "session_state_events", "quota_snapshots",
+                      "activity_events", "hourly_usage", "usage_events", "thread_checkpoints", "source_files"] {
+            try database.execute(sql: "DELETE FROM \(table) WHERE provider = ?", bindings: [.text(provider.rawValue)])
         }
     }
 

@@ -40,23 +40,34 @@ final class DashboardQueryService {
             firstSubscriptionDate: firstSubscriptionDate
         )
         let events: UsageEventSlice
+        let analysis: DashboardHistoryAnalysis?
+        var selection: UsageProvider?
         if channel == .all {
             let current = try DashboardUsageHistory.read(store: store, previous: history)
             history = current
             events = current.events
+            analysis = current.analysis
+        } else if channel.providers.count == 1, let provider = channel.providers.first,
+                  let history, try history.matches(store) {
+            // Pin the immutable day blocks now. Filtering mixed days belongs
+            // to analysis, after the SQLite reader and its slot are released.
+            events = history.events
+            selection = provider
+            analysis = history.analysis.analysis(for: provider)
         } else {
             events = try DashboardUsageHistory.readEvents(store: store, channel: channel)
+            analysis = nil
         }
         let rows = DashboardUsageRows(events, window: window)
         let activity = try ActivityRankingQuery(store: store, window: window, channel: channel)
         let workspace = try WorkspaceUsageQuery(store: store, window: window, channel: channel)
         let quota = try DashboardQuotaQuery(
-            store: store, channel: channel, rows: rows, window: window, antigravityQuotas: antigravityQuotas
+            store: store, channel: channel, window: window, antigravityQuotas: antigravityQuotas
         )
         return PreparedDashboardQuery(
             window: window, channel: channel, rows: rows, activity: activity, workspace: workspace,
             quotaQuery: quota, antigravityPlanInference: antigravityPlanInference, metadata: metadata,
-            historyAnalysis: channel == .all ? history?.analysis : nil
+            historyAnalysis: analysis, selection: selection
         )
     }
 }
@@ -74,11 +85,22 @@ struct PreparedDashboardQuery: Sendable {
     let metadata: UsageThreadMetadata
     let historyAnalysis: DashboardHistoryAnalysis?
 
-    var quota: DashboardQuotaAnalysis { quotaQuery.analyze() }
+    fileprivate let selection: UsageProvider?
+
+    var aggregateQuota: DashboardQuotaAnalysis {
+        precondition(channel == .all)
+        return quotaQuery.analyze(rows: rows)
+    }
 
     func snapshot() throws -> DashboardSnapshot {
         try Task.checkCancellation()
-        return try analyze(rows: rows, activity: activity, quota: quota, channel: channel, analysis: historyAnalysis)
+        let scopedRows = try selection.map {
+            try DashboardUsageRows(rows.all.selecting($0), window: window)
+        } ?? rows
+        return try analyze(
+            rows: scopedRows, activity: activity, quota: quotaQuery.analyze(rows: scopedRows),
+            channel: channel, analysis: historyAnalysis
+        )
     }
 
     func channelSnapshot(for provider: UsageProvider, reuseRankings: Bool = false) throws -> DashboardSnapshot {
@@ -88,7 +110,7 @@ struct PreparedDashboardQuery: Sendable {
         let providerActivity = ActivityRankingQuery(counts: activity.counts.filter { $0.provider == provider })
         return try analyze(
             rows: providerRows, activity: providerActivity,
-            quota: DashboardQuotaAnalysis(aggregate: quota, provider: provider, now: window.now),
+            quota: DashboardQuotaAnalysis(aggregate: aggregateQuota, provider: provider, now: window.now),
             channel: UsageChannel(providers: [provider]),
             analysis: reuseRankings ? historyAnalysis?.analysis(for: provider) : nil
         )

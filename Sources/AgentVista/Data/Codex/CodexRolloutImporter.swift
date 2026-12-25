@@ -73,7 +73,8 @@ struct CodexRolloutImporter {
         inventory: CodexSourceInventory,
         previousFile: FileCheckpoint?,
         archiveFacts: inout [String: ThreadArchiveFact],
-        forceRetry: Bool
+        forceRetry: Bool,
+        commit: (ImportBatch) throws -> Void
     ) -> FileImportOutcome {
         // Query the current committed session, including earlier files for
         // this same thread. A new file can first identify itself in session_meta.
@@ -113,54 +114,10 @@ struct CodexRolloutImporter {
         }
 
         let now = currentMilliseconds()
-        if readBatch.wasTruncated {
-            let threadID = recoveredThreadID
-            var checkpoints: [ThreadCheckpoint] = []
-            if let threadID {
-                do {
-                    let previousThread = try store.threadCheckpoint(threadID: threadID)
-                    checkpoints = [ThreadCheckpoint(
-                        threadID: threadID,
-                        currentModel: previousThread?.currentModel,
-                        currentTurnID: previousThread?.currentTurnID,
-                        currentPlan: previousThread?.currentPlan,
-                        counters: nil,
-                        counterSegment: (previousThread?.counterSegment ?? 0) + 1,
-                        lastTokenAtMilliseconds: previousThread?.lastTokenAtMilliseconds,
-                        currentWorkspace: previousThread?.currentWorkspace
-                    )]
-                } catch {
-                    return .failed(.init(
-                        kind: .store,
-                        fileID: rollout.fileID,
-                        detail: "checkpoint-read-failed"
-                    ))
-                }
-            }
-            let file = makeFileCheckpoint(
-                rollout: rollout,
-                threadID: threadID,
-                committedOffset: 0,
-                generation: (previousFile?.generation ?? 0) + 1,
-                lastRecordAtMilliseconds: previousFile?.lastRecordAtMilliseconds,
-                lastSuccessAtMilliseconds: now,
-                formatStatus: "supported",
-                lastError: nil,
-                activityCommittedOffset: 0
-            )
-            do {
-                try store.commit(ImportBatch(
-                    file: file,
-                    usageEvents: [],
-                    quotaEvents: [],
-                    stateEvents: [],
-                    sessions: [],
-                    threadCheckpoints: checkpoints
-                ))
-                return .processed(issue: nil)
-            } catch {
-                return .failed(.init(kind: .store, fileID: rollout.fileID, detail: "transaction-failed"))
-            }
+        guard !readBatch.wasTruncated else {
+            // The source shrank after discovery. Keep the committed baseline
+            // until the next scan can validate a complete replacement.
+            return .failed(.init(kind: .read, fileID: rollout.fileID, detail: "file-changed-during-read"))
         }
 
         var context = makeContext(
@@ -173,6 +130,7 @@ struct CodexRolloutImporter {
         var committedOffset = previousFile?.committedOffset ?? 0
         var activityCommittedOffset = previousFile?.activityCommittedOffset ?? 0
         var lineIssue: ImportIssue?
+        var anchor = CodexCheckpointAnchor(previousFile)
 
         let activityReadBatch: JSONLReadBatch?
         do {
@@ -238,6 +196,7 @@ struct CodexRolloutImporter {
                     quotaEvents: &quotaEvents,
                     stateEvents: &stateEvents
                 )
+                anchor.observe(event, start: committedOffset, end: line.endOffset)
                 committedOffset = line.endOffset
             } catch let issue as ImportContextIssue {
                 lineIssue = .init(
@@ -305,11 +264,12 @@ struct CodexRolloutImporter {
             formatStatus: lineIssue == nil ? "supported" : "error",
             lastError: lineIssue?.detail,
             activityCommittedOffset: activityCommittedOffset,
-            context: context
+            context: context,
+            anchor: anchor
         )
 
         do {
-            try store.commit(ImportBatch(
+            try commit(ImportBatch(
                 file: file,
                 usageEvents: usageEvents,
                 quotaEvents: quotaEvents,
@@ -644,7 +604,8 @@ struct CodexRolloutImporter {
         formatStatus: String,
         lastError: String?,
         activityCommittedOffset: Int64 = 0,
-        context: ImportContext? = nil
+        context: ImportContext,
+        anchor: CodexCheckpointAnchor
     ) -> FileCheckpoint {
         FileCheckpoint(
             fileID: rollout.fileID,
@@ -659,15 +620,18 @@ struct CodexRolloutImporter {
             lastSuccessAtMilliseconds: lastSuccessAtMilliseconds,
             formatStatus: formatStatus,
             lastError: lastError,
-            currentModel: context?.model,
-            currentTurnID: context?.currentTurnID,
-            currentPlan: context?.currentPlan,
-            counters: context?.counters,
-            counterSegment: context?.counterSegment ?? 0,
-            lastTokenAtMilliseconds: context?.lastTokenAtMilliseconds,
+            currentModel: context.model,
+            currentTurnID: context.currentTurnID,
+            currentPlan: context.currentPlan,
+            counters: context.counters,
+            counterSegment: context.counterSegment,
+            lastTokenAtMilliseconds: context.lastTokenAtMilliseconds,
             activityCommittedOffset: activityCommittedOffset,
-            project: context?.project,
-            workspace: context?.workspace
+            project: context.project,
+            workspace: context.workspace,
+            sourceModifiedAtMilliseconds: rollout.modificationTimeMilliseconds,
+            validationLineOffset: anchor.offset,
+            validationFingerprint: anchor.fingerprint
         )
     }
 

@@ -2,9 +2,18 @@ import CryptoKit
 import Foundation
 
 enum UsageEventIdentity {
+    private static let hex = Array("0123456789abcdef".utf8)
+
     static func fingerprint(threadID: String, segment: Int64, counters: TokenCounters) -> String {
         let value = "usage-v2|\(threadID)|\(segment)|\(counters.input)|\(counters.cachedInput)|\(counters.output)|\(counters.reasoning)"
-        return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        // Preserve the v2 bytes without allocating a format string per byte.
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(64)
+        for byte in SHA256.hash(data: Data(value.utf8)) {
+            bytes.append(hex[Int(byte >> 4)])
+            bytes.append(hex[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }
 
@@ -14,39 +23,51 @@ enum UsageEventIdentity {
 struct ForkUsageDeduplicator {
     private var headerCache: [String: (file: RolloutFile, header: Header?)] = [:]
     private var snapshotCache: [String: (file: RolloutFile, snapshots: [Snapshot])] = [:]
+    /// Only a successful, committed reconciliation can be reused. A changed
+    /// database (including a late parent), file inventory or marker invalidates it.
+    private var reconciled: (files: [RolloutFile], revisions: [Int64: Int64])?
     private let decoder = CodexEventDecoder()
     private let timestampParser = CodexTimestampParser()
+
+    mutating func reconcile(in files: [RolloutFile], store: UsageStore) throws {
+        try Task.checkCancellation()
+        if let reconciled, reconciled.files == files,
+           try !store.hasPendingForkReconciliation(),
+           try store.usageDayRevisions() == reconciled.revisions {
+            return
+        }
+        reconciled = nil
+        let copies = try checkedCopies(in: files, store: store)
+        try Task.checkCancellation()
+        try store.removeCopiedUsageEvents(copies)
+        if !copies.isEmpty {
+            reconciled = (files, try store.usageDayRevisions())
+        }
+    }
+
+    mutating func checkedCopies(in files: [RolloutFile], store: UsageStore) throws -> [String: String] {
+        var failure: ImportIssue?
+        let copies = try copiedFingerprints(in: files) { fileID in
+            failure = .init(kind: .read, fileID: fileID, detail: "fork-header-read-failed")
+        }
+        if let failure { throw failure }
+        // A temporarily missing file is not evidence that its committed
+        // copies disappeared. An archive move may retain the same thread.
+        let missing = try store.pendingForkFiles().filter { headerCache[$0]?.header == nil }
+        if !missing.isEmpty {
+            let available = Set(headerCache.values.compactMap { $0.header?.id })
+            let prior = try store.fileCheckpoints(fileIDs: missing)
+            for id in missing where prior[id]?.threadID.map(available.contains) != true {
+                throw ImportIssue(kind: .read, fileID: id, detail: "fork-source-unavailable")
+            }
+        }
+        return copies
+    }
 
     mutating func copiedFingerprints(
         in files: [RolloutFile], onReadFailure: (String) -> Void = { _ in }
     ) throws -> [String: String] {
-        try Task.checkCancellation()
-        let fileIDs = Set(files.map(\.fileID))
-        headerCache = headerCache.filter { fileIDs.contains($0.key) }
-        snapshotCache = snapshotCache.filter { fileIDs.contains($0.key) }
-        var headers: [String: Header] = [:]
-        for file in files {
-            try Task.checkCancellation()
-            if headerCache[file.fileID]?.file != file {
-                headerCache[file.fileID] = nil
-                do {
-                    headerCache[file.fileID] = (file, try readHeader(file.url))
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch is DecodingError {
-                    // Older files may start without a session envelope. The
-                    // importer owns format diagnostics for the first record.
-                    continue
-                } catch {
-                    onReadFailure(file.fileID)
-                    continue
-                }
-            }
-            if let header = headerCache[file.fileID]?.header {
-                headers[header.id] = header
-            }
-        }
-
+        let headers = try readHeaders(in: files, onReadFailure: onReadFailure)
         var ancestors: [String: [(id: String, cutoff: Int64)]] = [:]
         for header in headers.values where header.forkedFromID != nil {
             var chain: [(id: String, cutoff: Int64)] = []
@@ -62,8 +83,14 @@ struct ForkUsageDeduplicator {
             }
             if !chain.isEmpty { ancestors[header.id] = chain }
         }
-        guard !ancestors.isEmpty else { return [:] }
+        guard !ancestors.isEmpty else {
+            snapshotCache.removeAll()
+            return [:]
+        }
         let related = Set(ancestors.keys).union(ancestors.values.flatMap { $0.map(\.id) })
+        snapshotCache = snapshotCache.filter { id, _ in
+            headerCache[id]?.header.map { related.contains($0.id) } ?? false
+        }
         var snapshots: [String: [String: Snapshot]] = [:]
         for file in files {
             try Task.checkCancellation()
@@ -95,6 +122,63 @@ struct ForkUsageDeduplicator {
             }
         }
         return copies
+    }
+
+    /// Discover both ends of a fork before committing its first batch.
+    /// Files outside the lineage remain queryable throughout a long import.
+    mutating func filesNeedingReconciliation(
+        in files: [RolloutFile], checkpoints: [String: FileCheckpoint]
+    ) throws -> Set<String> {
+        var unreadable = Set<String>()
+        let headers = try readHeaders(in: files) { unreadable.insert($0) }
+        // An unreadable previously imported file can hide a parent edge.
+        if unreadable.contains(where: { checkpoints[$0]?.counters != nil }) {
+            return Set(files.map(\.fileID))
+        }
+        var related = Set<String>()
+        for header in headers.values {
+            if let parent = header.forkedFromID {
+                related.insert(parent)
+                related.insert(header.id)
+            }
+        }
+        let candidates = headerCache.compactMap { id, entry -> String? in
+            guard let header = entry.header, related.contains(header.id) else { return nil }
+            return id
+        }
+        return unreadable.union(candidates)
+    }
+
+    private mutating func readHeaders(
+        in files: [RolloutFile], onReadFailure: (String) -> Void
+    ) throws -> [String: Header] {
+        try Task.checkCancellation()
+        let fileIDs = Set(files.map(\.fileID))
+        headerCache = headerCache.filter { fileIDs.contains($0.key) }
+        snapshotCache = snapshotCache.filter { fileIDs.contains($0.key) }
+        var headers: [String: Header] = [:]
+        for file in files {
+            try Task.checkCancellation()
+            if headerCache[file.fileID]?.file != file {
+                headerCache[file.fileID] = nil
+                do {
+                    headerCache[file.fileID] = (file, try readHeader(file.url))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch is DecodingError {
+                    // Older files may start without a session envelope. The
+                    // importer owns format diagnostics for the first record.
+                    continue
+                } catch {
+                    onReadFailure(file.fileID)
+                    continue
+                }
+            }
+            if let header = headerCache[file.fileID]?.header {
+                headers[header.id] = header
+            }
+        }
+        return headers
     }
 
     private func readHeader(_ url: URL) throws -> Header? {

@@ -391,8 +391,8 @@ final class DashboardQueryBenchmark: XCTestCase {
         )
         mark("workspace")
         let quota = try DashboardQuotaQuery(
-            store: store, channel: .all, rows: rows, window: window, antigravityQuotas: []
-        ).analyze()
+            store: store, channel: .all, window: window, antigravityQuotas: []
+        ).analyze(rows: rows)
         mark("quota")
         let trends = UsageTrendAnalysis(rows: rows, window: window, consumption: quota.consumption)
         _ = try trends.periods(worktimeByPeriodID: workspace.worktimeByPeriodID)

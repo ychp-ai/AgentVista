@@ -23,14 +23,17 @@ struct DashboardCacheContext: Sendable {
         }
     }
 
-    func canDisplay(
-        _ original: Self, quotas: [QuotaSnapshot], inference: AntigravityPlanInference?
-    ) -> Bool {
+    func hasSamePeriods(as original: Self) -> Bool {
         calendar == original.calendar && usageCalendar == original.usageCalendar
             && calendar.isDate(now, inSameDayAs: original.now)
             && usageCalendar.isDate(now, inSameDayAs: original.now)
             && firstSubscriptionDate == original.firstSubscriptionDate && cycle == original.cycle
-            && !quotas.contains(where: { $0.resetsAt.map { $0 <= now } ?? false })
+    }
+
+    func canDisplay(
+        _ original: Self, quotas: [QuotaSnapshot], inference: AntigravityPlanInference?
+    ) -> Bool {
+        hasSamePeriods(as: original) && quotas.allSatisfy { $0.isCurrent(at: now) }
             && (inference?.isCurrent(at: now) ?? true)
     }
 

@@ -198,6 +198,76 @@ final class UsageStoreTests: XCTestCase {
         _ = await refresh.result
     }
 
+    func testInterruptedCodexReplayNeverExposesOrCommitsReplacementBatches() throws {
+        let url = temporaryDatabaseURL()
+        let store = try UsageStore(databaseURL: url)
+        try store.commit(providerBatch(.codex, id: "previous", total: 120))
+        try store.commit(providerBatch(.antigravity, id: "other", total: 10))
+        let reader = try UsageReader(readOnlyURL: url)
+        let revisions = try reader.usageDayRevisions()
+        XCTAssertThrowsError(try store.replayCodex { commit in
+            try commit(providerBatch(.codex, id: "new", total: 370))
+            XCTAssertEqual(try store.totalUsage(), 380)
+            XCTAssertEqual(try reader.totalUsage(), 130)
+            XCTAssertEqual(try reader.usageDayRevisions(), revisions)
+            throw CancellationError()
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(try store.totalUsage(), 130)
+        XCTAssertEqual(try reader.hourlyUsage().reduce(0) { $0 + $1.totalTokens }, 130)
+        XCTAssertEqual(try reader.usageDayRevisions(), revisions)
+        XCTAssertNotNil(try reader.fileCheckpoint(fileID: "previous"))
+        XCTAssertNil(try reader.fileCheckpoint(fileID: "new"))
+    }
+
+    func testChannelReusesOnlyMatchingCommittedAggregateHistoryAndStillReadsMetadata() throws {
+        let store = try makeStore()
+        try store.commit(providerBatch(.codex, id: "cli", total: 100, activityName: "read"))
+        try store.commit(providerBatch(.antigravity, id: "agy", total: 200, activityName: "agent"))
+        let service = DashboardQueryService(store: store)
+        let now = Date(timeIntervalSince1970: 3_601)
+        func read(_ channel: UsageChannel) throws -> PreparedDashboardQuery {
+            try store.inReadSnapshot {
+                try service.prepare(
+                    now: now, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: nil,
+                    channel: channel, antigravityQuotas: [], antigravityPlanInference: nil,
+                    metadata: .init(displayTitlesByThreadID: ["thread-cli": "Updated"])
+                )
+            }
+        }
+        XCTAssertNil(try read(.codex).historyAnalysis)
+        let all = try read(.all)
+        _ = try all.snapshot()
+        try store.database.execute(sql: "UPDATE quota_snapshots SET resets_at_ms = 100000000, remaining = 0.4")
+        for channel in [UsageChannel.codex, .antigravity] {
+            let next = try read(channel)
+            let provider = try XCTUnwrap(channel.providers.first)
+            XCTAssertNotNil(next.historyAnalysis)
+            XCTAssertTrue(next.historyAnalysis === all.historyAnalysis?.analysis(for: provider))
+            let result = try next.snapshot()
+            let expected = try DashboardQueryService(store: store).snapshot(
+                now: now, calendar: UsageCalendar.utc, channel: channel,
+                metadata: .init(displayTitlesByThreadID: ["thread-cli": "Updated"])
+            )
+            XCTAssertEqual(result.totalTokens, channel == .codex ? 100 : 200)
+            XCTAssertEqual(result.workspaceUsage, expected.workspaceUsage)
+            XCTAssertEqual(result.modelUsage, expected.modelUsage)
+            XCTAssertEqual(result.activityRankings, expected.activityRankings)
+            XCTAssertEqual(result.quotas, expected.quotas)
+            XCTAssertEqual(result.weeklyQuota?.remaining, channel == .codex ? 0.4 : nil)
+        }
+        let pending = try read(.codex)
+        try store.commit(providerBatch(.codex, id: "other", total: 40))
+        XCTAssertEqual(try pending.snapshot().totalTokens, 100)
+        let changed = try read(.codex)
+        XCTAssertNil(changed.historyAnalysis)
+        XCTAssertEqual(try changed.snapshot().totalTokens, 140)
+        _ = try read(.all)
+        XCTAssertEqual(try read(.codex).snapshot().totalTokens, 140)
+        try store.resetImportedData(provider: .codex)
+        XCTAssertEqual(try read(.codex).snapshot().totalTokens, 0)
+        XCTAssertEqual(try read(.noneSelected).snapshot().totalTokens, 0)
+    }
+
     func testPreparedCodexMatchesFreshSQLAndIgnoresLaterCommits() throws {
         let url = temporaryDatabaseURL()
         let store = try UsageStore(databaseURL: url)

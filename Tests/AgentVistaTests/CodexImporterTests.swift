@@ -930,6 +930,43 @@ final class CodexImporterTests: XCTestCase {
         XCTAssertEqual(try store.usageEventCount(), 2)
     }
 
+    @MainActor
+    func testPersistentMalformedTailDoesNotDoubleForegroundImportAndRepairsOnNextRefresh() async throws {
+        let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 100, cached: 40, output: 20, reasoning: 5, plan: "plus")])
+        try fixture.appendRaw("{\n")
+        let counter = RefreshCounts()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: fixture.codexRoot, databaseURL: fixture.databaseURL,
+            beforeImport: { _ in await counter.recordImport() }, beforeQuery: { await counter.recordQuery() }
+        )
+        let dashboard = DashboardStore(client: client, automaticRefreshEnabled: false)
+        for round in 1...2 {
+            await dashboard.refreshUsage()
+            guard case .stale(let snapshot, _, _) = dashboard.state else { return XCTFail() }
+            XCTAssertEqual(snapshot.totalTokens, 120)
+            let imports = await counter.imports
+            let queries = await counter.queries
+            XCTAssertEqual(imports, round)
+            XCTAssertEqual(queries, round)
+        }
+        try fixture.replace(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 100, cached: 40, output: 20, reasoning: 5, plan: "plus"),
+            .token(input: 200, cached: 80, output: 40, reasoning: 10, plan: "plus", second: 7)])
+        await dashboard.refreshUsage()
+        guard case .loaded(let snapshot, _) = dashboard.state else { return XCTFail() }
+        XCTAssertEqual(snapshot.totalTokens, 240)
+        let imports = await counter.imports
+        XCTAssertEqual(imports, 3)
+    }
+
+    private actor RefreshCounts {
+        var imports = 0
+        var queries = 0
+        func recordImport() { imports += 1 }
+        func recordQuery() { queries += 1 }
+    }
+
     func testMalformedKnownEventStopsAtBadLineAndReportsOnlyControlledDetail() async throws {
         let fixture = try CodexFixture.make(events: [
             .sessionCLI,
@@ -1108,6 +1145,201 @@ final class CodexImporterTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertEqual(store.snapshot?.totalTokens, 215)
+    }
+
+    func testInPlaceRewriteAndGrowthMatchFullReplayAcrossRestart() async throws {
+        for grows in [false, true] {
+            let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+                .token(input: 100, cached: 40, output: 20, reasoning: 5, plan: "plus")])
+            let store = try UsageStore(databaseURL: fixture.databaseURL)
+            _ = await CodexImporter(rootURL: fixture.codexRoot, store: store).refresh(scope: .history)
+            let original = try XCTUnwrap(CodexSourceDiscovery().discover(rootURL: fixture.codexRoot).rollouts.first)
+            try fixture.replace(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+                .token(input: 350, cached: 40, output: 20, reasoning: 5, plan: "plus")])
+            if grows {
+                try fixture.append(.token(input: 150, cached: 50, output: 40, reasoning: 10, plan: "plus", second: 8))
+            }
+            try fixture.setRolloutModificationDate(Date().addingTimeInterval(3))
+            let changed = try XCTUnwrap(CodexSourceDiscovery().discover(rootURL: fixture.codexRoot).rollouts.first)
+            XCTAssertEqual(original.inode, changed.inode)
+            XCTAssertEqual(original.fileSize == changed.fileSize, !grows)
+            let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+            let result = await importer.refresh(scope: .foreground)
+            XCTAssertTrue(result.isSuccessful)
+            let expected: Int64 = grows ? 560 : 370
+            XCTAssertEqual(try store.totalUsage(), expected)
+            XCTAssertEqual(try store.hourlyUsage().reduce(0) { $0 + $1.totalTokens }, expected)
+            let retry = await importer.refresh(scope: .history)
+            XCTAssertEqual(retry.skippedFileCount, 1)
+            _ = await importer.rebuildFromLocalData()
+            XCTAssertEqual(try store.totalUsage(), expected)
+        }
+    }
+
+    func testIncompleteAutomaticReplacementRetainsPreviousCheckpointsAndRecovers() async throws {
+        let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 100, cached: 40, output: 20, reasoning: 5, plan: "plus")])
+        let store = try UsageStore(databaseURL: fixture.databaseURL)
+        let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+        _ = await importer.refresh(scope: .history)
+        let id = try XCTUnwrap(store.sessions().first?.sourceFileID)
+        let initial = try XCTUnwrap(store.fileCheckpoint(fileID: id))
+        for content in ["", "{", "{\n", "{}\n", CodexFixture.Event.sessionCLI.line + "\n{"] {
+            try Data(content.utf8).write(to: fixture.rolloutURL)
+            let result = await importer.refresh(scope: .foreground)
+            XCTAssertFalse(result.isSuccessful)
+            XCTAssertEqual(try store.totalUsage(), 120)
+            XCTAssertEqual(try store.hourlyUsage().first?.totalTokens, 120)
+            XCTAssertEqual(try store.fileCheckpoint(fileID: id)?.committedOffset, initial.committedOffset)
+        }
+        try fixture.replace(events: [.sessionCLI, .token(input: 50, cached: 0, output: 0, reasoning: 0, plan: nil)])
+        let result = await importer.refresh(scope: .foreground)
+        XCTAssertTrue(result.isSuccessful)
+        XCTAssertEqual(try store.totalUsage(), 50)
+    }
+
+    func testOrdinaryCommittedUsageStaysReadableDuringUnfinishedScan() async throws {
+        let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 100, cached: 40, output: 20, reasoning: 5, plan: "plus")])
+        let store = try UsageStore(databaseURL: fixture.databaseURL)
+        let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+        let result = await Task {
+            await importer.refresh(scope: .history, progress: { progress in
+                if progress.stage == .importing && progress.completedFileCount == 1 {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            })
+        }.value
+        XCTAssertFalse(result.isSuccessful)
+        let client = try LiveDashboardDataClient(codexRootURL: fixture.codexRoot, databaseURL: fixture.databaseURL)
+        guard case .loaded(let snapshot, _) = try await client.loadCached() else { return XCTFail() }
+        XCTAssertEqual(snapshot.totalTokens, 120)
+    }
+
+    func testUsageIdentityStillMatchesPersistedV2Events() {
+        let counters = TokenCounters(input: 100, cachedInput: 40, output: 20, reasoning: 5)
+        XCTAssertEqual(
+            UsageEventIdentity.fingerprint(threadID: "synthetic", segment: 2, counters: counters),
+            "6b23fe75b4d96a6eb7248ceba87dcf35133cd13453c44b39ed4e0496e3b1811d"
+        )
+    }
+
+    func testUnchangedForkFilesAreRecheckedAfterDatabaseOnlyChange() async throws {
+        let fixture = try makeNestedFork()
+        let store = try UsageStore(databaseURL: fixture.databaseURL)
+        let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+        let cancelled = await Task {
+            await importer.refresh(scope: .history, progress: { progress in
+                if progress.stage == .importing && progress.completedFileCount == 3 {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            })
+        }.value
+        XCTAssertFalse(cancelled.isSuccessful)
+        try store.database.execute(sql: "CREATE TEMP TABLE before_repair AS SELECT * FROM usage_events")
+        for _ in 0..<2 {
+            let result = await importer.refresh(scope: .history)
+            XCTAssertTrue(result.isSuccessful)
+            XCTAssertEqual(try store.totalUsage(), 240)
+        }
+        try store.database.execute(sql: "INSERT OR IGNORE INTO usage_events SELECT * FROM before_repair")
+        XCTAssertEqual(try store.totalUsage(), 720)
+        let repaired = await importer.refresh(scope: .history)
+        XCTAssertTrue(repaired.isSuccessful)
+        XCTAssertEqual(repaired.skippedFileCount, 3)
+        XCTAssertEqual(try store.totalUsage(), 240)
+        XCTAssertEqual(try store.hourlyUsage().reduce(0) { $0 + $1.totalTokens }, 240)
+    }
+
+    func testPendingForkCannotBeClearedByAnIncompleteInventory() async throws {
+        let fixture = try makeNestedFork()
+        let store = try UsageStore(databaseURL: fixture.databaseURL)
+        let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+        _ = await Task {
+            await importer.refresh(scope: .history, progress: { progress in
+                if progress.stage == .importing && progress.completedFileCount == 3 {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            })
+        }.value
+        let hidden = fixture.rolloutURL.appendingPathExtension("incomplete")
+        try FileManager.default.moveItem(at: fixture.rolloutURL, to: hidden)
+        let client = try LiveDashboardDataClient(codexRootURL: fixture.codexRoot, databaseURL: fixture.databaseURL)
+        do {
+            _ = try await client.loadInitial()
+            XCTFail("The missing original must not turn copied usage into complete data")
+        } catch LiveDashboardDataError.pendingForkReconciliation {}
+        XCTAssertTrue(try store.hasPendingForkReconciliation())
+        // Even a replacement of a different file must not clear this pending original.
+        let remaining = try XCTUnwrap(CodexSourceDiscovery().discover(rootURL: fixture.codexRoot).rollouts.first)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: remaining.url.path
+        )
+        do {
+            _ = try await client.loadInitial()
+            XCTFail("Automatic replay cannot discard the missing original")
+        } catch LiveDashboardDataError.pendingForkReconciliation {}
+        XCTAssertTrue(try store.hasPendingForkReconciliation())
+        try FileManager.default.moveItem(at: hidden, to: fixture.rolloutURL)
+        try fixture.archiveRollout()
+        guard case .loaded(let snapshot, _) = try await client.loadInitial().aggregate else { return XCTFail() }
+        XCTAssertEqual(snapshot.totalTokens, 240)
+        XCTAssertFalse(try store.hasPendingForkReconciliation())
+    }
+
+    func testFailedForkDeletionRetainsMarkerAndBlocksCachedTotalsUntilRecovery() async throws {
+        let fixture = try makeNestedFork()
+        let store = try UsageStore(databaseURL: fixture.databaseURL)
+        try store.database.execute(sql: """
+            CREATE TRIGGER prevent_removal BEFORE DELETE ON usage_events
+            BEGIN SELECT RAISE(ABORT, 'synthetic rollback'); END
+            """)
+        let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+        let result = await importer.refresh(scope: .history)
+        XCTAssertFalse(result.isSuccessful)
+        XCTAssertEqual(try store.totalUsage(), 720)
+        let client = try LiveDashboardDataClient(codexRootURL: fixture.codexRoot, databaseURL: fixture.databaseURL)
+        for channel in [UsageChannel.all, .codex] {
+            do {
+                _ = try await client.loadCached(channel: channel)
+                XCTFail("An unfinished reconciliation must not be visible")
+            } catch LiveDashboardDataError.pendingForkReconciliation {}
+        }
+        guard case .loaded(let other, _) = try await client.loadCached(channel: .antigravity) else {
+            return XCTFail("Antigravity must remain available")
+        }
+        XCTAssertEqual(other.totalTokens, 0)
+        try store.database.execute(sql: "DROP TRIGGER prevent_removal")
+        guard case .loaded(let snapshot, _) = try await client.loadInitial().aggregate else { return XCTFail() }
+        XCTAssertEqual(snapshot.totalTokens, 240)
+        XCTAssertEqual(try store.hourlyUsage().reduce(0) { $0 + $1.totalTokens }, 240)
+        XCTAssertFalse(try store.hasPendingForkReconciliation())
+    }
+
+    func testColdReadAfterCancelledForkReconcilesBeforePrewarming() async throws {
+        for cutoff in 1...3 {
+            let fixture = try makeNestedFork()
+            let store = try UsageStore(databaseURL: fixture.databaseURL)
+            let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+            let task = Task {
+                await importer.refresh(scope: .history, progress: { progress in
+                    if progress.stage == .importing && progress.completedFileCount == cutoff {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                })
+            }
+            let cancelled = await task.value
+            XCTAssertFalse(cancelled.isSuccessful)
+            let client = try LiveDashboardDataClient(codexRootURL: fixture.codexRoot, databaseURL: fixture.databaseURL)
+            let first = try await client.loadInitial()
+            guard case .loaded(let snapshot, _) = first.aggregate else { return XCTFail() }
+            XCTAssertEqual(snapshot.totalTokens, 240)
+            let prewarmed = await first.channels[.codex]?.value
+            XCTAssertEqual(prewarmed?.totalTokens, 240)
+            XCTAssertEqual(try store.hourlyUsage().reduce(0) { $0 + $1.totalTokens }, 240)
+            guard case .loaded(let final, _) = try await client.backfillHistory() else { return XCTFail() }
+            XCTAssertEqual(final.totalTokens, 240)
+        }
     }
 
     func testTruncationRebuildsDerivedUsageFromReplacement() async throws {

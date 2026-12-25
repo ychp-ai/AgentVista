@@ -6,6 +6,11 @@ struct DashboardSourceStatus: Sendable {
     private var antigravityIssues: [ImportIssue] = []
     private var antigravityLastSuccessfulRefresh: Date?
 
+    func changesEarlyHealth(_ results: [UsageProvider: ImportResult]) -> Bool {
+        guard let result = results[.antigravity] else { return false }
+        return antigravityIssues != result.issues
+    }
+
     // The persisted source status table describes Codex files only.
     mutating func record(
         _ results: [UsageProvider: ImportResult], refreshedAt: Date?, in store: UsageStore
@@ -63,7 +68,8 @@ struct DashboardSourceStatus: Sendable {
                 return .stale(
                     snapshot,
                     summary,
-                    "部分数据暂不可用，正在显示已成功读取的数据。"
+                    issues.contains(where: { $0.detail == "replacement-incomplete" })
+                        ? "Codex 替换文件尚未写完，暂时保留上次统计。" : "部分数据暂不可用，正在显示已成功读取的数据。"
                 )
             }
             return .loaded(snapshot, summary)

@@ -52,6 +52,11 @@ struct ProjectDetailView: View {
         .onDisappear {
             onDetailHover(nil)
         }
+        .onChange(of: entry.id) { selectedReplyConversationID = nil }
+        .onChange(of: range) { selectedReplyConversationID = nil }
+        .onChange(of: replySelection.conversation?.id) {
+            if replySelection.conversation == nil { selectedReplyConversationID = nil }
+        }
         .onExitCommand(perform: onClose)
     }
 
@@ -193,7 +198,7 @@ struct ProjectDetailView: View {
             )
             metricCard(
                 "回复",
-                value: "\(replyRows.count)",
+                value: "\(entry.visibleReplyCount)",
                 icon: "ellipsis.bubble.fill",
                 tint: AgentVistaTheme.accent
             )
@@ -808,20 +813,25 @@ struct ProjectDetailView: View {
         .help("切换任务排序方式")
     }
 
+    private var replySelection: ProjectReplySelection {
+        ProjectReplySelection(entry: entry, conversationID: selectedReplyConversationID)
+    }
+
     private var replyTable: some View {
-        detailCard(
+        let selection = replySelection
+        return detailCard(
             title: "回复明细",
             icon: "bubble.left.and.text.bubble.right",
             titleAccessory: {
-                replyConversationFilter
+                replyConversationFilter(selection.conversation)
             },
             trailing: {
                 EmptyView()
             }
         ) {
             ProjectReplyDetailList(
-                rows: replyRows,
-                emptyDescription: selectedReplyConversation == nil
+                rows: selection.rows,
+                emptyDescription: selection.conversation == nil
                     ? "该项目还没有可展示的回复"
                     : "该任务还没有可展示的回复"
             ) { row in
@@ -831,8 +841,8 @@ struct ProjectDetailView: View {
     }
 
     @ViewBuilder
-    private var replyConversationFilter: some View {
-        if let conversation = selectedReplyConversation {
+    private func replyConversationFilter(_ conversation: ProjectConversationUsage?) -> some View {
+        if let conversation {
             Button {
                 onDetailHover(nil)
                 selectedReplyConversationID = nil
@@ -991,35 +1001,6 @@ struct ProjectDetailView: View {
             }
         }
         return conversationSortOrder.sorted(filtered)
-    }
-
-    private var replyRows: [ProjectReplyDetailRow] {
-        let conversations = selectedReplyConversationID.map { selectedID in
-            (visibleConversations + entry.subagents).filter { $0.id == selectedID }
-        } ?? visibleConversations
-
-        return conversations.flatMap { conversation in
-            let title = conversation.displayTitle ?? conversation.shortThreadID
-            return conversation.replies.map {
-                ProjectReplyDetailRow(
-                    id: "\(conversation.id)-\($0.id)",
-                    conversationTitle: title,
-                    reply: $0,
-                    sourceLabel: conversation.sourceLabel
-                )
-            }
-        }
-        .sorted {
-            if $0.reply.displayAtMilliseconds != $1.reply.displayAtMilliseconds {
-                return $0.reply.displayAtMilliseconds > $1.reply.displayAtMilliseconds
-            }
-            return $0.id < $1.id
-        }
-    }
-
-    private var selectedReplyConversation: ProjectConversationUsage? {
-        guard let selectedReplyConversationID else { return nil }
-        return (visibleConversations + entry.subagents).first { $0.id == selectedReplyConversationID }
     }
 
     private var visibleConversations: [ProjectConversationUsage] {
@@ -1423,6 +1404,42 @@ private enum ProjectDetailTab: String, CaseIterable, Identifiable {
         case .overview: "rectangle.grid.2x2.fill"
         case .conversations: "list.bullet.rectangle"
         case .replies: "bubble.left.and.text.bubble.right"
+        }
+    }
+}
+
+/// Only the replies tab materializes detail rows. A filter that disappeared
+/// during refresh falls back to the current project's visible tasks.
+struct ProjectReplySelection {
+    let conversation: ProjectConversationUsage?
+    private let entry: WorkspaceUsageEntry
+
+    init(entry: WorkspaceUsageEntry, conversationID: String?) {
+        self.entry = entry
+        conversation = conversationID.flatMap { id in
+            entry.conversations.first { $0.id == id && $0.isIncludedInTaskMetrics }
+                ?? entry.subagents.first { $0.id == id }
+        }
+    }
+
+    var rows: [ProjectReplyDetailRow] {
+        let conversations = conversation.map { [$0] } ?? entry.visibleConversations
+        return conversations.flatMap { conversation in
+            let title = conversation.displayTitle ?? conversation.shortThreadID
+            return conversation.replies.map {
+                ProjectReplyDetailRow(
+                    id: "\(conversation.id)-\($0.id)",
+                    conversationTitle: title,
+                    reply: $0,
+                    sourceLabel: conversation.sourceLabel
+                )
+            }
+        }
+        .sorted {
+            if $0.reply.displayAtMilliseconds != $1.reply.displayAtMilliseconds {
+                return $0.reply.displayAtMilliseconds > $1.reply.displayAtMilliseconds
+            }
+            return $0.id < $1.id
         }
     }
 }

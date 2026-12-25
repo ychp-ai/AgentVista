@@ -1,6 +1,12 @@
 import Foundation
 
 extension UsageReader {
+    func hasPendingForkReconciliation() throws -> Bool {
+        try !database.query(sql: """
+            SELECT 1 FROM source_status WHERE provider = 'codex' AND source_kind GLOB 'fork:*' LIMIT 1
+            """).isEmpty
+    }
+
     /// The source summary always covers every channel, even for a filtered dashboard.
     func antigravitySessionKinds() throws -> Set<UsageSourceKind> {
         let rows = try database.query(
@@ -10,6 +16,15 @@ extension UsageReader {
         return try Set(rows.map {
             try SQLiteRow(table: "sessions", values: $0).requiredEnum("source_kind", as: UsageSourceKind.self)
         })
+    }
+
+    func pendingForkFiles() throws -> [String] {
+        try database.mapQuery(sql: """
+            SELECT source_kind FROM source_status WHERE provider = 'codex' AND source_kind GLOB 'fork:*'
+            """) { row in
+                let key = try SQLiteRow(table: "source_status", values: row).requiredString("source_kind")
+                return String(key.dropFirst("fork:".count))
+            }
     }
 
     func sourceFacts() throws -> StoredSourceFacts {

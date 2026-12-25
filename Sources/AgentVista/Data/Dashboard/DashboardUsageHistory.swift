@@ -9,6 +9,11 @@ struct DashboardUsageHistory {
     private let providerRevisions: [UsageProvider: Int64]
     let analysis: DashboardHistoryAnalysis
 
+    /// Must be checked inside the snapshot that reads activity, quotas and sessions.
+    func matches(_ store: UsageReader) throws -> Bool {
+        try store.usageDayRevisions() == revisions
+    }
+
     private static func dayStart(_ timestamp: Int64) -> Int64 {
         // Mirror the v20 trigger, including timestamps before the Unix epoch.
         timestamp < 0 ? Int64.min : timestamp / 86_400_000 * 86_400_000

@@ -36,8 +36,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onOpenDashboard: { [weak self] in self?.openDashboard() },
             onOpenSettings: { [weak self] in self?.openSettings() }
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(timeDidChange), name: NSWorkspace.didWakeNotification, object: nil
+        )
+        for name in [NSNotification.Name.NSSystemTimeZoneDidChange, .NSSystemClockDidChange, .NSCalendarDayChanged] {
+            NotificationCenter.default.addObserver(self, selector: #selector(timeDidChange), name: name, object: nil)
+        }
         usageReminderController.start()
         updateService.start()
+    }
+
+    @objc private nonisolated func timeDidChange(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.store.timeDidChange() }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

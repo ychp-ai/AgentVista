@@ -323,6 +323,96 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(refreshedQueryCount, 2)
     }
 
+    func testQuotaExpiresWhileIdleOrWhileAnalysisIsInFlightWithoutImport() async throws {
+        for slow in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let db = root.appendingPathComponent("usage.sqlite")
+            try seedLocalUsageWithWeeklyQuota(at: db)
+            let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_999))
+            let gate = LiveSerializationProbe()
+            let client = try LiveDashboardDataClient(
+                codexRootURL: root, databaseURL: db, now: { clock.withLock { $0 } }, calendar: UsageCalendar.utc,
+                beforeImport: { _ in XCTFail("Time changes must not start an import") },
+                analyze: { input in
+                    if slow { await gate.pause() }
+                    return try input.snapshot()
+                }
+            )
+            let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+            let load = Task { await store.loadCached() }
+            if slow {
+                await eventually { await gate.foregroundImportIsPaused }
+            } else {
+                await load.value
+                XCTAssertEqual(store.snapshot?.visibleQuotas.count, 1)
+            }
+            let prior = store.snapshot
+            let reset = Date(timeIntervalSince1970: 2_000)
+            clock.withLock { $0 = reset }
+            await gate.resumeForegroundImport()
+            await load.value
+            XCTAssertEqual(store.snapshot?.visibleQuotas.count, 0)
+            XCTAssertEqual(store.aggregateSnapshot?.quotas.count, 0)
+            let status = StatusItemPresentation(snapshot: prior ?? store.snapshot, configuration: .standard, now: reset)
+            XCTAssertTrue(status.metrics.isEmpty)
+            store.selectChannel(.all)
+            XCTAssertEqual(store.snapshot?.visibleQuotas.count, 0)
+            guard case .loaded(let snapshot, _) = store.state else { return XCTFail() }
+            XCTAssertTrue(snapshot.quotas.isEmpty)
+        }
+    }
+
+    func testClockCrossingMidnightDuringFirstReadRevalidatesOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appendingPathComponent("usage.sqlite")
+        try seedLocalUsageWithWeeklyQuota(at: database)
+        let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 86_399))
+        let gate = LiveSerializationProbe()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: root, databaseURL: database, now: { clock.withLock { $0 } }, calendar: UsageCalendar.utc,
+            beforeImport: { _ in XCTFail() }, beforeQuery: { await gate.recordQueryEntry() },
+            analyze: { input in
+                if input.window.now.timeIntervalSince1970 < 86_400 { await gate.pause() }
+                return try input.snapshot()
+            }
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        let read = Task { await store.loadCached() }
+        await eventually { await gate.foregroundImportIsPaused }
+        clock.withLock { $0 = Date(timeIntervalSince1970: 86_401) }
+        store.timeDidChange()
+        await gate.resumeForegroundImport()
+        await read.value
+        await eventually { store.snapshot?.todayTokens == 0 }
+        XCTAssertEqual(store.snapshot?.totalTokens, 10)
+        let reads = await gate.queryEntryCount
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testClockChangeRefreshesLocalPeriodsWithoutStartingSources() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appendingPathComponent("usage.sqlite")
+        try seedLocalUsageWithWeeklyQuota(at: database)
+        let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_999))
+        let client = try LiveDashboardDataClient(
+            codexRootURL: root, databaseURL: database, now: { clock.withLock { $0 } }, calendar: UsageCalendar.utc,
+            beforeImport: { _ in XCTFail("A day change must not rescan files") }
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        let total = try XCTUnwrap(store.snapshot?.totalTokens)
+        XCTAssertGreaterThan(total, 0)
+        XCTAssertEqual(store.snapshot?.todayTokens, total)
+        clock.withLock { $0 = Date(timeIntervalSince1970: 86_401) }
+        store.timeDidChange()
+        await eventually { store.snapshot?.todayTokens == 0 }
+        XCTAssertEqual(store.snapshot?.totalTokens, total)
+        XCTAssertTrue(store.snapshot?.visibleQuotas.isEmpty == true)
+    }
+
     func testReturningToAllAfterQuotaResetReadsCommittedData() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1547,6 +1637,60 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertFalse(disabledSummary.antigravityEnabled)
     }
 
+    func testUnchangedAntigravitySkipsEarlyQueriesButMetadataAndHealthChangesPublish() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = root.appendingPathComponent("test.sqlite")
+        let roots = AntigravitySourceRoots(home: root)
+        let codex = root.appendingPathComponent("codex")
+        for dir in [roots.ide, roots.cli, roots.orca, codex] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try seedLocalUsageWithWeeklyQuota(at: db)
+        let writer = try UsageStore(databaseURL: db)
+        let id = "11111111-1111-4111-8111-111111111111"
+        let dir = roots.ide.appendingPathComponent("brain/\(id)/.system_generated/logs")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let line = #"{"type":"PLANNER_RESPONSE","step_index":1,"created_at":"2026-01-01T00:00:01Z","model":"gemini-test","input_tokens":42}"#
+        let file = dir.appendingPathComponent("transcript.jsonl")
+        try Data((line + "\n").utf8).write(to: file)
+        let initial = await AntigravityImporter(roots: roots, store: writer).refresh(scope: .history)
+        XCTAssertTrue(initial.isSuccessful)
+        let counter = LiveSerializationProbe()
+        let client = try LiveDashboardDataClient(
+            codexRootURL: codex, databaseURL: db, antigravityRoots: roots,
+            antigravityPreferences: { .init(isCollectionEnabled: true) },
+            beforeQuery: { await counter.recordQueryEntry() }
+        )
+        guard case .loaded(let cached, _) = try await client.loadInitial().aggregate else { return XCTFail() }
+        XCTAssertEqual(cached.totalTokens, 52)
+        for scope in [ImportScope.foreground, .history] {
+            let unchanged = try await client.refreshEarlySources(scope: scope)
+            XCTAssertTrue(unchanged == nil)
+        }
+        _ = try await client.refreshForDisplay()
+        _ = try await client.backfillHistory()
+        let reads = await counter.queryEntryCount
+        XCTAssertEqual(reads, 3)
+        let index = try SQLiteDatabase(url: roots.ide.appendingPathComponent("conversation_summaries.db"))
+        try index.execute(sql: "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT)")
+        try index.execute(sql: "INSERT INTO conversation_summaries VALUES (?, 'Synthetic')", bindings: [.text(id)])
+        guard case .loaded(let renamed, _) = try await client.refreshEarlySources(scope: .history) else {
+            return XCTFail("A newly discovered title should be published before the Codex scan")
+        }
+        XCTAssertEqual(renamed.totalTokens, 52)
+        XCTAssertTrue(renamed.workspaceUsage.allTime.entries.flatMap(\.conversations).contains { $0.displayTitle == "Synthetic" })
+        let unchanged = try await client.refreshEarlySources(scope: .history)
+        XCTAssertTrue(unchanged == nil)
+        try Data((line + "\n{\n").utf8).write(to: file)
+        guard case .stale = try await client.refreshEarlySources(scope: .history) else { return XCTFail() }
+        try Data((line + "\n").utf8).write(to: file)
+        guard case .loaded(let repaired, _) = try await client.refreshEarlySources(scope: .history) else {
+            return XCTFail("Recovery must clear the warning even when totals do not change")
+        }
+        XCTAssertEqual(repaired.totalTokens, 52)
+    }
+
     func testStartPublishesAntigravityBeforeSlowCodexImportFinishes() async throws {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("AGY-startup-\(UUID().uuidString)")
@@ -2294,11 +2438,14 @@ final class DashboardStoreTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<200 {
+        // A fixed number of yields can expire before the SQLite reader
+        // gets scheduled, especially when an expired warmup needs a new read.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        repeat {
             if await condition() { return }
-            await Task.yield()
-        }
-        XCTFail("Condition was not met", file: file, line: line)
+            try? await Task.sleep(for: .milliseconds(1))
+        } while !Task.isCancelled && ContinuousClock.now < deadline
+        XCTFail("Condition was not met within two seconds", file: file, line: line)
     }
 }
 

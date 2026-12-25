@@ -4,10 +4,13 @@ actor LiveDashboardDataClient: DashboardDataClient {
     private var sourceStatus = DashboardSourceStatus()
     private let writer: UsageStore
     private let sources: UsageSources
+    private let codex: CodexUsageSource
     private let quotaSource: AntigravityQuotaSource
     private let reader: DashboardReader
     private let now: @Sendable () -> Date
-    private let calendar: Calendar
+    private let fixedCalendar: Calendar?
+    private nonisolated var calendar: Calendar { fixedCalendar ?? .current }
+    nonisolated var displayDate: Date { now() }
     private let usageCalendar: Calendar
     private let firstSubscriptionDate: @Sendable () -> Date?
     private let beforeQuery: @Sendable () async -> Void
@@ -19,6 +22,7 @@ actor LiveDashboardDataClient: DashboardDataClient {
     // A projection can wait behind a channel query. A later import, new
     // metadata read or quota refresh invalidates its captured inputs.
     private var projectionVersion: UInt64 = 0
+    private var lastAggregateAntigravityEnabled: Bool?
     private var writerHasExclusiveAccess = false
     private var waiters: [Resource: [OperationWaiter]] = [:]
 
@@ -26,7 +30,7 @@ actor LiveDashboardDataClient: DashboardDataClient {
         codexRootURL: URL,
         databaseURL: URL,
         now: @escaping @Sendable () -> Date = Date.init,
-        calendar: Calendar = .current,
+        calendar: Calendar? = nil,
         usageCalendar: Calendar = UsageCalendar.utc,
         firstSubscriptionDate: @escaping @Sendable () -> Date? = { nil },
         antigravityRoots: AntigravitySourceRoots? = nil,
@@ -53,18 +57,19 @@ actor LiveDashboardDataClient: DashboardDataClient {
                 preferences: antigravityPreferences, now: now
             ))
         }
-        registered.append(CodexUsageSource(
-            rootURL: codexRootURL, store: store, calendar: calendar,
+        codex = CodexUsageSource(
+            rootURL: codexRootURL, store: store, calendar: calendar ?? .autoupdatingCurrent,
             beforeImport: beforeImport
-        ))
+        )
+        registered.append(codex)
         sources = UsageSources(registered)
         quotaSource = AntigravityQuotaSource(
-            roots: antigravityRoots, calendar: calendar, now: now,
+            roots: antigravityRoots, calendar: calendar ?? .autoupdatingCurrent, now: now,
             preferences: antigravityPreferences, quotaFetcher: antigravityQuotaFetcher,
             modelFetcher: antigravityModelFetcher
         )
         self.now = now
-        self.calendar = calendar
+        fixedCalendar = calendar
         self.usageCalendar = usageCalendar
         self.firstSubscriptionDate = firstSubscriptionDate
         self.beforeQuery = beforeQuery
@@ -90,14 +95,41 @@ actor LiveDashboardDataClient: DashboardDataClient {
     }
 
     private func load(
-        channel: UsageChannel, prewarm: Bool = false, importResults: [UsageProvider: ImportResult] = [:]
+        channel: UsageChannel, prewarm: Bool = false
     ) async throws -> InitialDashboardData {
+        do {
+            return try await readCommitted(channel: channel, prewarm: prewarm)
+        } catch LiveDashboardDataError.pendingForkReconciliation {
+            // Drop the read slot before waiting for the current writer. Only
+            // startup may resume an interrupted import. Cached reads stay read-only.
+            try await awaitReconciliation(resume: prewarm)
+            return try await readCommitted(channel: channel, prewarm: prewarm)
+        }
+    }
+
+    private func awaitReconciliation(resume: Bool) async throws {
+        try await acquire(.writer)
+        defer { finishWrite() }
+        guard try writer.hasPendingForkReconciliation() else { return }
+        guard resume else { throw LiveDashboardDataError.pendingForkReconciliation }
+        projectionVersion &+= 1
+        if let result = try await codex.run(.refresh(.history, beforeReset: {
+            try await self.reserveForReset()
+        }), earlyOnly: false) {
+            try Task.checkCancellation()
+            try sourceStatus.record([.codex: result], refreshedAt: nil, in: writer)
+        }
+    }
+
+    private func readCommitted(channel: UsageChannel, prewarm: Bool) async throws -> InitialDashboardData {
         let slot: Resource = channel == .all ? .aggregate : .channel
         try await acquire(slot)
         defer { release(slot) }
         if channel == .all { projectionVersion &+= 1 }
         let input = try await prepare(channel: channel)
-        return try await input.result(prewarm: prewarm, importResults: importResults, analyze: analyze)
+        let result = try await input.result(prewarm: prewarm, importResults: [:], analyze: analyze)
+        if channel == .all { lastAggregateAntigravityEnabled = input.antigravityEnabled }
+        return result
     }
 
     func refreshEarlySources(scope: ImportScope) async throws -> DashboardDataResult? {
@@ -105,12 +137,13 @@ actor LiveDashboardDataClient: DashboardDataClient {
         defer { finishWrite() }
         let results = try await sources.run(.refresh(scope), earlyOnly: true)
         guard !results.isEmpty else { return nil }
+        let changed = results.values.contains(where: \.hasDashboardChanges)
+            || sourceStatus.changesEarlyHealth(results)
+            || lastAggregateAntigravityEnabled != sources.isEnabled(.antigravity)
+        // Keep the scan evidence and health timestamps even if the initial
+        // aggregate already includes every visible value from this pass.
         try sourceStatus.record(results, refreshedAt: scope == .foreground ? now() : nil, in: writer)
-        // The initial committed snapshot is already visible. Empty roots
-        // provide no new content to publish ahead of the regular refresh.
-        guard results.values.contains(where: {
-            !$0.isSuccessful || $0.discoveredFileIDs?.isEmpty != true
-        }) else { return nil }
+        guard changed else { return nil }
         return try await loadCachedAfterImport(results).aggregate
     }
 
@@ -172,7 +205,12 @@ actor LiveDashboardDataClient: DashboardDataClient {
         let version = projectionVersion
         let input = try await prepare(channel: .all)
         let result = try await input.result(prewarm: false, importResults: results, analyze: analyze).aggregate
-        guard !exclusive, case .loaded = result else { return DashboardUpdate(aggregate: result) }
+        lastAggregateAntigravityEnabled = input.antigravityEnabled
+        guard !exclusive, case .loaded = result else {
+            return DashboardUpdate(
+                aggregate: result, shouldConfirmPartialRead: results.values.contains(where: \.hasTransientFailure)
+            )
+        }
         return DashboardUpdate(aggregate: result) { channel in
             try await self.project(channel, from: input, version: version)
         }
@@ -190,7 +228,7 @@ actor LiveDashboardDataClient: DashboardDataClient {
            sources.isEnabled(.antigravity) == input.antigravityEnabled,
            currentContext.isFresh(since: original),
            currentContext.canDisplay(
-               original, quotas: input.query.quota.snapshots, inference: input.query.antigravityPlanInference
+               original, quotas: input.query.aggregateQuota.snapshots, inference: input.query.antigravityPlanInference
            ) {
             return try await input.project(provider)
         }

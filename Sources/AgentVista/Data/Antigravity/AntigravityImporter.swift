@@ -39,6 +39,7 @@ actor AntigravityImporter {
         var skipped = 0
         var issues = inventory.issues
         var foundIndex = false
+        var hasDashboardChanges = false
         for source in sources {
             guard !Task.isCancelled else { break }
             let metadata = indexReader.metadata(for: source)
@@ -79,6 +80,7 @@ actor AntigravityImporter {
                     let oldOffset = checkpoint?.committedOffset ?? 0
                     let outcome = try importFile(source, previous: checkpoint, session: session,
                                                  metadata: metadata, replacing: replacing, now: now)
+                    if outcome.hasDashboardChanges { hasDashboardChanges = true }
                     checkpoint = outcome.file
                     session = outcome.session
                     replacing = false
@@ -98,7 +100,7 @@ actor AntigravityImporter {
         }
         return ImportResult(scope: scope, processedFileCount: processed, skippedFileCount: skipped,
                             issues: issues, indexHealth: foundIndex ? .available : .missing,
-                            discoveredFileIDs: sources.map(\.fileID))
+                            discoveredFileIDs: sources.map(\.fileID), hasDashboardChanges: hasDashboardChanges)
     }
 
     /// Titles and parent edges are retained in memory only and refreshed with discovered sources.
@@ -278,7 +280,11 @@ actor AntigravityImporter {
         } catch {
             throw AntigravityImportError(kind: .store, detail: "transaction-failed")
         }
-        return AntigravityFileImportResult(issue: issue, file: file, session: storedSession)
+        return AntigravityFileImportResult(
+            issue: issue, file: file, session: storedSession,
+            hasDashboardChanges: replacing || storedSession != session || !states.isEmpty
+                || !usageEvents.isEmpty || !activities.isEmpty
+        )
     }
 
     private static func fingerprint(_ value: String) -> String {
@@ -330,6 +336,7 @@ private struct AntigravityFileImportResult {
     let issue: ImportIssue?
     let file: FileCheckpoint
     let session: StoredSession
+    let hasDashboardChanges: Bool
 }
 
 private struct AntigravityImportError: Error {

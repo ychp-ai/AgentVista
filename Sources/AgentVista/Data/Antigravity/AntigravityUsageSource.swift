@@ -19,7 +19,7 @@ actor AntigravityUsageSource: UsageDataSource {
     nonisolated var isEnabled: Bool { preferences().isCollectionEnabled }
 
     func run(_ request: UsageImportRequest, earlyOnly: Bool) async -> ImportResult? {
-        let imported: ImportResult
+        var imported: ImportResult
         switch request {
         case .refresh(let scope, _):
             if !earlyOnly, await importer.consumeEarlyScan(for: scope) { return nil }
@@ -34,6 +34,7 @@ actor AntigravityUsageSource: UsageDataSource {
             result.displayTitlesByThreadID[id] = metadata.title
             result.parentThreadIDsByChildThreadID[id] = metadata.parentThreadID
         }
+        if result != metadata { imported.hasDashboardChanges = true }
         metadata = result
         return imported
     }

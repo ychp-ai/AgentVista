@@ -18,7 +18,7 @@ enum ImportIssueKind: String, Sendable {
     case unsupportedFormat
 }
 
-struct ImportIssue: Sendable, Equatable {
+struct ImportIssue: Error, Sendable, Equatable {
     let kind: ImportIssueKind
     let fileID: String?
     let detail: String
@@ -32,6 +32,9 @@ struct ImportResult: Sendable {
     let indexHealth: SourceIndexHealth
     let discoveredFileIDs: [String]?
     let successfullyProcessedFileIDs: [String]
+    // A scan may advance checkpoints without changing any visible records.
+    // In-memory titles and parent edges can also change without new events.
+    var hasDashboardChanges: Bool
 
     init(
         scope: ImportScope,
@@ -40,7 +43,8 @@ struct ImportResult: Sendable {
         issues: [ImportIssue],
         indexHealth: SourceIndexHealth,
         discoveredFileIDs: [String]?,
-        successfullyProcessedFileIDs: [String] = []
+        successfullyProcessedFileIDs: [String] = [],
+        hasDashboardChanges: Bool? = nil
     ) {
         self.scope = scope
         self.processedFileCount = processedFileCount
@@ -49,9 +53,19 @@ struct ImportResult: Sendable {
         self.indexHealth = indexHealth
         self.discoveredFileIDs = discoveredFileIDs
         self.successfullyProcessedFileIDs = successfullyProcessedFileIDs
+        self.hasDashboardChanges = hasDashboardChanges ?? (processedFileCount > 0)
     }
 
     var isSuccessful: Bool { issues.isEmpty }
+
+    var hasTransientFailure: Bool {
+        issues.contains { issue in
+            switch issue.kind {
+            case .discovery, .read, .index: true
+            case .decode, .unsupportedFormat, .store: false
+            }
+        }
+    }
 }
 
 struct ImportProgress: Sendable, Equatable {
