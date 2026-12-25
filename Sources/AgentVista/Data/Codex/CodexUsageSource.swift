@@ -18,7 +18,7 @@ actor CodexUsageSource: UsageDataSource {
         discovery = CodexSourceDiscovery()
     }
 
-    func run(_ request: UsageImportRequest) async throws -> ImportResult {
+    func run(_ request: UsageImportRequest, earlyOnly: Bool) async throws -> ImportResult? {
         switch request {
         case .refresh(let scope, let beforeReset):
             await beforeImport(scope)

@@ -7,6 +7,16 @@ import os
 
 @MainActor
 final class DashboardChannelCacheTests: XCTestCase {
+    func testCrossingUsageDayInvalidatesBothChannelAndAggregate() {
+        let cache = DashboardChannelCache()
+        for channel in [UsageChannel.codex, .all] {
+            cache.store(.empty(.fixture), for: channel, revision: 1, at: Date(timeIntervalSince1970: 86_399))
+            guard case .miss = cache.lookup(channel, revision: 1, at: Date(timeIntervalSince1970: 86_401)) else {
+                return XCTFail("The previous day's totals must not be reused")
+            }
+        }
+    }
+
     func testOlderSnapshotCanBeDisplayedUntilItsQuotaResets() {
         let cache = DashboardChannelCache()
         let start = Date(timeIntervalSince1970: 10_000)
@@ -311,6 +321,72 @@ final class DashboardStoreTests: XCTestCase {
         await eventually { store.snapshot?.todayTokens == 450 && !store.isChannelLoading }
         let refreshedQueryCount = await client.channelQueryCount
         XCTAssertEqual(refreshedQueryCount, 2)
+    }
+
+    func testReturningToAllAfterQuotaResetReadsCommittedData() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = root.appendingPathComponent("usage.sqlite")
+        try seedLocalUsageWithWeeklyQuota(at: db)
+        let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_999))
+        let client = try LiveDashboardDataClient(
+            codexRootURL: root, databaseURL: db, now: { clock.withLock { $0 } }, calendar: UsageCalendar.utc
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        XCTAssertEqual(store.snapshot?.visibleQuotas.count, 1)
+        clock.withLock { $0 = Date(timeIntervalSince1970: 2_001) }
+        store.selectChannel(.codex)
+        await eventually { !store.isChannelLoading }
+        XCTAssertEqual(store.snapshot?.visibleQuotas.count, 0)
+        store.selectChannel(.all)
+        XCTAssertTrue(store.snapshot?.visibleQuotas.isEmpty ?? true)
+        await eventually { !store.isChannelLoading }
+        XCTAssertEqual(store.snapshot?.visibleQuotas.count, 0)
+        XCTAssertEqual(store.aggregateSnapshot?.visibleQuotas.count, 0)
+    }
+
+    func testChannelSelectionCannotClearRefreshFailure() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 17), .fixture),
+            refreshResults: [.loaded(.fixture(todayTokens: 19), .fixture)], refreshFailure: .fixture
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        await store.refreshUsage()
+        guard case .stale = store.state else { return XCTFail() }
+        store.selectChannel(.noneSelected)
+        store.selectChannel(.all)
+        await eventually { !store.isChannelLoading }
+        guard case .stale = store.state else { return XCTFail("Still waiting for a successful refresh") }
+        XCTAssertEqual(store.snapshot?.todayTokens, 17)
+        await client.clearRefreshFailure()
+        await store.refreshUsage()
+        guard case .loaded = store.state else { return XCTFail("A successful refresh must clear the warning") }
+        XCTAssertEqual(store.snapshot?.todayTokens, 19)
+    }
+
+    func testExpiredSnapshotIsNotRestoredByErrorFallbacks() async {
+        let quota = QuotaSnapshot(
+            id: "7d", title: "7d", remaining: 0.5, resetText: "", resetsAt: Date(timeIntervalSince1970: 2_000)
+        )
+        for unsupported in [false, true] {
+            let client = FakeDashboardDataClient(
+                loadResult: .loaded(.fixture(todayTokens: 17, quotas: [quota]), .fixture),
+                refreshResults: [.unsupported("fixture")], refreshFailure: unsupported ? nil : .fixture
+            )
+            client.clock.withLock { $0 = Date(timeIntervalSince1970: 1_999) }
+            let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+            await store.loadCached()
+            XCTAssertEqual(store.snapshot?.quotas.count, 1)
+            client.clock.withLock { $0 = Date(timeIntervalSince1970: 2_000) }
+            await store.refreshUsage()
+            switch (unsupported, store.state) {
+            case (false, .failed), (true, .unsupported): break
+            default: XCTFail("An error cannot restore a snapshot with expired quotas")
+            }
+            XCTAssertNil(store.aggregateSnapshot)
+        }
     }
 
     func testExpiredQuotaIsNotReusedFromChannelCache() async {
@@ -1159,6 +1235,65 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot?.todayTokens, 25)
     }
 
+    func testLateQuotaOnlyReadsAgainForChangedObservations() async throws {
+        for changed in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let db = root.appendingPathComponent("usage.sqlite")
+            try seedLocalUsageWithWeeklyQuota(at: db)
+            let probe = LiveSerializationProbe()
+            let roots = AntigravitySourceRoots(home: root)
+            let client = try LiveDashboardDataClient(
+                codexRootURL: root.appendingPathComponent("codex"), databaseURL: db,
+                now: { Date(timeIntervalSince1970: 1_000) }, calendar: UsageCalendar.utc,
+                antigravityRoots: roots, antigravityPreferences: { .init(isCollectionEnabled: true) },
+                antigravityQuotaFetcher: { _, _ in
+                    await probe.pause()
+                    guard changed else { return nil }
+                    let quota = QuotaSnapshot(id: "agy-7d", title: "7d", remaining: 0.65, resetText: "",
+                                              provider: .antigravity, window: .weekly)
+                    return .init(quotas: [quota], planInference: nil)
+                },
+                beforeQuery: { await probe.recordQueryEntry() }
+            )
+            let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+            await store.refreshUsage()
+            await eventually { await probe.foregroundImportIsPaused }
+            let first = await probe.queryEntryCount
+            XCTAssertEqual(first, 1)
+            await probe.resumeForegroundImport()
+            await eventually { !store.isRefreshingQuotas }
+            let last = await probe.queryEntryCount
+            XCTAssertEqual(last, changed ? 2 : 1)
+            XCTAssertEqual(store.snapshot?.visibleQuotas.count, changed ? 2 : 1)
+            XCTAssertEqual(store.snapshot?.totalTokens, 10)
+        }
+    }
+
+    func testQuotaReadRetriesOnceWhenNewerUsagePublishesDuringRead() async {
+        let quota = QuotaSnapshot(id: "7d", title: "7d", remaining: 0.75, resetText: "later")
+        let older = DashboardDataResult.loaded(.fixture(todayTokens: 10), .fixture)
+        let client = FakeDashboardDataClient(
+            loadResult: .loaded(.fixture(todayTokens: 23, quotas: [quota]), .fixture),
+            refreshResults: [older, .loaded(.fixture(todayTokens: 23), .fixture)]
+        )
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await client.pauseQuotaRead()
+        await client.pauseNextRead()
+        await store.refreshUsage()
+        await eventually { await client.readIsPaused }
+        await client.finishRead(.success(older))
+        await eventually { await client.readIsPaused }
+        await store.refreshUsage()
+        XCTAssertEqual(store.snapshot?.todayTokens, 23)
+        await client.finishRead(.success(older))
+        await eventually { !store.isRefreshingQuotas }
+        XCTAssertEqual(store.snapshot?.weeklyQuota?.remaining, 0.75)
+        XCTAssertEqual(store.snapshot?.todayTokens, 23)
+        let reads = await client.loadCachedCount
+        XCTAssertEqual(reads, 2)
+    }
+
     func testLateQuotaReadUsesLatestUsageAndPreferences() async {
         let quota = QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.75, resetText: "稍后重置")
         let client = FakeDashboardDataClient(
@@ -1172,7 +1307,7 @@ final class DashboardStoreTests: XCTestCase {
         await store.subscriptionPreferenceDidChange()
         XCTAssertEqual(store.snapshot?.todayTokens, 23)
 
-        // The observation is new, but its accompanying snapshot used the old settings.
+        // The quota request started under the old preferences. Read only after it completes.
         await client.setCachedResult(.loaded(.fixture(todayTokens: 23, quotas: [quota]), .fixture))
         await client.finishRead(.success(.loaded(.fixture(todayTokens: 10, quotas: [quota]), .fixture)))
         await eventually { store.snapshot?.weeklyQuota?.remaining == 0.75 }
@@ -1328,7 +1463,8 @@ final class DashboardStoreTests: XCTestCase {
         guard case let .loaded(cached, _) = try await client.loadCached() else { return XCTFail("Expected local fallback") }
         XCTAssertEqual(cached.visibleQuotas.first?.remainingPercent, 57)
         XCTAssertNil(cached.antigravityPlanInference, "Orca's default-account fallback must not infer a plan")
-        guard case let .loaded(fresh, _)? = try await client.refreshQuotas() else { return XCTFail("Expected CLI quota") }
+        guard try await client.updateQuotaObservations(),
+              case let .loaded(fresh, _) = try await client.loadCached() else { return XCTFail("Expected CLI quota") }
         XCTAssertEqual(fresh.visibleQuotas.first?.remainingPercent, 65)
         XCTAssertEqual(fresh.visibleQuotas.first?.observationSource, "AGY CLI 最近观测")
         XCTAssertEqual(fresh.antigravityPlanInference?.kind, .advancedModel)
@@ -1337,8 +1473,8 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(agyOnly.antigravityPlanInference?.kind, .advancedModel)
         XCTAssertTrue(agyOnly.visibleQuotas(showsFiveHour: false, showsWeekly: false).isEmpty)
         XCTAssertEqual(agyOnly.antigravityPlanInference?.kind, .advancedModel, "Quota display preferences must not affect inference")
-        let throttled = try await client.refreshQuotas()
-        XCTAssertNil(throttled)
+        let changed = try await client.updateQuotaObservations()
+        XCTAssertFalse(changed)
 
         let emptyCLI = try LiveDashboardDataClient(
             codexRootURL: home.appendingPathComponent("empty-codex"),
@@ -1349,7 +1485,7 @@ final class DashboardStoreTests: XCTestCase {
                 .init(hasAdvancedGeminiModel: true, observedAt: now, expiresAt: now.addingTimeInterval(600))
             }
         )
-        guard case .empty? = try await emptyCLI.refreshQuotas() else {
+        guard try await emptyCLI.updateQuotaObservations(), case .empty = try await emptyCLI.loadCached() else {
             return XCTFail("A successful empty CLI response must not be mixed with Orca's possibly different account")
         }
 
@@ -1362,7 +1498,8 @@ final class DashboardStoreTests: XCTestCase {
                 .init(hasAdvancedGeminiModel: true, observedAt: now, expiresAt: now.addingTimeInterval(600))
             }
         )
-        guard case let .loaded(fallback, _)? = try await failedCLI.refreshQuotas() else {
+        guard try await failedCLI.updateQuotaObservations(),
+              case let .loaded(fallback, _) = try await failedCLI.loadCached() else {
             return XCTFail("A failed CLI read should fall back to the local quota")
         }
         XCTAssertEqual(fallback.visibleQuotas.first?.remainingPercent, 57)
@@ -2297,12 +2434,17 @@ private actor ChannelDashboardDataClient: DashboardDataClient {
 }
 
 private actor FakeDashboardDataClient: DashboardDataClient {
+    nonisolated let clock = OSAllocatedUnfairLock<Date?>(initialState: nil)
+    nonisolated var cacheContext: DashboardCacheContext {
+        DashboardCacheContext(now: clock.withLock { $0 } ?? Date())
+    }
+
     private var loadResult: DashboardDataResult
     private var currentResult: DashboardDataResult
     private var refreshResults: [DashboardDataResult]
     private let backfillResult: DashboardDataResult
     private let rebuildResult: DashboardDataResult
-    private let refreshFailure: FakeClientError?
+    private var refreshFailure: FakeClientError?
     private let pauseRefresh: Bool
     private let pauseBackfill: Bool
     private let pauseRebuild: Bool
@@ -2345,13 +2487,15 @@ private actor FakeDashboardDataClient: DashboardDataClient {
     }
 
     func pauseNextRead() { shouldPauseRead = true }
+    func clearRefreshFailure() { refreshFailure = nil }
     func pauseQuotaRead() { shouldPauseQuota = true }
     func setCachedResult(_ result: DashboardDataResult) { loadResult = result }
 
-    func refreshQuotas() async throws -> DashboardDataResult? {
-        guard shouldPauseQuota else { return nil }
+    func updateQuotaObservations() async throws -> Bool {
+        guard shouldPauseQuota else { return false }
         shouldPauseQuota = false
-        return try await withCheckedThrowingContinuation { pausedRead = $0 }
+        _ = try await withCheckedThrowingContinuation { pausedRead = $0 }
+        return true
     }
 
     func finishRead(_ result: Result<DashboardDataResult, FakeClientError>) {

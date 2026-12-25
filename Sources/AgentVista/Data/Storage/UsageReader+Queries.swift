@@ -193,6 +193,27 @@ extension UsageReader {
         }
     }
 
+    /// Per-file revisions only increase, including deletes. A provider sum
+    /// is stable exactly while none of its files have been touched.
+    func usageProviderRevisions() throws -> [UsageProvider: Int64] {
+        try database.query(sql: """
+            SELECT provider, SUM(revision) AS revision FROM usage_source_revisions GROUP BY provider
+            """).reduce(into: [:]) { result, values in
+                let row = SQLiteRow(table: "usage_source_revisions", values: values)
+                result[try row.requiredEnum("provider", as: UsageProvider.self)] = try row.requiredInt64("revision")
+            }
+    }
+
+    func usageFileRevisions(provider: UsageProvider) throws -> [String: Int64] {
+        try database.query(
+            sql: "SELECT source_file_id, revision FROM usage_source_revisions WHERE provider = ?",
+            bindings: [.text(provider.rawValue)]
+        ).reduce(into: [:]) { result, values in
+            let row = SQLiteRow(table: "usage_source_revisions", values: values)
+            result[try row.requiredString("source_file_id")] = try row.requiredInt64("revision")
+        }
+    }
+
     func usageDayRevisions() throws -> [Int64: Int64] {
         let table = "usage_day_revisions"
         return try database.query(sql: "SELECT day_start_ms, revision FROM usage_day_revisions")
@@ -318,6 +339,12 @@ extension UsageReader {
                 provider: try row.requiredEnum("provider", as: UsageProvider.self)
             )
         }
+    }
+
+    func session(threadID: String) throws -> StoredSession? {
+        try database.mapQuery(
+            sql: "SELECT * FROM sessions WHERE thread_id = ?", bindings: [.text(threadID)]
+        ) { try storedSession(from: SQLiteRow(table: "sessions", values: $0)) }.first
     }
 
     func sessions(channel: UsageChannel = .all) throws -> [StoredSession] {

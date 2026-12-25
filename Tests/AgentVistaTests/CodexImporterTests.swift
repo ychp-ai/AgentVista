@@ -113,7 +113,7 @@ final class CodexImporterTests: XCTestCase {
         }
     }
 
-    func testNestedForkWithMissingTurnContextKeepsOneOriginalAcrossRebuild() async throws {
+    private func makeNestedFork() throws -> CodexFixture {
         let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
             .token(input: 100, cached: 40, output: 20, reasoning: 5, plan: "plus"),
             .token(input: 200, cached: 80, output: 40, reasoning: 10, plan: "plus", second: 7)])
@@ -125,6 +125,36 @@ final class CodexImporterTests: XCTestCase {
             .replacingOccurrences(of: "2026-07-15", with: "2026-07-16")
             .split(separator: "\n").filter { !$0.contains("turn_context") }.joined(separator: "\n") + "\n"
         try Data(nestedText.utf8).write(to: child.deletingLastPathComponent().appending(path: "nested.jsonl"))
+        return fixture
+    }
+
+    func testCancelledForkImportRetriesUnfinishedReconciliation() async throws {
+        for cutoff in 0...3 {
+            let fixture = try makeNestedFork()
+            let store = try UsageStore(databaseURL: fixture.databaseURL)
+            let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
+            let task = Task {
+                await importer.refresh(scope: .history, progress: { progress in
+                    if progress.stage == .importing && progress.completedFileCount == cutoff {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                })
+            }
+            let interrupted = await task.value
+            XCTAssertFalse(interrupted.isSuccessful)
+            XCTAssertEqual(interrupted.processedFileCount, cutoff)
+            let retry = await importer.refresh(scope: .history)
+            XCTAssertTrue(retry.isSuccessful)
+            XCTAssertEqual(try store.totalUsage(), 240)
+            XCTAssertEqual(try store.hourlyUsage().reduce(0) { $0 + $1.totalTokens }, 240)
+            let rebuilt = await importer.rebuildFromLocalData()
+            XCTAssertTrue(rebuilt.isSuccessful)
+            XCTAssertEqual(try store.totalUsage(), 240)
+        }
+    }
+
+    func testNestedForkWithMissingTurnContextKeepsOneOriginalAcrossRebuild() async throws {
+        let fixture = try makeNestedFork()
         let store = try UsageStore(databaseURL: fixture.databaseURL)
         let importer = CodexImporter(rootURL: fixture.codexRoot, store: store)
         let result = await importer.refresh(scope: .history)
@@ -151,6 +181,22 @@ final class CodexImporterTests: XCTestCase {
         XCTAssertTrue(result.isSuccessful, "\(result.issues)")
         XCTAssertEqual(try store.totalUsage(), 240)
         XCTAssertEqual(try store.usageEventCount(), 1)
+    }
+
+    func testForkHeaderFailureIsRetriedWithUnchangedDiscoverySnapshot() throws {
+        let fixture = try CodexFixture.make(events: [.sessionCLI, .turn(model: "gpt-synthetic"),
+            .token(input: 200, cached: 80, output: 40, reasoning: 10, plan: "plus")])
+        let child = try writeFork(fixture: fixture)
+        let files = try CodexSourceDiscovery().discover(rootURL: fixture.codexRoot).rollouts
+        let hidden = child.appendingPathExtension("temporary")
+        try FileManager.default.moveItem(at: child, to: hidden)
+        var deduplicator = ForkUsageDeduplicator()
+        var failures: [String] = []
+        let partial = try deduplicator.copiedFingerprints(in: files) { failures.append($0) }
+        XCTAssertTrue(partial.isEmpty)
+        XCTAssertEqual(failures.count, 1)
+        try FileManager.default.moveItem(at: hidden, to: child)
+        XCTAssertEqual(try deduplicator.copiedFingerprints(in: files).count, 1)
     }
 
     func testForkReconciliationHandlesLargeResponseItems() throws {

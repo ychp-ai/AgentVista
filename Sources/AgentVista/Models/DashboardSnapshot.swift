@@ -27,6 +27,7 @@ struct ProviderUsageSummary: Sendable {
 }
 
 struct DashboardSnapshot: Sendable {
+    let cacheContext: DashboardCacheContext?
     let channel: UsageChannel
     let planName: String
     let updatedText: String
@@ -64,8 +65,10 @@ struct DashboardSnapshot: Sendable {
         issues: [DashboardIssue] = [],
         providerUsage: [ProviderUsageSummary] = [],
         channel: UsageChannel = .all,
-        antigravityPlanInference: AntigravityPlanInference? = nil
+        antigravityPlanInference: AntigravityPlanInference? = nil,
+        cacheContext: DashboardCacheContext? = nil
     ) {
+        self.cacheContext = cacheContext
         self.planName = planName
         self.updatedText = updatedText
         self.periods = periods
@@ -714,7 +717,7 @@ enum QuotaWindow: String, Sendable {
     case weekly = "7d"
 }
 
-struct QuotaSnapshot: Identifiable, Sendable {
+struct QuotaSnapshot: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     let remaining: Double

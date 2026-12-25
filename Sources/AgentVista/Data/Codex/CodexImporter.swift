@@ -35,6 +35,8 @@ actor CodexImporter {
         progress: ImportProgressHandler? = nil
     ) async -> ImportResult {
         await progress?(.resetting)
+        guard !Task.isCancelled else { return .cancelled(scope: .history) }
+        forkUsageDeduplicator = ForkUsageDeduplicator()
         workspaces.reset()
         bindingRepair.reset()
         do {
@@ -58,6 +60,7 @@ actor CodexImporter {
         beforeReset: (@Sendable () async throws -> Void)? = nil
     ) async -> ImportResult {
         await progress?(.discovering)
+        guard !Task.isCancelled else { return .cancelled(scope: scope) }
         let inventory: CodexSourceInventory
         do {
             inventory = try discovery.discover(rootURL: rootURL)
@@ -92,14 +95,18 @@ actor CodexImporter {
         }
 
         let selected: [RolloutFile]
+        var checkpoints: [String: FileCheckpoint]
         let retryFileIDs: Set<String>
         do {
             retryFileIDs = try store.degradedCodexFileIDs()
-            if try importedDataRequiresRebuild(for: inventory.rollouts) {
+            checkpoints = try store.fileCheckpoints(fileIDs: inventory.rollouts.map(\.fileID))
+            if importedDataRequiresRebuild(for: inventory.rollouts, checkpoints: checkpoints) {
                 try await beforeReset?()
                 try Task.checkCancellation()
                 try store.resetImportedData(provider: .codex)
+                checkpoints.removeAll()
                 bindingRepair.reset()
+                forkUsageDeduplicator = ForkUsageDeduplicator()
                 selected = selectedRollouts(from: inventory.rollouts, scope: .history, retryFileIDs: retryFileIDs)
             } else {
                 selected = selectedRollouts(from: inventory.rollouts, scope: scope, retryFileIDs: retryFileIDs)
@@ -119,11 +126,14 @@ actor CodexImporter {
         var successfullyProcessedFileIDs: [String] = []
         var completed = 0
         await progress?(.importing(completed: completed, total: selected.count))
-        var archiveFacts = rolloutImporter.seedArchiveFacts(inventory: inventory, issues: &issues)
+        guard !Task.isCancelled else { return .cancelled(scope: scope) }
+        var archiveFacts = rolloutImporter.seedArchiveFacts(inventory: inventory, checkpoints: checkpoints)
         for rollout in selected {
+            if Task.isCancelled { break }
             switch rolloutImporter.importRollout(
                 rollout,
                 inventory: inventory,
+                previousFile: checkpoints[rollout.fileID],
                 archiveFacts: &archiveFacts,
                 forceRetry: retryFileIDs.contains(rollout.fileID)
             ) {
@@ -134,6 +144,8 @@ actor CodexImporter {
                 } else {
                     successfullyProcessedFileIDs.append(rollout.fileID)
                 }
+            case .cancelled:
+                return .cancelled(scope: scope, processed: processed, skipped: skipped)
             case .skipped:
                 skipped += 1
             case .failed(let issue):
@@ -144,8 +156,14 @@ actor CodexImporter {
         }
 
         do {
-            let copies = try forkUsageDeduplicator.copiedFingerprints(in: inventory.rollouts)
+            try Task.checkCancellation()
+            let copies = try forkUsageDeduplicator.copiedFingerprints(in: inventory.rollouts) { fileID in
+                issues.append(.init(kind: .read, fileID: fileID, detail: "fork-header-read-failed"))
+            }
+            try Task.checkCancellation()
             try store.removeCopiedUsageEvents(copies)
+        } catch is CancellationError {
+            return .cancelled(scope: scope, processed: processed, skipped: skipped)
         } catch {
             issues.append(.init(kind: .store, fileID: nil, detail: "fork-usage-reconciliation-failed"))
         }
@@ -195,9 +213,11 @@ actor CodexImporter {
         }
     }
 
-    private func importedDataRequiresRebuild(for rollouts: [RolloutFile]) throws -> Bool {
+    private func importedDataRequiresRebuild(
+        for rollouts: [RolloutFile], checkpoints: [String: FileCheckpoint]
+    ) -> Bool {
         for rollout in rollouts {
-            guard let checkpoint = try store.fileCheckpoint(fileID: rollout.fileID) else { continue }
+            guard let checkpoint = checkpoints[rollout.fileID] else { continue }
             if checkpoint.path != rollout.url.path
                 || UInt64(bitPattern: checkpoint.deviceID) != rollout.deviceID
                 || UInt64(bitPattern: checkpoint.inode) != rollout.inode
@@ -209,5 +229,17 @@ actor CodexImporter {
             }
         }
         return false
+    }
+}
+
+private extension ImportResult {
+    // Committed files survive interruption. The next scan must still reconcile
+    // forks even when every checkpoint can be skipped.
+    static func cancelled(scope: ImportScope, processed: Int = 0, skipped: Int = 0) -> Self {
+        ImportResult(
+            scope: scope, processedFileCount: processed, skippedFileCount: skipped,
+            issues: [.init(kind: .read, fileID: nil, detail: "import-cancelled")],
+            indexHealth: .missing, discoveredFileIDs: nil
+        )
     }
 }

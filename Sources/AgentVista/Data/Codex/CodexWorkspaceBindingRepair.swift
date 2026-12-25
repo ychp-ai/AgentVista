@@ -8,7 +8,6 @@ final class CodexWorkspaceBindingRepair {
     private let workspaces: CodexWorkspaceResolver
 
     private struct RepairInputs: Equatable {
-        let revisions: [Int64: Int64]
         let bound: Set<String>
         let aliases: [String: String]
         let configurations: [String: Set<String>]
@@ -17,8 +16,10 @@ final class CodexWorkspaceBindingRepair {
     private struct RepairFile: Equatable {
         let size: Int64
         let modifiedAt: Int64
+        let revision: Int64
 
-        init(_ file: RolloutFile) {
+        init(_ file: RolloutFile, revision: Int64) {
+            self.revision = revision
             size = file.fileSize
             modifiedAt = file.modificationTimeMilliseconds
         }
@@ -46,8 +47,9 @@ final class CodexWorkspaceBindingRepair {
             return
         }
         let existingAliases = try store.workspaceAliases()
+        let revisions = try store.usageFileRevisions(provider: .codex)
         let inputs = try RepairInputs(
-            revisions: store.usageDayRevisions(), bound: store.boundWorkspaceIDs(),
+            bound: store.boundWorkspaceIDs(),
             aliases: existingAliases, configurations: configurations
         )
         // A rollout may be imported after this pass, even if its file metadata
@@ -56,7 +58,7 @@ final class CodexWorkspaceBindingRepair {
         var nextFiles: [String: RepairFile] = [:]
         var pendingFiles: Set<String> = []
         for file in rollouts {
-            let stamp = RepairFile(file)
+            let stamp = RepairFile(file, revision: revisions[file.fileID, default: 0])
             nextFiles[file.fileID] = stamp
             if !unchanged || checkedFiles[file.fileID] != stamp { pendingFiles.insert(file.fileID) }
         }

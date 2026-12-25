@@ -11,7 +11,7 @@ struct CodexRolloutImporter {
 
     func seedArchiveFacts(
         inventory: CodexSourceInventory,
-        issues: inout [ImportIssue]
+        checkpoints: [String: FileCheckpoint]
     ) -> [String: ThreadArchiveFact] {
         var facts: [String: ThreadArchiveFact] = [:]
         for record in inventory.threadIndex {
@@ -22,19 +22,7 @@ struct CodexRolloutImporter {
             )
         }
         for rollout in inventory.rollouts {
-            let threadID: String?
-            do {
-                threadID = try store.fileCheckpoint(fileID: rollout.fileID)?.threadID
-                    ?? rollout.thread?.threadID
-            } catch {
-                issues.append(.init(
-                    kind: .store,
-                    fileID: rollout.fileID,
-                    detail: "checkpoint-read-failed"
-                ))
-                continue
-            }
-            guard let threadID else { continue }
+            guard let threadID = checkpoints[rollout.fileID]?.threadID ?? rollout.thread?.threadID else { continue }
             mergeArchiveFact(
                 threadID: threadID,
                 rollout: rollout,
@@ -83,21 +71,19 @@ struct CodexRolloutImporter {
     func importRollout(
         _ rollout: RolloutFile,
         inventory: CodexSourceInventory,
+        previousFile: FileCheckpoint?,
         archiveFacts: inout [String: ThreadArchiveFact],
         forceRetry: Bool
     ) -> FileImportOutcome {
-        let previousFile: FileCheckpoint?
-        let storedSessions: [StoredSession]
+        // Query the current committed session, including earlier files for
+        // this same thread. A new file can first identify itself in session_meta.
+        let recoveredThreadID = previousFile?.threadID ?? rollout.thread?.threadID
+        let storedForThread: StoredSession?
         do {
-            previousFile = try store.fileCheckpoint(fileID: rollout.fileID)
-            storedSessions = try store.sessions()
+            storedForThread = try recoveredThreadID.flatMap { try store.session(threadID: $0) }
         } catch {
             return .failed(.init(kind: .store, fileID: rollout.fileID, detail: "checkpoint-read-failed"))
         }
-
-        let storedByThread = Dictionary(uniqueKeysWithValues: storedSessions.map { ($0.threadID, $0) })
-        let recoveredThreadID = previousFile?.threadID ?? rollout.thread?.threadID
-        let storedForThread = recoveredThreadID.flatMap { storedByThread[$0] }
         let archiveFact = recoveredThreadID.flatMap { archiveFacts[$0] }
         if !forceRetry && canSkip(
             rollout,
@@ -120,6 +106,8 @@ struct CodexRolloutImporter {
                 fromOffset: previousFile?.committedOffset ?? 0,
                 throughOffset: snapshotEndOffset
             )
+        } catch is CancellationError {
+            return .cancelled
         } catch {
             return .failed(.init(kind: .read, fileID: rollout.fileID, detail: "read-failed"))
         }
@@ -175,22 +163,9 @@ struct CodexRolloutImporter {
             }
         }
 
-        var context: ImportContext
-        do {
-            context = try makeContext(
-                rollout: rollout,
-                previousFile: previousFile,
-                recoveredThreadID: recoveredThreadID,
-                storedSession: storedForThread,
-                storedByThread: storedByThread
-            )
-        } catch {
-            return .failed(.init(
-                kind: .store,
-                fileID: rollout.fileID,
-                detail: "checkpoint-read-failed"
-            ))
-        }
+        var context = makeContext(
+            rollout: rollout, previousFile: previousFile, threadID: recoveredThreadID, session: storedForThread
+        )
         var usageEvents: [StoredUsageEvent] = []
         var quotaEvents: [StoredQuotaEvent] = []
         var stateEvents: [StoredSessionStateEvent] = []
@@ -208,6 +183,8 @@ struct CodexRolloutImporter {
             activityReadBatch = initial.wasTruncated
                 ? try reader.read(file: rollout.url, fromOffset: 0, throughOffset: snapshotEndOffset)
                 : initial
+        } catch is CancellationError {
+            return .cancelled
         } catch {
             activityReadBatch = nil
         }
@@ -219,6 +196,7 @@ struct CodexRolloutImporter {
                 turnID: storedForThread?.activeTurnID
             )
             for line in activityReadBatch.lines {
+                if Task.isCancelled { return .cancelled }
                 if let event = try? decoder.decode(line: line.data) {
                     consumeActivity(
                         event,
@@ -233,6 +211,7 @@ struct CodexRolloutImporter {
         }
 
         for line in readBatch.lines {
+            if Task.isCancelled { return .cancelled }
             // Activity records have their own best-effort scanner and checkpoint. Keeping them
             // out of the usage decoder path ensures a future or malformed activity payload can
             // never prevent token, quota, or session history from advancing.
@@ -254,7 +233,6 @@ struct CodexRolloutImporter {
                     event,
                     lineOffset: line.endOffset,
                     rollout: rollout,
-                    storedByThread: storedByThread,
                     context: &context,
                     usageEvents: &usageEvents,
                     quotaEvents: &quotaEvents,
@@ -285,7 +263,6 @@ struct CodexRolloutImporter {
         applyInventoryFacts(
             rollout: rollout,
             inventory: inventory,
-            storedSession: context.threadID.flatMap { storedByThread[$0] },
             archiveFact: context.threadID.flatMap { archiveFacts[$0] },
             context: &context
         )
@@ -351,7 +328,6 @@ struct CodexRolloutImporter {
         _ event: CodexDecodedEvent,
         lineOffset: Int64,
         rollout: RolloutFile,
-        storedByThread: [String: StoredSession],
         context: inout ImportContext,
         usageEvents: inout [StoredUsageEvent],
         quotaEvents: inout [StoredQuotaEvent],
@@ -363,7 +339,7 @@ struct CodexRolloutImporter {
                 context = contextForSession(
                     metadata,
                     rollout: rollout,
-                    storedSession: storedByThread[metadata.threadID]
+                    storedSession: try store.session(threadID: metadata.threadID)
                 )
             }
             context.threadID = metadata.threadID
@@ -568,12 +544,9 @@ struct CodexRolloutImporter {
     private func makeContext(
         rollout: RolloutFile,
         previousFile: FileCheckpoint?,
-        recoveredThreadID: String?,
-        storedSession: StoredSession?,
-        storedByThread: [String: StoredSession]
-    ) throws -> ImportContext {
-        let threadID = recoveredThreadID ?? rollout.thread?.threadID
-        let session = threadID.flatMap { storedByThread[$0] } ?? storedSession
+        threadID: String?,
+        session: StoredSession?
+    ) -> ImportContext {
         return ImportContext(
             threadID: threadID,
             source: session?.sourceKind ?? sourceKind(from: rollout.thread?.sourceRaw),
@@ -595,13 +568,12 @@ struct CodexRolloutImporter {
     private func applyInventoryFacts(
         rollout: RolloutFile,
         inventory: CodexSourceInventory,
-        storedSession: StoredSession?,
         archiveFact: ThreadArchiveFact?,
         context: inout ImportContext
     ) {
         guard let threadID = context.threadID else { return }
         let index = indexRecord(for: threadID, rollout: rollout, inventory: inventory)
-        var state = context.state ?? storedSession?.state ?? .empty(threadID: threadID)
+        var state = context.state ?? .empty(threadID: threadID)
         if let archiveFact {
             let observedAt = archiveFact.hasFilesystemArchive
                 ? max(
@@ -763,6 +735,7 @@ struct ThreadArchiveFact {
 }
 
 enum FileImportOutcome {
+    case cancelled
     case processed(issue: ImportIssue?)
     case skipped
     case failed(ImportIssue)

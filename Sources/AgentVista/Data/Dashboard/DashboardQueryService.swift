@@ -126,7 +126,8 @@ struct PreparedDashboardQuery: Sendable {
             issues: quota.issues,
             providerUsage: rankings.providerUsage,
             channel: channel,
-            antigravityPlanInference: antigravityPlanInference
+            antigravityPlanInference: antigravityPlanInference,
+            cacheContext: window.cacheContext
         )
     }
 }

@@ -71,6 +71,12 @@ actor LiveDashboardDataClient: DashboardDataClient {
         self.analyze = analyze
     }
 
+    nonisolated var cacheContext: DashboardCacheContext {
+        DashboardCacheContext(
+            now: now(), calendar: calendar, usageCalendar: usageCalendar, firstSubscriptionDate: firstSubscriptionDate()
+        )
+    }
+
     func loadInitial() async throws -> InitialDashboardData {
         try await load(channel: .all, prewarm: true)
     }
@@ -100,13 +106,18 @@ actor LiveDashboardDataClient: DashboardDataClient {
         let results = try await sources.run(.refresh(scope), earlyOnly: true)
         guard !results.isEmpty else { return nil }
         try sourceStatus.record(results, refreshedAt: scope == .foreground ? now() : nil, in: writer)
+        // The initial committed snapshot is already visible. Empty roots
+        // provide no new content to publish ahead of the regular refresh.
+        guard results.values.contains(where: {
+            !$0.isSuccessful || $0.discoveredFileIDs?.isEmpty != true
+        }) else { return nil }
         return try await loadCachedAfterImport(results).aggregate
     }
 
-    func refreshQuotas() async throws -> DashboardDataResult? {
-        guard try await quotaSource.refresh() else { return nil }
+    func updateQuotaObservations() async throws -> Bool {
+        guard try await quotaSource.refresh() else { return false }
         projectionVersion &+= 1
-        return try await loadCached()
+        return true
     }
 
     func refreshUsage() async throws -> DashboardDataResult {
@@ -173,19 +184,14 @@ actor LiveDashboardDataClient: DashboardDataClient {
         try await acquire(.channel)
         defer { release(.channel) }
         try Task.checkCancellation()
-        let date = now()
-        let window = input.query.window
+        let currentContext = cacheContext
+        let original = input.query.window.cacheContext
         if version == projectionVersion, channel.providers.count == 1, let provider = channel.providers.first,
-           (0..<60).contains(date.timeIntervalSince(window.now)),
-           calendar.isDate(date, inSameDayAs: window.now),
-           usageCalendar.isDate(date, inSameDayAs: window.now),
-           firstSubscriptionDate() == window.firstSubscriptionDate,
-           window.firstSubscriptionDate.flatMap({
-               SubscriptionCycleCalculator.cycle(containing: date, firstSubscribedAt: $0, calendar: calendar)
-           }) == window.subscriptionCycle,
            sources.isEnabled(.antigravity) == input.antigravityEnabled,
-           !input.query.quota.snapshots.contains(where: { $0.resetsAt.map { $0 <= date } ?? false }),
-           input.query.antigravityPlanInference.map({ $0.isCurrent(at: date) }) ?? true {
+           currentContext.isFresh(since: original),
+           currentContext.canDisplay(
+               original, quotas: input.query.quota.snapshots, inference: input.query.antigravityPlanInference
+           ) {
             return try await input.project(provider)
         }
         let current = try await prepare(channel: channel)

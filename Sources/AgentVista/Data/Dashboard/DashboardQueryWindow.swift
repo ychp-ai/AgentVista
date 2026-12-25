@@ -10,6 +10,35 @@ enum UsageCalendar {
     }
 }
 
+/// Time and preference inputs shared by cached results and deferred projections.
+struct DashboardCacheContext: Sendable {
+    var now: Date = Date()
+    var calendar: Calendar = .current
+    var usageCalendar: Calendar = UsageCalendar.utc
+    var firstSubscriptionDate: Date?
+
+    private var cycle: SubscriptionCycle? {
+        firstSubscriptionDate.flatMap {
+            SubscriptionCycleCalculator.cycle(containing: now, firstSubscribedAt: $0, calendar: calendar)
+        }
+    }
+
+    func canDisplay(
+        _ original: Self, quotas: [QuotaSnapshot], inference: AntigravityPlanInference?
+    ) -> Bool {
+        calendar == original.calendar && usageCalendar == original.usageCalendar
+            && calendar.isDate(now, inSameDayAs: original.now)
+            && usageCalendar.isDate(now, inSameDayAs: original.now)
+            && firstSubscriptionDate == original.firstSubscriptionDate && cycle == original.cycle
+            && !quotas.contains(where: { $0.resetsAt.map { $0 <= now } ?? false })
+            && (inference?.isCurrent(at: now) ?? true)
+    }
+
+    func isFresh(since original: Self) -> Bool {
+        (0..<60).contains(now.timeIntervalSince(original.now))
+    }
+}
+
 /// Overview periods follow the local calendar. Daily charts can use a different
 /// calendar (UTC in production). All readers share the same inclusive instant.
 struct DashboardQueryWindow {
@@ -23,6 +52,12 @@ struct DashboardQueryWindow {
     let usageThirtyDayStart: Date
     let firstSubscriptionDate: Date?
     let subscriptionCycle: SubscriptionCycle?
+
+    var cacheContext: DashboardCacheContext {
+        DashboardCacheContext(
+            now: now, calendar: calendar, usageCalendar: usageCalendar, firstSubscriptionDate: firstSubscriptionDate
+        )
+    }
 
     var nowMilliseconds: Int64 { Self.milliseconds(for: now) }
     var end: Int64 { nowMilliseconds == Int64.max ? nowMilliseconds : nowMilliseconds + 1 }

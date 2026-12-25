@@ -25,13 +25,13 @@ final class DashboardStore {
 
     private let client: any DashboardDataClient
     private let refreshCoordinator: DashboardRefreshCoordinator
-    private let channelCache = DashboardChannelCache()
+    private let channelCache: DashboardChannelCache
     private let publication: DashboardPublicationPolicy
     private var backfillTask: Task<Void, Never>?
     private var channelTask: Task<Void, Never>?
     private var quotaRefreshTask: Task<Void, Never>?
     private var pendingChannelUpdate: DashboardUpdate?
-    private var allChannelResult: DashboardDataResult?
+    private var refreshFailed = false
 
     init(
         client: any DashboardDataClient,
@@ -42,6 +42,7 @@ final class DashboardStore {
         }
     ) {
         self.client = client
+        channelCache = DashboardChannelCache { client.cacheContext }
         publication = DashboardPublicationPolicy { try await client.loadCached() }
         refreshCoordinator = DashboardRefreshCoordinator(interval: usageRefreshInterval, sleeper: sleeper)
         isAutomaticRefreshEnabled = automaticRefreshEnabled
@@ -120,9 +121,6 @@ final class DashboardStore {
             state = .empty(sourceSummary ?? SourceSummary(
                 cli: .missing, desktop: .missing, index: .missing, lastSuccessfulRefresh: nil
             ))
-        } else if channel == .all, let allChannelResult {
-            isChannelLoading = false
-            apply(allChannelResult)
         } else {
             switch channelCache.lookup(channel, revision: publication.revision) {
             case .current(let result):
@@ -181,7 +179,7 @@ final class DashboardStore {
                 guard !Task.isCancelled, let self, self.selectedChannel == channel else { return }
                 self.channelTask = nil
                 self.isChannelLoading = false
-                self.publishRefreshFailure()
+                self.publishRefreshFailure(remember: false)
                 self.runPendingChannelRefresh()
             }
         }
@@ -282,24 +280,23 @@ final class DashboardStore {
             return
         }
         do {
-            try await publication.receive(result, from: .refresh, since: started, publish: publish)
+            try await publication.receive(result, from: .refresh, since: started, publish: publishRefresh)
         } catch {
             // Only a still-current revalidation can throw here, even if the import is obsolete.
             publishRefreshFailure()
         }
     }
 
+    var isRefreshingQuotas: Bool { quotaRefreshTask != nil }
+
     private func refreshQuotasInBackground() {
         guard !isRebuildingData, quotaRefreshTask == nil else { return }
         let client = self.client
-        let started = publication.version
         quotaRefreshTask = Task { @MainActor [weak self, client] in
             defer { self?.quotaRefreshTask = nil }
             do {
-                guard let result = try await client.refreshQuotas(), let self else { return }
-                try await self.publication.receive(
-                    DashboardUpdate(aggregate: result), from: .quota, since: started, publish: self.publish
-                )
+                guard try await client.updateQuotaObservations(), !Task.isCancelled, let self else { return }
+                try await self.publication.reloadForQuota(publish: self.publish)
             } catch {
                 // The local quota fallback and usage import remain available.
             }
@@ -321,7 +318,7 @@ final class DashboardStore {
         quotaRefreshTask?.cancel()
         isChannelLoading = false
         aggregateSnapshot = nil
-        allChannelResult = nil
+        refreshFailed = false
         sourceSummary = nil
         state = .loading
 
@@ -335,7 +332,7 @@ final class DashboardStore {
                 await self?.updateRebuildProgress(progress)
             }
             try await publication.receive(
-                DashboardUpdate(aggregate: result), from: .rebuild, since: started, publish: publish
+                DashboardUpdate(aggregate: result), from: .rebuild, since: started, publish: publishRefresh
             )
         } catch {
             guard !Task.isCancelled else { return }
@@ -420,20 +417,25 @@ final class DashboardStore {
         }
     }
 
+    private func publishRefresh(_ update: DashboardUpdate) {
+        refreshFailed = false
+        publish(update)
+    }
+
     private func publish(_ update: DashboardUpdate) {
         let result = update.aggregate
         publication.advanceRevision()
         let resolvedResult: DashboardDataResult
-        if case .unsupported = result, let aggregateSnapshot, let sourceSummary {
+        if case .unsupported = result, let aggregateSnapshot, let sourceSummary,
+           channelCache.canDisplay(aggregateSnapshot) {
             resolvedResult = .stale(aggregateSnapshot, sourceSummary, "数据格式发生变化，正在显示上次可用数据。")
         } else {
             resolvedResult = result
         }
-        allChannelResult = resolvedResult
-        switch result {
+        channelCache.store(resolvedResult, for: .all, revision: publication.revision)
+        switch resolvedResult {
         case .loaded(let snapshot, _), .stale(let snapshot, _, _): aggregateSnapshot = snapshot
-        case .empty: aggregateSnapshot = nil
-        case .unsupported: break
+        case .empty, .unsupported: aggregateSnapshot = nil
         }
         if selectedChannel == .noneSelected {
             switch resolvedResult {
@@ -458,15 +460,15 @@ final class DashboardStore {
         switch result {
         case .loaded(let snapshot, let summary):
             sourceSummary = summary
-            state = .loaded(snapshot, summary)
+            state = refreshFailed ? .stale(snapshot, summary, Self.refreshWarning) : .loaded(snapshot, summary)
         case .empty(let summary):
             sourceSummary = summary
-            state = .empty(summary)
+            state = refreshFailed ? .failed(Self.readError) : .empty(summary)
         case .stale(let snapshot, let summary, let message):
             sourceSummary = summary
             state = .stale(snapshot, summary, message)
         case .unsupported(let message):
-            if let snapshot, let summary = sourceSummary {
+            if let snapshot, let summary = sourceSummary, channelCache.canDisplay(snapshot) {
                 state = .stale(snapshot, summary, "数据格式发生变化，正在显示上次可用数据。")
             } else {
                 state = .unsupported(message)
@@ -474,15 +476,23 @@ final class DashboardStore {
         }
     }
 
-    private func publishRefreshFailure() {
+    private static let refreshWarning = "暂时无法刷新，正在显示上次可用数据。"
+
+    private static let readError = "暂时无法读取本机数据，请稍后重试。"
+
+    private func publishRefreshFailure(remember: Bool = true) {
+        if remember { refreshFailed = true }
+        if let aggregateSnapshot, !channelCache.canDisplay(aggregateSnapshot) {
+            self.aggregateSnapshot = nil
+        }
         publication.advanceRevision()
         if channelTask == nil && !channelCache.isPrewarming(selectedChannel) {
             isChannelLoading = false
         }
-        if let snapshot, let summary = sourceSummary {
-            state = .stale(snapshot, summary, "暂时无法刷新，正在显示上次可用数据。")
+        if let snapshot, let summary = sourceSummary, channelCache.canDisplay(snapshot) {
+            state = .stale(snapshot, summary, Self.refreshWarning)
         } else {
-            state = .failed("暂时无法读取本机数据，请稍后重试。")
+            state = .failed(Self.readError)
         }
     }
 

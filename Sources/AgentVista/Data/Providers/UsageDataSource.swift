@@ -12,7 +12,8 @@ protocol UsageDataSource: Sendable {
     var isEnabled: Bool { get }
     var publishesEarly: Bool { get }
 
-    func run(_ request: UsageImportRequest) async throws -> ImportResult
+    /// Nil means a successful early pass still covers this request.
+    func run(_ request: UsageImportRequest, earlyOnly: Bool) async throws -> ImportResult?
     func threadMetadata(reuseCached: Bool) async -> UsageThreadMetadata
 }
 
@@ -44,7 +45,7 @@ struct UsageSources: Sendable {
         for source in ordered {
             try Task.checkCancellation()
             guard source.isEnabled else { continue }
-            results[source.provider] = try await source.run(request)
+            results[source.provider] = try await source.run(request, earlyOnly: earlyOnly)
             try Task.checkCancellation()
         }
         return results

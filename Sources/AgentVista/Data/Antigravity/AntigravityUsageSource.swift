@@ -18,10 +18,14 @@ actor AntigravityUsageSource: UsageDataSource {
 
     nonisolated var isEnabled: Bool { preferences().isCollectionEnabled }
 
-    func run(_ request: UsageImportRequest) async -> ImportResult {
-        let imported = switch request {
-        case .refresh(let scope, _): await importer.refresh(scope: scope, now: now())
-        case .rebuild: await importer.rebuildFromLocalData(now: now())
+    func run(_ request: UsageImportRequest, earlyOnly: Bool) async -> ImportResult? {
+        let imported: ImportResult
+        switch request {
+        case .refresh(let scope, _):
+            if !earlyOnly, await importer.consumeEarlyScan(for: scope) { return nil }
+            imported = await importer.refresh(scope: scope, now: now(), earlyOnly: earlyOnly)
+        case .rebuild:
+            imported = await importer.rebuildFromLocalData(now: now())
         }
         // Publish a completed scan as one value. Readers must not wait on the
         // importer actor while it is synchronously processing a transcript.

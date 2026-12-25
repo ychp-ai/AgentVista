@@ -73,7 +73,7 @@ private struct TestUsageSource: UsageDataSource {
     let log: SourceLog
     var isEnabled = true
 
-    func run(_ request: UsageImportRequest) async -> ImportResult {
+    func run(_ request: UsageImportRequest, earlyOnly: Bool) async -> ImportResult? {
         let scope: ImportScope
         switch request {
         case .refresh(let requestedScope, _):

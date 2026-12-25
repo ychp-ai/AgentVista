@@ -17,14 +17,30 @@ struct ForkUsageDeduplicator {
     private let decoder = CodexEventDecoder()
     private let timestampParser = CodexTimestampParser()
 
-    mutating func copiedFingerprints(in files: [RolloutFile]) throws -> [String: String] {
+    mutating func copiedFingerprints(
+        in files: [RolloutFile], onReadFailure: (String) -> Void = { _ in }
+    ) throws -> [String: String] {
+        try Task.checkCancellation()
         let fileIDs = Set(files.map(\.fileID))
         headerCache = headerCache.filter { fileIDs.contains($0.key) }
         snapshotCache = snapshotCache.filter { fileIDs.contains($0.key) }
         var headers: [String: Header] = [:]
         for file in files {
+            try Task.checkCancellation()
             if headerCache[file.fileID]?.file != file {
-                headerCache[file.fileID] = (file, try? readHeader(file.url))
+                headerCache[file.fileID] = nil
+                do {
+                    headerCache[file.fileID] = (file, try readHeader(file.url))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch is DecodingError {
+                    // Older files may start without a session envelope. The
+                    // importer owns format diagnostics for the first record.
+                    continue
+                } catch {
+                    onReadFailure(file.fileID)
+                    continue
+                }
             }
             if let header = headerCache[file.fileID]?.header {
                 headers[header.id] = header
@@ -50,6 +66,7 @@ struct ForkUsageDeduplicator {
         let related = Set(ancestors.keys).union(ancestors.values.flatMap { $0.map(\.id) })
         var snapshots: [String: [String: Snapshot]] = [:]
         for file in files {
+            try Task.checkCancellation()
             guard let header = headerCache[file.fileID]?.header, related.contains(header.id) else { continue }
             if snapshotCache[file.fileID]?.file != file {
                 snapshotCache[file.fileID] = (file, try readSnapshots(file))
@@ -63,6 +80,7 @@ struct ForkUsageDeduplicator {
 
         var copies: [String: String] = [:]
         for (child, chain) in ancestors {
+            try Task.checkCancellation()
             guard let childSnapshots = snapshots[child] else { continue }
             for snapshot in childSnapshots.values {
                 // Prefer the oldest ancestor, so a chain of copies never deletes its survivor.

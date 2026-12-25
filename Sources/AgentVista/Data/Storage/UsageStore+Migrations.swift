@@ -24,12 +24,12 @@ extension UsageStore {
             let versions = try database.query(sql: "SELECT version FROM schema_migrations ORDER BY version")
                 .map { try SQLiteRow(table: "schema_migrations", values: $0).requiredInt64("version") }
 
-            guard versions.last ?? 0 <= 20 else {
+            guard versions.last ?? 0 <= 21 else {
                 throw UsageStoreError.unsupportedSchemaVersion(versions.last ?? 0)
             }
             // A known v19 schema must not replay destructive legacy migrations
             // just because an earlier migration marker is absent.
-            if versions.contains(19) || versions.contains(20) {
+            if versions.contains(where: { $0 >= 19 }) {
                 try migrateFromVersionNineteen(versions)
                 return
             }
@@ -176,6 +176,12 @@ extension UsageStore {
             }
             try database.execute(sql: "INSERT INTO schema_migrations(version) VALUES (20)")
         }
+        if !versions.contains(21) {
+            for statement in Self.versionTwentyOneStatements {
+                try database.execute(sql: statement)
+            }
+            try database.execute(sql: "INSERT INTO schema_migrations(version) VALUES (21)")
+        }
         try validateVersionTwoSchema()
         try validateVersionThreeSchema()
         try validateVersionFiveSchema()
@@ -188,7 +194,10 @@ extension UsageStore {
         try validateVersionSeventeenSchema()
         try validateVersionEighteenSchema()
         try validateVersionNineteenSchema()
-        try validateVersionTwentySchema()
+        try validateRevisions(table: "usage_day_revisions", prefix: "usage_day", columns: ["day_start_ms", "revision"])
+        try validateRevisions(
+            table: "usage_source_revisions", prefix: "usage_source", columns: ["provider", "source_file_id", "revision"]
+        )
     }
 
     private func dropVersionOneStorage() throws {
@@ -435,6 +444,30 @@ extension UsageStore {
         ]
     }()
 
+    // Consumers compare snapshots only for the lifetime of this process.
+    // Keep tombstones on delete so a replay of the same file cannot reuse
+    // an earlier revision. No existing event needs to be read on upgrade.
+    private static let versionTwentyOneStatements: [String] = {
+        func bump(_ row: String) -> String {
+            """
+            INSERT INTO usage_source_revisions(provider, source_file_id, revision)
+            VALUES (\(row).provider, \(row).source_file_id, 1)
+            ON CONFLICT(provider, source_file_id) DO UPDATE SET revision = revision + 1;
+            """
+        }
+        return [
+            """
+            CREATE TABLE usage_source_revisions(
+                provider TEXT NOT NULL, source_file_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                PRIMARY KEY(provider, source_file_id)
+            ) WITHOUT ROWID
+            """,
+            "CREATE TRIGGER usage_source_insert AFTER INSERT ON usage_events BEGIN \(bump("NEW")) END",
+            "CREATE TRIGGER usage_source_delete AFTER DELETE ON usage_events BEGIN \(bump("OLD")) END",
+            "CREATE TRIGGER usage_source_update AFTER UPDATE ON usage_events BEGIN \(bump("OLD")) \(bump("NEW")) END"
+        ]
+    }()
+
     private static let versionFifteenStatements = [
         """
         CREATE TABLE IF NOT EXISTS workspace_aliases(
@@ -661,16 +694,15 @@ extension UsageStore {
         if !missing.isEmpty { throw UsageStoreError.rebuildRequired(table: "source_files", missingColumns: missing) }
     }
 
-    private func validateVersionTwentySchema() throws {
-        let table = "usage_day_revisions"
-        let missing = Set(["day_start_ms", "revision"]).subtracting(try schemaColumns(table: table))
+    private func validateRevisions(table: String, prefix: String, columns: Set<String>) throws {
+        let missing = columns.subtracting(try schemaColumns(table: table))
         if !missing.isEmpty {
             throw UsageStoreError.rebuildRequired(table: table, missingColumns: missing.sorted())
         }
         let triggers = try database.query(
             sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'usage_events'"
         ).compactMap { $0["name"]?.string }
-        let required = Set(["usage_day_insert", "usage_day_delete", "usage_day_update"])
+        let required = Set(["insert", "delete", "update"].map { "\(prefix)_\($0)" })
         if !required.isSubset(of: triggers) {
             throw UsageStoreError.rebuildRequired(table: table, missingColumns: required.subtracting(triggers).sorted())
         }

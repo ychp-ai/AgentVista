@@ -29,6 +29,43 @@ struct AntigravitySource: Equatable, Sendable {
 struct AntigravitySourceInventory: Sendable {
     let sources: [AntigravitySource]
     let issues: [ImportIssue]
+    var evidence: AntigravityScanEvidence?
+}
+
+/// A short-lived record of the discovery inputs, including missing transcripts
+/// and duplicate roots. A directory timestamp alone cannot detect appends.
+struct AntigravityScanEvidence: Sendable {
+    private struct Stamp: Equatable, Sendable {
+        let device: UInt64?
+        let inode: UInt64?
+        let size: UInt64?
+        let modified: Date?
+
+        init(_ attributes: [FileAttributeKey: Any]?) {
+            device = (attributes?[.systemNumber] as? NSNumber)?.uint64Value
+            inode = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+            size = (attributes?[.size] as? NSNumber)?.uint64Value
+            modified = attributes?[.modificationDate] as? Date
+        }
+    }
+
+    private var inputs: [String: Stamp] = [:]
+    private let started = ContinuousClock.now
+
+    mutating func record(_ path: String) {
+        record(path, attributes: try? FileManager.default.attributesOfItem(atPath: path))
+    }
+
+    mutating func record(_ path: String, attributes: [FileAttributeKey: Any]?) {
+        inputs[path] = Stamp(attributes)
+    }
+
+    var isCurrent: Bool {
+        guard started.duration(to: .now) < .seconds(60) else { return false }
+        return inputs.allSatisfy { path, original in
+            !Task.isCancelled && Stamp(try? FileManager.default.attributesOfItem(atPath: path)) == original
+        }
+    }
 }
 
 struct AntigravitySourceDiscovery {
@@ -43,7 +80,11 @@ struct AntigravitySourceDiscovery {
         scan(scope: scope, now: now, calendar: calendar).sources
     }
 
-    func scan(scope: ImportScope, now: Date = Date(), calendar: Calendar = .current) -> AntigravitySourceInventory {
+    func scan(
+        scope: ImportScope, now: Date = Date(), calendar: Calendar = .current, trackChanges: Bool = false
+    ) -> AntigravitySourceInventory {
+        var evidence = trackChanges ? AntigravityScanEvidence() : nil
+        evidence?.record(roots.orca.path)
         var rootsToScan: [(URL, UsageSourceKind, String?)] = [
             (roots.ide, .antigravityIDE, nil),
             (roots.cli, .antigravityCLI, nil)
@@ -61,7 +102,13 @@ struct AntigravitySourceDiscovery {
         for (root, kind, appDataDirectory) in rootsToScan {
             let entries: [URL]
             do {
-                entries = try directories(in: root.appendingPathComponent("brain", isDirectory: true))
+                let brain = root.appendingPathComponent("brain", isDirectory: true)
+                evidence?.record(brain.path)
+                if evidence != nil {
+                    let index = root.appendingPathComponent("conversation_summaries.db").path
+                    for suffix in ["", "-wal", "-shm"] { evidence?.record(index + suffix) }
+                }
+                entries = try directories(in: brain)
             } catch {
                 issues.append(.init(kind: .discovery, fileID: nil, detail: "source-root-unavailable"))
                 continue
@@ -70,7 +117,9 @@ struct AntigravitySourceDiscovery {
                 guard let uuid = UUID(uuidString: directory.lastPathComponent) else { continue }
                 let id = uuid.uuidString.lowercased()
                 let url = directory.appendingPathComponent(".system_generated/logs/transcript.jsonl")
-                guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+                let attributes = try? fileManager.attributesOfItem(atPath: url.path)
+                evidence?.record(url.path, attributes: attributes)
+                guard let attributes,
                       attributes[.type] as? FileAttributeType == .typeRegular,
                       let device = attributes[.systemNumber] as? NSNumber,
                       let inode = attributes[.systemFileNumber] as? NSNumber,
@@ -93,7 +142,7 @@ struct AntigravitySourceDiscovery {
         }
         let all = selected.values.sorted { $0.threadID < $1.threadID }
         guard scope == .foreground, let newest = all.max(by: { $0.modifiedAtMilliseconds < $1.modifiedAtMilliseconds }) else {
-            return AntigravitySourceInventory(sources: all, issues: issues)
+            return AntigravitySourceInventory(sources: all, issues: issues, evidence: evidence)
         }
         let start = Int64((calendar.startOfDay(for: now).timeIntervalSince1970 * 1_000).rounded())
         return AntigravitySourceInventory(

@@ -6,6 +6,7 @@ import os
 struct DashboardUsageHistory {
     let events: UsageEventSlice
     private let revisions: [Int64: Int64]
+    private let providerRevisions: [UsageProvider: Int64]
     let analysis: DashboardHistoryAnalysis
 
     private static func dayStart(_ timestamp: Int64) -> Int64 {
@@ -16,7 +17,12 @@ struct DashboardUsageHistory {
     static func read(store: UsageReader, previous: Self?) throws -> Self {
         let revisions = try store.usageDayRevisions()
         if let previous, previous.revisions == revisions { return previous }
+        let providers = try store.usageProviderRevisions()
+        var unchanged: Set<UsageProvider> = []
         if let previous, previous.revisions.keys.allSatisfy({ revisions[$0] != nil }) {
+            if providers != previous.providerRevisions {
+                unchanged = Set(UsageProvider.allCases.filter { providers[$0] == previous.providerRevisions[$0] })
+            }
             let changed = revisions.keys.filter { previous.revisions[$0] != revisions[$0] }
             if let first = changed.min(), changed.count <= 8 {
                 // Copy one reference per retained day, even when an earlier
@@ -33,14 +39,16 @@ struct DashboardUsageHistory {
                 let prefix = previous.events.lowerBound(at: first)
                 return Self(
                     events: UsageEventSlice(days: days), revisions: revisions,
-                    analysis: previous.analysis.reusingPrefix(through: prefix)
+                    providerRevisions: providers,
+                    analysis: previous.analysis.reusingPrefix(through: prefix, preserving: unchanged)
                 )
             }
         }
 
         return try Self(
             events: readEvents(store: store, channel: .all),
-            revisions: revisions, analysis: DashboardHistoryAnalysis()
+            revisions: revisions, providerRevisions: providers,
+            analysis: previous?.analysis.reusingPrefix(through: 0, preserving: unchanged) ?? DashboardHistoryAnalysis()
         )
     }
 
@@ -101,7 +109,8 @@ final class DashboardHistoryAnalysis: Sendable {
     private let latest = OSAllocatedUnfairLock<Entry?>(initialState: nil)
 
     // Cache independent rankings for the two providers. No filtered event
-    // arrays survive the projection. A new history revision starts empty.
+    // arrays survive the projection. A channel with unchanged events may
+    // keep its own index-based ranges, even when aggregate indices shift.
     private let channels = OSAllocatedUnfairLock<[UsageProvider: DashboardHistoryAnalysis]>(initialState: [:])
 
     func analysis(for provider: UsageProvider) -> DashboardHistoryAnalysis {
@@ -131,10 +140,26 @@ final class DashboardHistoryAnalysis: Sendable {
         prefix.withLock { $0 = (count, compact) }
     }
 
+    // Copy the cached values, not the locks. Already running projections can
+    // finish with old metadata without displacing a newer ranking.
+    private func copyForUnchangedEvents() -> DashboardHistoryAnalysis {
+        let copy = DashboardHistoryAnalysis()
+        let entry = latest.withLock { $0 }
+        let ranges = trends.withLock { $0 }
+        let saved = prefix.withLock { $0 }
+        copy.latest.withLock { $0 = entry }
+        copy.trends.withLock { $0 = ranges }
+        copy.prefix.withLock { $0 = saved }
+        return copy
+    }
+
     // Row indices are valid across revisions only before the first replaced day.
     // A new analysis object prevents late completions overwriting a newer revision.
-    func reusingPrefix(through count: Int) -> DashboardHistoryAnalysis {
+    func reusingPrefix(through count: Int, preserving unchanged: Set<UsageProvider>) -> DashboardHistoryAnalysis {
         let next = DashboardHistoryAnalysis()
+        let existing = channels.withLock { $0 }
+        let preserved = existing.filter { unchanged.contains($0.key) }.mapValues { $0.copyForUnchangedEvents() }
+        next.channels.withLock { $0 = preserved }
         let previous = trends.withLock { $0 }
         let reusable = previous.filter { $0.key.upperBound <= count }
         next.trends.withLock { $0 = reusable }
@@ -165,8 +190,10 @@ final class DashboardHistoryAnalysis: Sendable {
         let key = Window(window, rows: rows)
         let entry = cache?.latest.withLock { $0 }
         let previous = entry?.window == key ? entry : nil
+        let workspace = workspace.selecting(channel)
         if let previous, !workspace.hasActiveTurn, previous.workspace == workspace,
-           previous.metadata == metadata, previous.counts == activity.counts {
+           previous.counts == activity.counts,
+           workspace.metadataMatches(previous.metadata, metadata, rows: rows, activity: activity) {
             return previous.rankings
         }
 

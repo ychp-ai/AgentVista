@@ -1,6 +1,6 @@
 import Foundation
 
-/// Owns single-channel results and their startup tasks. DashboardStore owns selection and publication.
+/// Owns aggregate and single-channel results and startup tasks. DashboardStore owns selection and publication.
 @MainActor
 final class DashboardChannelCache {
     enum Lookup {
@@ -12,12 +12,12 @@ final class DashboardChannelCache {
     private struct Entry {
         let result: DashboardDataResult
         let revision: UInt64
-        let cachedAt: Date
+        let origin: DashboardCacheContext
     }
 
     private enum Startup {
         case idle
-        case loading(Date)
+        case loading(DashboardCacheContext)
         case finished
     }
 
@@ -25,34 +25,51 @@ final class DashboardChannelCache {
     private var startup: Startup = .idle
     private var warmups: [UsageChannel: Task<Void, Never>] = [:]
 
-    func lookup(_ channel: UsageChannel, revision: UInt64, at now: Date = Date()) -> Lookup {
+    private let context: () -> DashboardCacheContext
+
+    init(context: @escaping () -> DashboardCacheContext = { DashboardCacheContext() }) {
+        self.context = context
+    }
+
+    private func context(at date: Date?) -> DashboardCacheContext {
+        var current = context()
+        if let date { current.now = date }
+        return current
+    }
+
+    // An error can surface after the last visible snapshot has expired.
+    func canDisplay(_ snapshot: DashboardSnapshot) -> Bool {
+        let current = context()
+        return current.canDisplay(
+            snapshot.cacheContext ?? current, quotas: snapshot.quotas, inference: snapshot.antigravityPlanInference
+        )
+    }
+
+    func lookup(_ channel: UsageChannel, revision: UInt64, at date: Date? = nil) -> Lookup {
         guard let entry = entries[channel] else { return .miss }
-        switch entry.result {
-        case .loaded(let snapshot, _), .stale(let snapshot, _, _):
-            if snapshot.quotas.contains(where: { $0.resetsAt.map { $0 <= now } ?? false }) {
-                return .miss
-            }
-        case .empty, .unsupported:
-            break
-        }
-        let age = now.timeIntervalSince(entry.cachedAt)
-        guard entry.revision == revision, (0..<60).contains(age) else {
+        let current = context(at: date)
+        let snapshot = entry.result.snapshot
+        guard current.canDisplay(
+            entry.origin, quotas: snapshot?.quotas ?? [], inference: snapshot?.antigravityPlanInference
+        ) else { return .miss }
+        guard entry.revision == revision, current.isFresh(since: entry.origin) else {
             return .needsRefresh(entry.result)
         }
         return .current(entry.result)
     }
 
-    func store(_ result: DashboardDataResult, for channel: UsageChannel, revision: UInt64, at date: Date = Date()) {
-        if case .unsupported = result {
+    func store(_ result: DashboardDataResult, for channel: UsageChannel, revision: UInt64, at date: Date? = nil) {
+        if case .unsupported = result, channel != .all {
             entries[channel] = nil
         } else {
-            entries[channel] = Entry(result: result, revision: revision, cachedAt: date)
+            let origin = result.snapshot?.cacheContext ?? context(at: date)
+            entries[channel] = Entry(result: result, revision: revision, origin: origin)
         }
     }
 
-    func beginInitialLoad(at date: Date = Date()) -> Bool {
+    func beginInitialLoad(at date: Date? = nil) -> Bool {
         guard case .idle = startup else { return false }
-        startup = .loading(date)
+        startup = .loading(context(at: date))
         return true
     }
 
@@ -93,7 +110,9 @@ final class DashboardChannelCache {
                 case .empty, .unsupported:
                     return
                 }
-                self.store(result, for: channel, revision: revision, at: startedAt)
+                self.entries[channel] = Entry(
+                    result: result, revision: revision, origin: snapshot.cacheContext ?? startedAt
+                )
             }
         }
         return true
@@ -115,5 +134,14 @@ final class DashboardChannelCache {
     // Task handles can be cancelled without dispatching teardown to the main actor.
     deinit {
         for task in warmups.values { task.cancel() }
+    }
+}
+
+private extension DashboardDataResult {
+    var snapshot: DashboardSnapshot? {
+        switch self {
+        case .loaded(let snapshot, _), .stale(let snapshot, _, _): snapshot
+        case .empty, .unsupported: nil
+        }
     }
 }

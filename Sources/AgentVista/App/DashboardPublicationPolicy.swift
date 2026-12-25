@@ -3,7 +3,7 @@
 @MainActor
 final class DashboardPublicationPolicy {
     enum Invalidation { case subscription, collection, rebuild }
-    enum Source { case refresh, rebuild, backgroundImport, quota }
+    enum Source { case refresh, rebuild, backgroundImport }
 
     struct Version {
         fileprivate var published: UInt64 = 0
@@ -54,8 +54,8 @@ final class DashboardPublicationPolicy {
         switch source {
         case .refresh, .rebuild:
             canPublish = acceptsForeground(started)
-        case .backgroundImport, .quota:
-            if source == .backgroundImport && started.foreground != version.foreground { return }
+        case .backgroundImport:
+            if started.foreground != version.foreground { return }
             canPublish = acceptsRead(started)
         }
         if canPublish {
@@ -65,11 +65,20 @@ final class DashboardPublicationPolicy {
         }
     }
 
+    // Start the read version after the observation arrives. A foreground
+    // publication during the CLI request no longer requires a second read.
+    func reloadForQuota(publish: (DashboardUpdate) -> Void) async throws {
+        try await reload(for: nil, retryConflict: true, publish: publish)
+    }
+
     func reloadForPreferences(publish: (DashboardUpdate) -> Void) async throws {
         try await reload(for: nil, publish: publish)
     }
 
-    private func reload(for source: Source?, publish: (DashboardUpdate) -> Void) async throws {
+    private func reload(
+        for source: Source?, retryConflict: Bool = false, publish: (DashboardUpdate) -> Void
+    ) async throws {
+        var mayRetry = retryConflict
         repeat {
             let started = version
             let outcome: Result<DashboardDataResult, Error>
@@ -84,8 +93,10 @@ final class DashboardPublicationPolicy {
                 publish(DashboardUpdate(aggregate: try outcome.get()))
                 return
             }
-            // Preference edits during replay have no independent reader. If an
-            // edit landed during this read, the rebuild still owes one fresh read.
-        } while source == .rebuild
+            // Allow one retry for a conflict during the quota read. Only a
+            // rebuild must keep retrying until the latest settings are read.
+            guard source == .rebuild || mayRetry else { return }
+            mayRetry = false
+        } while !Task.isCancelled
     }
 }

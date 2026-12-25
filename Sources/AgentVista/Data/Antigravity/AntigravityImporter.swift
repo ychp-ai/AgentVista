@@ -19,17 +19,22 @@ actor AntigravityImporter {
         indexReader = AntigravityIndexReader(home: home ?? roots.ide.deletingLastPathComponent().deletingLastPathComponent())
     }
 
-    func refresh(scope: ImportScope, now: Date = Date()) -> ImportResult {
-        let inventory = discovery.scan(scope: scope, now: now)
+    private var earlyScan: (evidence: AntigravityScanEvidence, next: ImportScope)?
+
+    // A completed history scan covers the foreground subset as well. Recheck
+    // before backfill because the Codex foreground pass may take a long time.
+    func consumeEarlyScan(for scope: ImportScope) -> Bool {
+        let pending = earlyScan
+        earlyScan = nil
+        guard let pending, scope == pending.next, pending.evidence.isCurrent else { return false }
+        if scope == .foreground { earlyScan = (pending.evidence, .history) }
+        return true
+    }
+
+    func refresh(scope: ImportScope, now: Date = Date(), earlyOnly: Bool = false) -> ImportResult {
+        earlyScan = nil
+        let inventory = discovery.scan(scope: scope, now: now, trackChanges: earlyOnly && scope == .history)
         let sources = inventory.sources
-        let sessions: [String: StoredSession]
-        do {
-            sessions = Dictionary(uniqueKeysWithValues: try store.sessions().map { ($0.threadID, $0) })
-        } catch {
-            return ImportResult(scope: scope, processedFileCount: 0, skippedFileCount: 0,
-                                issues: [.init(kind: .store, fileID: nil, detail: "session-read-failed")],
-                                indexHealth: .missing, discoveredFileIDs: sources.map(\.fileID))
-        }
         var processed = 0
         var skipped = 0
         var issues = inventory.issues
@@ -55,8 +60,9 @@ actor AntigravityImporter {
                     }
                 }
                 let rebuilding = previous != nil && (replaced || workspaceChanged)
+                var session = rebuilding ? nil : try store.session(threadID: source.threadID)
                 let shouldCloseIdleTurn: Bool
-                if sessions[source.threadID]?.activity == .running, metadata?.isIdle == true,
+                if session?.activity == .running, metadata?.isIdle == true,
                    let modified = metadata?.lastModifiedMilliseconds, let last = previous?.lastRecordAtMilliseconds {
                     shouldCloseIdleTurn = modified >= last
                 } else {
@@ -68,7 +74,6 @@ actor AntigravityImporter {
                     continue
                 }
                 var checkpoint = rebuilding ? nil : previous
-                var session = rebuilding ? nil : sessions[source.threadID]
                 var replacing = rebuilding
                 repeat {
                     let oldOffset = checkpoint?.committedOffset ?? 0
@@ -88,6 +93,9 @@ actor AntigravityImporter {
                 issues.append(.init(kind: .store, fileID: source.fileID, detail: "import-failed"))
             }
         }
+        if issues.isEmpty, !Task.isCancelled, let evidence = inventory.evidence {
+            earlyScan = (evidence, .foreground)
+        }
         return ImportResult(scope: scope, processedFileCount: processed, skippedFileCount: skipped,
                             issues: issues, indexHealth: foundIndex ? .available : .missing,
                             discoveredFileIDs: sources.map(\.fileID))
@@ -99,6 +107,7 @@ actor AntigravityImporter {
     }
 
     func rebuildFromLocalData(now: Date = Date()) -> ImportResult {
+        earlyScan = nil
         let inventory = discovery.scan(scope: .history, now: now)
         guard inventory.issues.isEmpty else {
             return ImportResult(scope: .history, processedFileCount: 0, skippedFileCount: 0,

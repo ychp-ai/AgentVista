@@ -11,6 +11,7 @@ actor AntigravityQuotaSource {
     private let antigravityModelFetcher: (@Sendable (Date) async -> AntigravityCLIModelObservation?)?
     private var cliQuotaObservation: AntigravityCLIQuotaObservation?
     private var cliModelObservation: AntigravityCLIModelObservation?
+    private var lastAggregate: (quotas: [QuotaSnapshot], planInference: AntigravityPlanInference?)?
     private var lastQuotaAttemptUptime: TimeInterval?
     private var lastModelAttemptUptime: TimeInterval?
 
@@ -54,10 +55,18 @@ actor AntigravityQuotaSource {
         }
         cliQuotaObservation = result
         if modelTask != nil { cliModelObservation = models }
-        return true
+        // Compare against the most recent aggregate, including one prepared
+        // while the CLI was running. Expiry and Orca fallback can change the
+        // effective result even when the CLI returned no observation.
+        let current = effectiveSnapshot(at: now(), channel: .all)
+        guard let lastAggregate else {
+            return result != nil || !current.quotas.isEmpty
+        }
+        return lastAggregate.quotas != current.quotas || lastAggregate.planInference != current.planInference
     }
 
     private func reset() {
+        lastAggregate = nil
         cliQuotaObservation = nil
         cliModelObservation = nil
         lastQuotaAttemptUptime = nil
@@ -65,6 +74,14 @@ actor AntigravityQuotaSource {
     }
 
     func snapshot(at currentDate: Date, channel: UsageChannel) -> (
+        quotas: [QuotaSnapshot], planInference: AntigravityPlanInference?
+    ) {
+        let result = effectiveSnapshot(at: currentDate, channel: channel)
+        if channel == .all { lastAggregate = result }
+        return result
+    }
+
+    private func effectiveSnapshot(at currentDate: Date, channel: UsageChannel) -> (
         quotas: [QuotaSnapshot], planInference: AntigravityPlanInference?
     ) {
         let preferences = antigravityPreferences()

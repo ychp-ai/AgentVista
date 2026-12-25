@@ -82,6 +82,36 @@ final class AntigravityImporterTests: XCTestCase {
         XCTAssertEqual(event.toolCalls.map(\.name), ["functions.exec"])
     }
 
+    func testEarlyHistoryReuseIsOneShotAndVerifiesNewFilesAndAppends() async throws {
+        let home = try temporaryDirectory()
+        let roots = AntigravitySourceRoots(home: home)
+        let store = try UsageStore(databaseURL: home.appendingPathComponent("test.sqlite"))
+        let importer = AntigravityImporter(roots: roots, store: store)
+        let sources = UsageSources([AntigravityUsageSource(
+            importer: importer, preferences: { .init(isCollectionEnabled: true) }, now: Date.init
+        )])
+        _ = try await sources.run(.refresh(.history), earlyOnly: true)
+        for scope in [ImportScope.foreground, .history] {
+            let reused = try await sources.run(.refresh(scope))
+            XCTAssertTrue(reused.isEmpty)
+        }
+        let regular = try await sources.run(.refresh(.foreground))
+        XCTAssertNotNil(regular[.antigravity])
+        _ = try await sources.run(.refresh(.history), earlyOnly: true)
+        let url = try transcript(at: roots.ide, id: firstID, modified: Date())
+        let first = #"{"type":"PLANNER_RESPONSE","step_index":1,"created_at":"2026-01-01T00:00:01Z","model":"gemini-test","input_tokens":10}"#
+        try Data((first + "\n").utf8).write(to: url)
+        _ = try await sources.run(.refresh(.foreground))
+        XCTAssertEqual(try store.totalUsage(), 10)
+        _ = try await sources.run(.refresh(.history), earlyOnly: true)
+        let skipped = try await sources.run(.refresh(.foreground))
+        XCTAssertTrue(skipped.isEmpty)
+        let second = #"{"type":"PLANNER_RESPONSE","step_index":2,"created_at":"2026-01-01T00:00:02Z","model":"gemini-test","input_tokens":10}"#
+        try append(second + "\n", to: url)
+        _ = try await sources.run(.refresh(.history))
+        XCTAssertEqual(try store.totalUsage(), 20)
+    }
+
     func testIncrementalImportRetainsPartialLinesAndDoesNotDoubleCount() async throws {
         let home = try temporaryDirectory()
         let roots = AntigravitySourceRoots(home: home)

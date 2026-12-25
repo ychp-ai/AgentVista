@@ -41,11 +41,12 @@ struct InitialDashboardData: Sendable {
 }
 
 protocol DashboardDataClient: Sendable {
+    var cacheContext: DashboardCacheContext { get }
     func loadInitial() async throws -> InitialDashboardData
     func loadCached() async throws -> DashboardDataResult
     func loadCached(channel: UsageChannel) async throws -> DashboardDataResult
     func refreshEarlySources(scope: ImportScope) async throws -> DashboardDataResult?
-    func refreshQuotas() async throws -> DashboardDataResult?
+    func updateQuotaObservations() async throws -> Bool
     func refreshUsage() async throws -> DashboardDataResult
     func refreshForDisplay() async throws -> DashboardUpdate
     func backfillHistory() async throws -> DashboardDataResult
@@ -55,6 +56,8 @@ protocol DashboardDataClient: Sendable {
 }
 
 extension DashboardDataClient {
+    var cacheContext: DashboardCacheContext { DashboardCacheContext() }
+
     func refreshForDisplay() async throws -> DashboardUpdate {
         DashboardUpdate(aggregate: try await refreshUsage())
     }
@@ -69,7 +72,7 @@ extension DashboardDataClient {
     }
 
     func refreshEarlySources(scope: ImportScope) async throws -> DashboardDataResult? { nil }
-    func refreshQuotas() async throws -> DashboardDataResult? { nil }
+    func updateQuotaObservations() async throws -> Bool { false }
 
     func rebuildFromLocalData() async throws -> DashboardDataResult {
         try await rebuildFromLocalData(progress: { _ in })

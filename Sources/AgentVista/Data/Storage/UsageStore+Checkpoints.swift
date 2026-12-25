@@ -2,12 +2,29 @@ import Foundation
 
 extension UsageReader {
     func fileCheckpoint(fileID: String) throws -> FileCheckpoint? {
-        let rows = try database.query(
-            sql: "SELECT * FROM source_files WHERE file_id = ?",
-            bindings: [.text(fileID)]
-        )
-        guard let values = rows.first else { return nil }
-        let row = SQLiteRow(table: "source_files", values: values)
+        try fileCheckpoints(fileIDs: [fileID])[fileID]
+    }
+
+    /// One discovery pass shares the same checkpoints for truncation checks,
+    /// archive metadata and import. Replays discard this snapshot on reset.
+    func fileCheckpoints(fileIDs: [String]) throws -> [String: FileCheckpoint] {
+        var result: [String: FileCheckpoint] = [:]
+        for start in stride(from: 0, to: fileIDs.count, by: 400) {
+            let chunk = fileIDs[start..<min(start + 400, fileIDs.count)]
+            let parameters = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let rows = try database.query(
+                sql: "SELECT * FROM source_files WHERE file_id IN (\(parameters))",
+                bindings: chunk.map(SQLiteValue.text)
+            )
+            for values in rows {
+                let file = try fileCheckpoint(from: SQLiteRow(table: "source_files", values: values))
+                result[file.fileID] = file
+            }
+        }
+        return result
+    }
+
+    private func fileCheckpoint(from row: SQLiteRow) throws -> FileCheckpoint {
         let counters: TokenCounters?
         if let input = try row.optionalInt64("input_tokens"),
            let cached = try row.optionalInt64("cached_input_tokens"),
