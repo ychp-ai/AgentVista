@@ -15,7 +15,7 @@
 | 项目详情 | 固定标题与标签；五项统计仅在概览展示；回复改为两行，顶部动作改为“查看回复明细” | 760 × 560 pt 首屏完整显示 **4 条回复**；[项目回复](../images/layout/project-replies.png) |
 | 今日任务详情 | 默认回复明细，用量与调用、关联目录分标签；固定上下文摘要 | 760 × 560 pt 首屏完整显示 **3 条回复**；[任务回复](../images/layout/task-回复明细.png) |
 | 回复调用链 | 可缩放原生窗口；可隐藏节点详情；支持方向键选择和展开；关闭时清理加载视图 | [880 pt 宽](../images/layout/reply-trace-880.png)、[1040 pt 宽](../images/layout/reply-trace-1040.png)；原生打开、方向键选择和 Escape 返回已核验 |
-| 设置 | 五类原生工具栏导航；主题 3 × 2 紧凑排列；说明换行；提醒阈值复选；默认当前套餐，全部套餐可展开 | [外观](../images/agentvista-settings-appearance.png)、[看板与摘要](../images/agentvista-settings-dashboard.png)、[提醒](../images/agentvista-settings-reminders.png)、[数据与更新](../images/agentvista-settings-data.png)、[订阅与关于](../images/agentvista-settings-plans.png) |
+| 设置 | 现行设置为四类原生工具栏导航；主题 3 × 2 紧凑排列；说明换行；默认当前套餐，全部套餐可展开 | [外观](../images/agentvista-settings-appearance.png)、[看板与摘要](../images/agentvista-settings-dashboard.png)、[数据与更新](../images/agentvista-settings-data.png)、[订阅与额度](../images/agentvista-settings-plans.png) |
 | 菜单弹窗 | 默认关键摘要，趋势与构成可展开；中间区域限高滚动，页头与底部操作固定 | [紧凑弹窗](../images/agentvista-popover.png) |
 | 日期与价格明细 | 日期卡保留固定预览尺寸，提供完整明细窗口；模型价格说明可在窗口阅读；速率说明点击区域增至 24 pt | [每日用量阅读窗口](../images/layout/daily-reading.png) |
 | 加载与空态 | 紧凑概览骨架；空态增加刷新与设置入口 | [加载](../images/agentvista-loading.png)、[空态](../images/agentvista-empty.png) |

@@ -34,6 +34,9 @@ def main():
             source = re.sub(r"\b(?:fileprivate|private)(?:\(set\))?\s+", "", source)
             source = re.sub(r"\bDate\(\)", "DocumentationFixture.now", source)
             source = source.replace("containing: .now,", "containing: DocumentationFixture.now,")
+            # TimelineView otherwise evaluates plan expiry against the real clock.
+            source = source.replace("at: context.date", "at: DocumentationFixture.now")
+            source = source.replace("glmPlan(at: .now)", "glmPlan(at: DocumentationFixture.now)")
             destination = stage / path.name
             destination.write_text(source)
             copied.append(str(destination))

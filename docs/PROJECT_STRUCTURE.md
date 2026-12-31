@@ -1,6 +1,6 @@
 # AgentVista 项目文件结构
 
-更新于 2026-12-24。应用、Target 和共享 Scheme 均为 `AgentVista`，Bundle ID 为 `com.ychp.AgentVista`。参见[本地开发](../README.md#本地开发)与[技术档案](TECHNICAL_ARCHIVE.md)。
+更新于 2026-12-31。应用、Target 和共享 Scheme 均为 `AgentVista`，Bundle ID 为 `com.ychp.AgentVista`。参见[本地开发](../README.md#本地开发)与[技术档案](TECHNICAL_ARCHIVE.md)。
 
 本文档说明仓库中每个目录的职责、重要程度和清理边界。重要程度分为三类：
 
@@ -31,37 +31,38 @@
 
 ## 2. 生产源码 `Sources/AgentVista/`
 
-`Sources/AgentVista/` 包含两个渠道的导入器、共享的查询和展示层，以及读取压缩历史所需的解码器。
+`Sources/AgentVista/` 包含四个渠道的导入器、共享的查询和展示层，以及读取压缩历史所需的解码器。
 
 | 目录 | 级别 | 主要职责 | 修改注意事项 |
 | --- | --- | --- | --- |
-| `App/` | 核心 | App 入口、生命周期、全局状态、刷新协调和额度提醒 | 避免创建第二套全局状态 |
+| `App/` | 核心 | App 入口、生命周期、全局状态、刷新协调 | 避免创建第二套全局状态 |
 | `Data/Codex/` | 核心 | 发现普通和压缩的 rollout，计算累计快照增量，提取周额度观测，按需读取调用链 | 维护事件白名单、分叉去重和检查点 |
+| `Data/Accounts/` | 核心 | 从 ZCode、DeepSeek CLI 和 PI 导入 GLM、DeepSeek 的本机用量，按会话获取任务名并重建调用链，独立查询账户额度与余额 | 用量按模型归属持久化，联网观测只留在内存，密钥按端点隔离 |
 | `Data/Antigravity/` | 核心 | 发现 IDE、CLI 和 Orca 会话，按步骤导入用量，查询额度及模型，读取调用链 | CLI 与 Orca 额度不可合并，关闭采集保留已有统计 |
 | `Data/Providers/` | 核心 | 渠道接入、导入调度、来源状态和调用链路由 | 导入与查询分别排队，重建期间独占读写连接 |
 | `Data/Dashboard/` | 核心 | 查询本地数据并按项目、回复、模型、趋势、额度和活动分析 | 共用查询时间边界与渠道筛选 |
 | `Data/Storage/` | 核心 | SQLite 连接、迁移、事务、事件、聚合和文件检查点 | 表结构变化必须提供迁移 |
 | `Features/Dashboard/` | 核心 | Token 看板、趋势、日历、活动/项目/模型排行、项目详情窗口、回复调用悬浮面板和费用明细 | 不在 UI 中重复计算业务口径 |
 | `Features/MenuBar/` | 核心 | 菜单栏状态项、刘海摘要及共用弹窗 | 与 `DashboardStore` 共享状态，不新增采集路径 |
-| `Features/Settings/` | 核心 | 外观、看板与摘要、提醒、数据与更新、订阅与关于 | 新设置需补默认值与持久化 |
+| `Features/Settings/` | 核心 | 外观、看板与摘要、数据与更新、订阅与额度。`CodexPlanList.swift` 管理 Codex 套餐对比和分组 | 本机用量与联网额度独立配置，新设置需补默认值与持久化 |
 | `Features/Shared/` | 核心 | 跨界面复用的输出速率说明按钮 | 保持各入口的公式与缺失值说明一致 |
 | `Models/` | 核心 | 查询层与界面层共享的数据模型 | 避免放入数据库或 UI 专属逻辑 |
-| `Resources/` | 核心 | App 图标、菜单栏图标和 Codex 图标资源 | 删除会造成资源缺失或构建异常 |
-| `Support/` | 核心 | 应用身份迁移、偏好设置、软件更新、模型价格、设计系统、格式化和提醒模型 | 优先复用，避免各界面自行实现 |
+| `Resources/` | 核心 | App、菜单栏和各服务的图标资源 | [Antigravity](https://antigravity.google/assets/image/antigravity-logo.png)、[智谱开放平台](https://open.bigmodel.cn/static/images/favicon.png)和 [DeepSeek](https://api-docs.deepseek.com/zh-cn/img/favicon.svg) 图标随应用打包，无需联网加载 |
+| `Support/` | 核心 | 应用身份迁移、偏好设置、软件更新、模型价格、设计系统、格式化 | 优先复用，避免各界面自行实现 |
 | `Vendor/Zstd/` | 核心 | 内置精简 C 解码器、模块映射和许可证 | 见[解码器来源与维护步骤](../Sources/AgentVista/Vendor/Zstd/README.md) |
 
 ### 数据流与入口
 
-1. `CodexImporter` 调度工作区同步、历史绑定修复和文件导入。`CodexRolloutImporter` 处理单文件的累计快照和周额度。`AntigravityImporter` 读取会话日志中的单步用量。二者通过 `UsageStore` 保存事件、聚合和检查点。
-2. `LiveDashboardDataClient` 通过 `UsageSources` 串行调度渠道导入。`DashboardReader` 在独立只读连接上准备一份已提交的快照，汇总时按日期修订号替换有变化的日期块。`DashboardReadSnapshot` 在读事务外分析额度、排行和趋势。普通前台刷新通过 `DashboardUpdate` 让当前选中的单渠道复用汇总输入。`AntigravityQuotaSource` 独立获取 AGY CLI 观测，必要时读取 Orca 默认额度记录。这些额度记录只在内存中使用。
-3. `DashboardRefreshCoordinator` 合并刷新请求并安排重建顺序。`DashboardPublicationPolicy` 判断异步结果能否使用，必要时按最新设置重读已入库的数据。`DashboardStore` 向菜单栏、看板与设置发布共享状态。渠道选择只改变查询范围，Codex 周额度提醒始终读取汇总快照。
+1. `CodexImporter` 调度工作区同步、历史绑定修复和文件导入。`CodexRolloutImporter` 处理单文件的累计快照和周额度。`AntigravityImporter` 读取会话日志中的单步用量。`LocalModelUsageImporter` 读取 ZCode、DeepSeek CLI 和 PI 会话，按模型区分 GLM 与 DeepSeek。各渠道通过 `UsageStore` 保存事件、聚合和检查点。
+2. `LiveDashboardDataClient` 通过 `UsageSources` 串行调度渠道导入。`DashboardReader` 在独立只读连接上准备一份已提交的快照，汇总时按日期修订号替换有变化的日期块。`DashboardReadSnapshot` 在读事务外分析额度、排行和趋势。普通前台刷新通过 `DashboardUpdate` 让当前选中的单渠道复用汇总输入。`AntigravityQuotaSource` 独立获取 AGY CLI 观测，必要时读取 Orca 默认额度记录。`AccountObservationSource` 分别管理 GLM 额度和 DeepSeek 余额。三者的结果只在内存中使用。
+3. `DashboardRefreshCoordinator` 合并刷新请求并安排重建顺序。`DashboardPublicationPolicy` 判断异步结果能否使用，必要时按最新设置重读已入库的数据。`DashboardStore` 向菜单栏、看板与设置发布共享状态。渠道选择控制用量查询范围。看板和菜单栏弹窗中的额度与余额共用「看板」设置，读取全部渠道的汇总快照。
 4. 用户打开调用链时，`ReplyTraceService` 按线程标识选择来源。节点正文在用户打开「输入 / 输出」后单独读取，不写入统计库。
 
 | 领域 | 文件 |
 | --- | --- |
 | 渠道与选择范围 | `Sources/AgentVista/Models/UsageProvider.swift` |
 | 接入协议与调度 | `Sources/AgentVista/Data/Providers/UsageDataSource.swift`、`LiveDashboardDataClient.swift` |
-| 渠道实现 | `Sources/AgentVista/Data/Codex/CodexUsageSource.swift`、`Sources/AgentVista/Data/Antigravity/AntigravityUsageSource.swift` |
+| 渠道实现 | `Sources/AgentVista/Data/Codex/CodexUsageSource.swift`、`Sources/AgentVista/Data/Antigravity/AntigravityUsageSource.swift`、`Sources/AgentVista/Data/Accounts/LocalModelUsageImporter.swift` |
 | Codex 来源发现 | `Sources/AgentVista/Data/Codex/CodexSourceDiscovery.swift` |
 | 增量文件读取 | `Sources/AgentVista/Data/Codex/IncrementalJSONLReader.swift` |
 | 隐私白名单解码 | `Sources/AgentVista/Data/Codex/CodexEventDecoder.swift` |
@@ -71,7 +72,12 @@
 | Antigravity 来源与索引 | `Sources/AgentVista/Data/Antigravity/AntigravitySourceDiscovery.swift`、`AntigravityIndexReader.swift` |
 | Antigravity 解码与导入 | `Sources/AgentVista/Data/Antigravity/AntigravityEventDecoder.swift`、`AntigravityImporter.swift` |
 | Antigravity 额度与模型 | `Sources/AgentVista/Data/Antigravity/AntigravityCLIQuotaReader.swift`、`OrcaQuotaReader.swift` |
-| 调用链与按需正文 | `Sources/AgentVista/Data/Providers/ReplyTraceService.swift`、`Sources/AgentVista/Data/Codex/CodexReplyTraceReader.swift`、`ReplyTraceContentReader.swift`、`Sources/AgentVista/Data/Antigravity/AntigravityReplyTraceReader.swift` |
+| GLM、DeepSeek 本机计量与标题 | `Data/Accounts/LocalModelUsageReader.swift`、`LocalModelUsageImporter.swift`、`LocalTaskTitles.swift` |
+| 独立额度与余额查询 | `Data/Providers/QuotaObservingSource.swift`、`Data/Accounts/AccountObservationSource.swift`、`AccountAPI.swift`、`GLMQuotaReader.swift`、`DeepSeekBalance.swift` |
+| 密钥配置与本地存放 | `Features/Settings/AccountCredentialEditor.swift`、`Support/AccountCredentialStore.swift` |
+| 套餐对比与 API 计费 | `Features/Settings/CodexPlanList.swift`、`ServicePricingView.swift`、`Support/ServicePricing.swift` |
+| 显示开关与滚动提示 | `Support/QuotaDisplayPreferences.swift`、`AgentVistaScrollView.swift` |
+| 调用链与按需正文 | `Sources/AgentVista/Data/Providers/ReplyTraceService.swift`、`Sources/AgentVista/Data/Codex/CodexReplyTraceReader.swift`、`ReplyTraceContentReader.swift`、`Sources/AgentVista/Data/Antigravity/AntigravityReplyTraceReader.swift`、`Sources/AgentVista/Data/Accounts/LocalModelReplyTraceReader.swift`、`LocalJSONTrace.swift`、`LocalZCodeTrace.swift`、`LocalTaskTitles.swift` |
 | 更名与旧版迁移 | `Sources/AgentVista/Support/AppIdentityMigration.swift` |
 | 数据库连接与迁移 | `Sources/AgentVista/Data/Storage/SQLiteDatabase.swift`、`UsageStore.swift`、`UsageStore+Migrations.swift` |
 | 看板只读事务与查询 | `Sources/AgentVista/Data/Providers/DashboardReader.swift`、`Sources/AgentVista/Data/Storage/UsageReader+Queries.swift` |
@@ -109,11 +115,14 @@
 - `DashboardQueryBenchmark` 使用临时 SQLite 合成数据按需测量[全量查询与增量复用](TECHNICAL_ARCHIVE.md#171-全量查询基准)、[重启后首次切换渠道](TECHNICAL_ARCHIVE.md#172-重启后首次切换渠道)、[导入期间的无缓存查询](TECHNICAL_ARCHIVE.md#173-导入期间的无缓存查询)、[汇总与单渠道并发查询](TECHNICAL_ARCHIVE.md#174-汇总与单渠道并发查询)和[单渠道刷新与工作区修复](TECHNICAL_ARCHIVE.md#175-单渠道刷新与工作区修复)。
 - `DashboardQueryServiceTests`、`SessionQueryServiceTests`：周期统计、额度、活动/工作区/模型排行、同目录跨工作区归属、归档工作区名称、Git worktree 合并、推测工作区回退、Guardian 指标过滤、任务排序、回复 Token 与 Skill / 工具归属、费用估算和会话查询。
 - `AntigravityImporterTests` 覆盖三类来源发现、索引只读访问、单步计数、文件替换和项目归属修复。
-- `DashboardStoreTests.swift` 中的 `DashboardChannelCacheTests` 覆盖缓存时间边界与首次读取失效。`DashboardStoreTests` 覆盖双渠道筛选、预热取消、自动刷新启停、并发刷新合并、重建等待顺序，以及偏好、额度与导入交错时的补查和过期结果丢弃。
+- `DashboardStoreTests.swift` 中的 `DashboardChannelCacheTests` 覆盖缓存时间边界与首次读取失效。`DashboardStoreTests` 覆盖四渠道筛选和选中状态持久化、预热取消、自动刷新启停、并发刷新合并、重建等待顺序，以及偏好、额度与导入交错时的补查和过期结果丢弃。
+- `LocalModelUsageTests` 覆盖模型归属、混合会话、任务名、去重和重复导入。
+- `GLMQuotaReaderTests`、`GLMQuotaSourceTests`、`DeepSeekBalanceTests` 覆盖套餐等级、额度窗口、余额、刷新间隔及账户隔离。
+- `AgentVistaScrollViewTests` 覆盖滚动提示的显示和隐藏。
 - `QuotaDisplayPreferencesTests` 覆盖 CLI 额度及模型解析、Orca 默认记录、套餐推测与手动选择、窗口显隐。
-- `ReplyTraceTests` 和 `ReplyTraceContentTests` 覆盖调用链重建和按需正文读取。
+- `ReplyTraceTests`、`ReplyTraceContentTests` 和 `LocalModelReplyTraceTests` 覆盖调用链重建和按需正文读取。
 - `AppIdentityMigrationTests` 验证旧数据库及偏好迁移不会覆盖 AgentVista 已有数据。
-- `UsageReminderTests`、`AppUpdateServiceTests`：提醒阈值和软件更新校验。
+- `AppUpdateServiceTests`：软件更新校验。
 - `TokenFormatterTests`、`SessionStateReducerTests`：展示格式、摘要位置偏好、刘海屏坐标与无刘海回退，以及会话事实归约。
 
 数据层、统计层或 SQLite 发生变化时，应运行完整 XCTest，而不是只验证 App 能启动。
@@ -141,7 +150,7 @@
 - `verify_release_app.sh` 检查 Release App 的架构、Bundle ID 和各架构签名。工作流在制作 DMG 前对构建产物与暂存副本分别验证。
 - `generate_release_notes.sh`：将版本亮点整理成结构化 GitHub Release 说明。
 - `export_screenshots.py`：编译隔离的文档应用，从当前 SwiftUI / AppKit 组件批量导出截图及来源清单。
-- `screenshots/DocumentationFixture.swift`：固定日期的匿名数据和数据、通知、更新服务替身。
+- `screenshots/DocumentationFixture.swift`：固定日期的匿名数据和数据、更新服务替身。
 - `screenshots/DocumentationCapture.swift`：页面、分区、悬浮卡及主题的导出清单；不属于生产 Target。
 
 这些脚本不是运行时依赖，但统一了本地开发和发布行为，建议保留。

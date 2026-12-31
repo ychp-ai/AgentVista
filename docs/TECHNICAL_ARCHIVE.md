@@ -1,24 +1,23 @@
 # AgentVista 技术档案
 
-更新于 2026-12-24。
+更新于 2026-12-31。
 
 本文档记录当前代码的架构、统计口径、存储迁移、兼容策略及维护流程。早期设计规格已经归并至此；历史演进仅用于解释决策，当前行为以各章节描述为准。用户功能见 [FEATURES.md](FEATURES.md)，界面与截图维护见 [外观说明](design/README.md) 和 [截图说明](images/README.md)。
 
 ## 1. 产品定位
 
-AgentVista 是一款本地优先的原生 macOS 菜单栏应用，用于观察 Codex CLI / Desktop 与 Antigravity IDE / CLI / Orca 托管会话产生的 Token 用量、已观测的官方额度和使用活动，并估算用量的 API 等值费用。
+AgentVista 是一款本地优先的原生 macOS 菜单栏应用。它统计 Codex、Antigravity、GLM 和 DeepSeek 的本机 Token 用量与工具活动，估算 API 等值费用，并按服务展示套餐、额度或余额。
 
 核心目标：
 
-- 自动发现本机 Codex 活跃与归档会话，以及已启用的 Antigravity 三类会话数据。
+- 自动发现本机 Codex 活跃与归档会话、Antigravity IDE / CLI 和 Orca 托管会话，并按实际模型归类 ZCode、DeepSeek CLI 和 PI 中的 GLM 与 DeepSeek 调用。
 - 展示今日、近 7 日、近 30 日和累计 Token。
 - 将 Token 拆分为未缓存输入、缓存输入、可见输出和推理输出。
-- 用量支持合并查看或按渠道筛选。额度按渠道、额度池及窗口展示，Codex 支持默认池的 7 天额度，Antigravity 支持可用的 5 小时和 7 天额度。
+- 用量支持合并查看或按渠道筛选。额度按渠道、额度池及窗口展示。Codex 读取默认池的 7 天额度，Antigravity 支持 5 小时和 7 天额度，GLM 支持 5 小时模型额度与 MCP 月度额度。DeepSeek 按币种展示可用余额。
 - 展示每日趋势、月度日历、Skills / Tools 调用排行、项目用量、回复级调用明细和模型用量。
 - 设置第一次订阅时间后，趋势可按同一日和时刻逐月锚定并汇总每个订阅周期；周期悬浮明细按模型价格目录展示 API 等值预计花费，并标记采用参考价的模型。
 - 根据内置公开 API 标准价格目录提供按模型的 API 等值费用估算。
 - 支持手动增量刷新、定时刷新和按启用来源重建。切换渠道只重新查询已导入数据。
-- 可在 Codex 周额度剩余 20%、10% 或 5% 时发送本机通知。
 - 所有统计数据保留在本机，不上传使用记录。
 
 当前非目标：
@@ -50,11 +49,11 @@ AgentVista 是一款本地优先的原生 macOS 菜单栏应用，用于观察 C
 
 AgentVista 是一个本地优先的 macOS 应用。生产代码编译进同一个 App Target，按职责分层。**导入器把不同渠道的用量转换成可去重的事件，查询层把事件汇总成指标，菜单栏和看板共享同一份界面状态。**
 
-[应用入口](../Sources/AgentVista/App/AgentVistaApp.swift)声明看板和设置窗口。[AppDelegate](../Sources/AgentVista/App/AppDelegate.swift) 创建共享的 [DashboardStore](../Sources/AgentVista/App/DashboardStore.swift)，并把它传给菜单栏和提醒控制器。`DashboardStore.live()` 准备数据库、组装生产客户端并启动首次加载。测试宿主使用隔离的 Store。
+[应用入口](../Sources/AgentVista/App/AgentVistaApp.swift)声明看板和设置窗口。[AppDelegate](../Sources/AgentVista/App/AppDelegate.swift) 创建共享的 [DashboardStore](../Sources/AgentVista/App/DashboardStore.swift)，并把它传给菜单栏、看板和设置窗口。`DashboardStore.live()` 准备数据库、组装生产客户端并启动首次加载。测试宿主使用隔离的 Store。
 
 ### 从原始记录到界面
 
-图中箭头表示数据流向。Codex 从 rollout 日志中计算累计值的增量，Antigravity 从 transcript 日志中提取每一步的用量。两者进入同一个统计库。Codex 周额度随用量入库，Antigravity 额度在查询时合入。
+四个渠道的本机用量写入同一个统计库。Codex 从 rollout 计算增量并保存周额度，Antigravity 从 transcript 提取单步用量，GLM 和 DeepSeek 从各客户端的数据库或会话文件读取请求用量。联网查询的账户信息在生成快照时合入，不写入用量库。
 
 ```mermaid
 flowchart TB
@@ -64,9 +63,11 @@ flowchart TB
     F --> DB[("UsageStore 写入<br/>SQLite · WAL")]
     W --> DB
     AI["AntigravityImporter<br/>提取单步用量<br/>识别工具和技能"] --> DB
+    LM["LocalModelUsageImporter<br/>ZCode、DeepSeek CLI 与 PI 按模型归类"] --> DB
     DB --> D["DashboardReader<br/>只读快照"]
     D --> Q
     G["AntigravityQuotaSource<br/>CLI 观测或 Orca 回退"] --> Q
+    AC["AccountObservationSource<br/>GLM 套餐与额度、DeepSeek 余额"] --> Q
     Q -->|释放只读连接| I["DashboardReadSnapshot<br/>已准备的查询和来源状态"]
     I --> P["PreparedDashboardQuery<br/>在内存中计算额度归因、用量、排行和趋势"]
     P -->|DashboardSnapshot| R["DashboardSourceStatus<br/>结合来源健康状态"]
@@ -74,8 +75,8 @@ flowchart TB
     I -. 普通刷新按需复用 .-> U
     U --> S["DashboardStore<br/>MainActor"]
     R -->|单渠道结果| S
-    S -->|所选渠道| UI["看板与菜单栏"]
-    S -->|全部渠道| B["周额度提醒<br/>套餐设置"]
+    S -->|所选渠道| UI["用量、任务与排行<br/>状态栏与刘海摘要"]
+    S -->|全部渠道| B["看板与弹窗的额度和余额<br/>套餐设置"]
 ```
 
 ### 谁负责调度
@@ -96,11 +97,11 @@ flowchart TB
 - **汇总与单渠道可以交错执行**。客户端各允许一条汇总查询和一条渠道查询进入准备与分析流程。同类请求在读取明细前排队，避免积压多份历史数据。一次只有一个请求准备输入。准备结束就交还读取权，另一类查询可在上一条计算排行时开始读取。排队中的第二条汇总要等第一条分析结束，渠道查询可以先读。详见[并发查询基准](#174-汇总与单渠道并发查询)。
 - **重建期间暂停查询**。手动重建和 Codex 日志截断回放先取得写入权，再依次等待汇总、渠道查询结束。清理前必须取得两个查询名额，重建结果分析完成后才一并释放。等待第二个名额时取消会归还第一个名额。
 - **普通导入与读取独立排队**。普通导入只在生成结果时申请汇总查询，单渠道读取可以与它的最终分析重叠。只读任务不申请写入权。等待中的操作可取消，Antigravity CLI 请求在队列外运行。
-- **看板快照只在内存中保留**。单渠道缓存和线程展示名称也只在内存中使用。用户偏好与提醒去重状态存入 UserDefaults。应用重启后从已提交的统计数据重新计算看板。
+- **看板快照只在内存中保留**。单渠道缓存和线程展示名称也只在内存中使用。用户偏好存入 UserDefaults。应用重启后从已提交的统计数据重新计算看板。
 
 ### 重启后首次切换渠道
 
-启动后的历史扫描可与单渠道查询并行。为减少首次切换时的读库和计算开销，`LiveDashboardDataClient.loadInitial()` 为汇总和两个单渠道共同准备一份只读输入，让首次选择能够复用已完成或正在计算的结果。
+启动后的历史扫描可与单渠道查询并行。为减少首次切换时的读库和计算开销，`LiveDashboardDataClient.loadInitial()` 为汇总和四个单渠道共同准备一份只读输入，让首次选择能够复用已完成或正在计算的结果。
 
 ```mermaid
 sequenceDiagram
@@ -118,7 +119,7 @@ sequenceDiagram
     C->>A: 计算启动快照
     A->>W: 按渠道预热
     A->>A: 计算汇总，结合来源状态
-    A-->>C: 汇总结果和两个任务句柄
+    A-->>C: 汇总结果和各渠道的预热任务句柄
     C-->>S: 返回首次加载结果
     S->>K: 交接预热任务和汇总版本
     S->>S: 发布汇总
@@ -142,21 +143,29 @@ sequenceDiagram
 
 `DashboardChannelCache` 在主线程管理汇总、单渠道结果和启动预热任务。预热快照绑定首次汇总的发布版本。`DashboardCacheContext` 从查询取值时刻起算，校验本地日、统计日、订阅日期及周期、额度重置时间和套餐推测有效期。跨越这些边界后，切换时直接重查已提交数据，不展示失效的结果。其余快照在版本一致且不足 60 秒时直接复用，版本落后、缓存变旧或时钟回拨时先展示同渠道数据，再后台重查。前台刷新失败提示独立于快照保留，直到新的前台刷新或重建更新状态。读取失败或格式不兼容时，回退展示也必须通过相同的时效检查。
 
-`DashboardStore` 保留汇总、当前选择和普通渠道查询的调度权。切换时只取消旧选择的查询，其他渠道的预热可继续填充缓存。订阅时间、Antigravity 采集开关变化或重建时，同时取消旧查询、取消预热并清空汇总及单渠道缓存。若首次读取在失效后才返回，丢弃该汇总并取消随结果返回的预热任务。普通刷新保留进行中的渠道查询，将更新合并为一次后续重查。
+`DashboardStore` 保留汇总、当前选择和普通渠道查询的调度权。切换时只取消旧选择的查询，其他渠道的预热可继续填充缓存。订阅时间、渠道采集开关变化或重建时，同时取消旧查询、取消预热并清空汇总及单渠道缓存。若首次读取在失效后才返回，丢弃该汇总并取消随结果返回的预热任务。普通刷新保留进行中的渠道查询，将更新合并为一次后续重查。
 
 ### 渠道与采集
 
 以 Orca 托管的会话为例，[`UsageSourceKind`](../Sources/AgentVista/Models/UsageProvider.swift) 记录具体来源 `.antigravityOrca`，`UsageProvider` 将其归入 `.antigravity` 渠道，`UsageChannel` 保存用户选择查看的渠道集合。停用 Antigravity 采集会跳过该渠道的刷新、重建和元数据读取，已入库的统计仍可查询。
 
-[`UsageDataSource`](../Sources/AgentVista/Data/Providers/UsageDataSource.swift) 约定增量刷新、历史补齐、重建和内存元数据读取。`UsageSources` 优先刷新声明 `publishesEarly` 的渠道，启动时可单独发布这些渠道的结果。当前刷新先处理 [Antigravity](../Sources/AgentVista/Data/Antigravity/AntigravityUsageSource.swift)，再处理 [Codex](../Sources/AgentVista/Data/Codex/CodexUsageSource.swift)。重建顺序相反。具体步骤见[刷新顺序](#113-刷新顺序)。
+[`UsageDataSource`](../Sources/AgentVista/Data/Providers/UsageDataSource.swift) 约定增量刷新、历史补齐、重建和内存元数据读取。`UsageSources` 优先刷新声明 `publishesEarly` 的渠道，启动时可单独发布这些渠道的结果。普通刷新依次处理 [Antigravity](../Sources/AgentVista/Data/Antigravity/AntigravityUsageSource.swift)、[Codex](../Sources/AgentVista/Data/Codex/CodexUsageSource.swift)、[GLM 和 DeepSeek](../Sources/AgentVista/Data/Accounts/LocalModelUsageImporter.swift)。重建依次处理 Codex、GLM、DeepSeek、Antigravity。两种操作都跳过未启用采集或不在本次请求范围内的渠道。具体步骤见[刷新顺序](#113-刷新顺序)。
 
 新增渠道时，在 `UsageProvider` 和 `UsageSourceKind` 中明确持久化标识与线程命名空间，在 `LiveDashboardDataClient` 注册 `UsageDataSource` 实现。各渠道独立处理计量和去重。若支持调用链，需接入 `ReplyTraceReading`。来源健康展示、额度与套餐规则需按渠道定义。启动时会为 `UsageProvider.allCases` 中的每个渠道创建一个预热任务，新增渠道后应同时验证首次加载的内存占用、切换延迟和常规查询结果的一致性。
 
 ### 回复调用链
 
-项目和今日任务通过 `ProjectReplyUsage.traceThreadID` 和回复 ID 定位原始记录。`ReplyTraceService` 按线程前缀选择读取器，Codex 记录来自 rollout，Antigravity 记录来自本地 transcript。读取发生在独立 actor 上，关闭窗口会取消读取，进行中的回复可手动刷新。调用链不改变增量导入、统计结果或检查点。
+项目和今日任务通过 `ProjectReplyUsage.traceThreadID` 和回复 ID 定位原始记录。`ReplyTraceService` 按线程前缀选择读取器，Codex 记录来自 rollout，Antigravity 记录来自本地 transcript，GLM、DeepSeek 记录来自本地客户端的数据库或会话文件。读取发生在独立 actor 上，关闭窗口会取消读取，进行中的回复可手动刷新。调用链不改变增量导入、统计结果或检查点。
 
 Antigravity 调用链按 `agy:` 线程前缀路由，元数据阶段只读取 `transcript.jsonl` 中的类型、时间、模型、用量与工具名称，不解码工具参数或正文；索引可用时按父子关系与回复时间范围显示子代理。用户打开节点输入 / 输出后才读取 `transcript_full.jsonl`（缺失时回退到 `transcript.jsonl`），内容只留在详情内存。单工具调用之后的相邻输出标为估算关联，多工具调用不推断输出。各节点不具备精确起止时间时显示时间点，不臆造耗时。
+
+#### GLM 与 DeepSeek 调用链
+
+`LocalModelReplyTraceReader` 按渠道、客户端、会话摘要和轮次摘要定位回复，按请求 ID 去重。每次请求生成一个用量节点，推理、回复文本和工具为其子节点。项目回复列表保留这两个渠道的请求粒度，同轮多次调用同一模型也分别计数。混合模型会话只显示当前渠道的请求与所属工具。
+
+`LocalZCodeTrace` 在同一会话内用 `turn_id` 关联轮次状态、时间和首 Token 延迟，用 `assistant_message_id` 关联消息片段，用 `tool_call_id` 关联工具状态、耗时和退出码。单次请求的首 Token 延迟单独显示。缺少关联表时仍可查看已有用量节点。
+
+`LocalJSONTrace` 使用 DeepSeek CLI 的轮次、步骤和工具调用 ID，兼容两种结果结构。PI 通过 `parentId` 找到对应用户消息，按工具调用 ID 关联结果。步骤时间重建的模型耗时标记为估算，缺少起止时间时保留单点。只有打开「输入 / 输出」时才按节点读取对应的用户输入、文本片段或工具参数及结果。详情不入库，不加载附件。每侧限 32 段、65,536 字符，单段限 16,384 字符。
 
 #### Codex 调用链元数据
 
@@ -192,10 +201,11 @@ Antigravity 调用链按 `agy:` 线程前缀路由，元数据阶段只读取 `t
 
 ```text
 Sources/AgentVista/
-├── App/                 应用入口、生命周期、共享状态、额度提醒
+├── App/                 应用入口、生命周期、共享状态、刷新协调
 ├── Data/
 │   ├── Codex/           来源发现、JSONL 解码、增量导入、状态归约
 │   ├── Antigravity/     来源发现、增量导入、按需调用链
+│   ├── Accounts/        GLM 与 DeepSeek 本机用量、任务名、调用链和独立账户查询
 │   ├── Providers/       渠道协议、调度、状态与调用链路由
 │   ├── Dashboard/       看板查询、分析和会话查询
 │   └── Storage/         SQLite 封装、迁移、持久化和检查点
@@ -205,8 +215,8 @@ Sources/AgentVista/
 │   ├── Settings/        设置窗口
 │   └── Shared/          输出速率说明等共享控件
 ├── Models/              UI 与查询层共享模型
-├── Resources/           App、菜单栏和 Codex 图标
-├── Support/             应用身份迁移、偏好、更新、提醒、定价和视觉系统
+├── Resources/           App、菜单栏和各服务图标
+├── Support/             应用身份迁移、偏好、更新、定价和视觉系统
 └── Vendor/Zstd/         压缩历史的精简解码器及许可证
 ```
 
@@ -229,6 +239,9 @@ Sources/AgentVista/
 | `AntigravitySourceDiscovery` / `AntigravityImporter` | 发现 IDE / CLI / Orca 记录并按来源增量导入 |
 | `AntigravityIndexReader` / `AntigravityEventDecoder` | 只读会话索引，提取步骤元数据、用量和调用标识 |
 | `AntigravityCLIQuotaReader` / `OrcaQuotaReader` | 查询 CLI 额度与模型，必要时读取 Orca 默认额度记录 |
+| `LocalModelUsageImporter` / `LocalModelUsageReader` | 从 ZCode、DeepSeek CLI 和 PI 读取用量，按模型归属和逻辑会话去重入库 |
+| `LocalTaskTitles` / `LocalModelReplyTraceReader` | 关联任务名称，按需重建 GLM 和 DeepSeek 各轮的请求与工具节点 |
+| `AccountObservationSource` / `AccountAPI` | 独立查询 GLM 套餐与额度、DeepSeek 余额，按服务管理观测时效 |
 | `UsageDataSource` / `UsageSources` | 统一渠道操作、采集开关、执行顺序与线程元数据合并 |
 | `LiveDashboardDataClient` / `DashboardSourceStatus` | 分别调度导入和查询，汇总来源状态并返回查询结果 |
 | `AntigravityQuotaSource` | 管理额度和模型请求的间隔、内存观测、Orca 回退与套餐推测 |
@@ -245,7 +258,6 @@ Sources/AgentVista/
 | `ProjectDetailWindowController` | 管理锁定原看板的项目详情窗口，以及窗口外侧的非激活悬浮面板 |
 | `TodayTaskPanel` | 汇总今日可见任务，并复用详情窗口和回复明细下钻 Token、目录及调用活动 |
 | `ModelPricingCatalog` | 为明确支持的模型提供 API 标准价格和等值费用计算规则 |
-| `UsageReminderController` | 请求通知权限、评估阈值并持久化去重状态 |
 | `AppUpdateService` | 检查 GitHub Release、下载 DMG 并校验 SHA-256 |
 
 ## 5. 本机数据源
@@ -288,6 +300,22 @@ Sources/AgentVista/
 
 额度另走 CLI 查询路径。`AntigravityCLIQuotaReader` 依次检查 `~/.gemini/bin/agy`、`~/.local/bin/agy`、`/opt/homebrew/bin/agy`、`/usr/local/bin/agy` 和应用进程的 `PATH`。Orca 的备用额度来源为 `~/Library/Application Support/orca/orca-usage-readings.json`。两者都不参与 Token 导入。
 
+### GLM Coding Plan 与 DeepSeek
+
+`QuotaProvider` 区分 Codex、Antigravity 和 GLM 的百分比额度。`DeepSeekBalance` 作为独立金额随快照传递，支持单渠道查询和预热投影。
+
+`AccountAPI` 使用独立的临时会话。GLM 向用户所选的 `open.bigmodel.cn` 或 `api.z.ai` 查询额度，DeepSeek 仅请求 `https://api.deepseek.com/user/balance`。每次仅发送当前服务的 Bearer 密钥，不跟随重定向，不使用 Cookie 或 URL 缓存。`AccountCredentialStore` 在 `~/Library/Application Support/AgentVista/` 分别以 `0600` 权限保存 `glm-credential.json` 和 `deepseek-credential.json`，加载和保存均校验服务身份。密钥不写入偏好、数据库或日志。
+
+`DeepSeekBalance` 读取 `is_available` 与 `balance_infos[].total_balance`，按 CNY、USD 分别显示，不换汇、不合并、不推算百分比或重置时间。上次成功观测 5 分钟后从展示中移除。
+
+`GLMQuotaReader.parse` 解析 `data.limits[]` 或顶层 `limits`，按[智谱 ZCode 额度接口说明](https://github.com/zai-org/zcode/blob/main/docs/coding-plan-quota-remaining-api.md)识别周期。`TOKENS_LIMIT` 且 `unit=3, number=5` 为 5 小时模型额度，`TIME_LIMIT` 且 `unit=5, number=1` 为每月 MCP 调用额度。两者分别按已用百分比 `percentage` 计算剩余值。未知周期忽略。仅对缺少单位和数量的旧版模型额度兼容 `window` 及重置时间推断。
+
+5 小时窗口明确返回已用 0% 且未返回重置时间时，显示剩余 100% 和「未提供重置时间」。这条观测只保留 5 分钟，由 `DashboardDisplayClock` 在到期时触发更新。该有效期不参与倒计时。若接口提供的重置时间格式不合法或已过期，仍丢弃该条目。
+
+`GLMPlanLevel` 从额度响应中与 `limits` 同级的 `level` 读取 Lite、Pro 或 Max。每个有效的 GLM 窗口都携带相同套餐等级，窗口过期、账号切换或关闭查询时一并移除。看板、菜单栏弹窗、状态栏提示、订阅设置和连接测试复用这一结果。缺少或无法识别的等级不影响额度解析，不按百分比或 MCP 次数反推，不改变历史用量的模型计费。
+
+`QuotaWindow.monthly` 使用独立的 `glmMonthly` 开关。快照 id 为 `glm-<region>-<window>`，`group` 为 `GLM Coding Plan`，`observationSource` 为 `GLM API 最近观测`。
+
 ## 6. 事件白名单与隐私边界
 
 Codex 导入器使用以下记录生成标准化事件。
@@ -317,9 +345,27 @@ Antigravity 采集模块仅对文件/目录类工具读取 `Path`、`DirectoryPa
 ~/Library/Application Support/AgentVista/AgentVista.sqlite
 ```
 
-Codex 周额度只读取 rollout。启用 Antigravity 采集时，应用会调用本机 `agy` 查询官方额度和可用模型。AgentVista 不直接读取认证文件。检查或下载更新会访问 GitHub Releases。上述操作不上传本地统计、会话内容或项目数据。
+Codex 周额度只读取 rollout。Antigravity 的联网查询通过本机 `agy` 获取额度和可用模型。GLM 和 DeepSeek 在开启相应联网查询或测试连接时，使用用户为该服务配置的密钥查询账户。应用不读取其他工具的认证文件。检查或下载更新会访问 GitHub Releases。上述操作不上传本地统计、会话内容或项目数据。
 
 ## 7. Token 统计口径
+
+### GLM 与 DeepSeek 本机用量
+
+后台导入时，`LocalModelUsageReader` 只解码计数、身份与调用链元数据。`LocalModelUsageImporter` 按模型把记录写入 `glm` 或 `deepseek` 渠道。仅统计本机可见的调用，不推算其他设备或账户总用量。额度与余额 API 不提供这里的用量明细。
+
+| 本机来源 | 读取的事件 | 去重与口径 |
+| --- | --- | --- |
+| ZCode 的 `~/.zcode/cli/db/db.sqlite` | `model_usage` 中状态为 `completed` 的 GLM 请求 | 以请求行 ID 去重。输入包含缓存读取，输出包含推理。`turn_usage` 的汇总数字不参与计量 |
+| DeepSeek CLI 的 `~/.dsh/sessions/` | Zstandard 压缩事件流中 `assistant/message` 的 `data.usage`，按 `data.message.source.model` 归类 | 用会话与消息 ID 去重，`time` 为毫秒。DeepSeek 样本总量为输入、输出、缓存读取与缓存写入之和。跳过流式片段和重复回放。该目录也包含其他厂商的模型 |
+| PI 的 `~/.pi/agent/sessions/` | 助手消息 `usage` 中的输入、输出、缓存读写与总量 | 仅接收 GLM 和 DeepSeek 模型。优先采用 `responseId`，缺失时使用消息 ID。跳过失败、中止和零用量消息 |
+
+`LocalTaskTitles` 为 `UsageThreadMetadata.displayTitlesByThreadID` 提供名称。ZCode 用 `session.id` 精确关联 `session.title`，DeepSeek CLI 读取最新的 `session/title.data.title`，PI 读取 `session_info.name`。缺少 PI 名称时只读查询 Orca 的 `agent-session-domain.db`，限 `agent_session_records` 中 `provider = pi` 且 `providerHandleChain[].handle.nativeId` 与已扫描文件路径一致的记录。优先采用 `conversationName`，其次采用 `providerConversationTitle`。同一路径对应多个不同名称时不选用该索引记录。索引缺失或不可用时保留本机用量。标题折叠空白并限 120 字符，内存缓存独立检查索引及 WAL 变更。只有名称变化时刷新展示，不改写调用计数或检查点。
+
+同一客户端的同一会话可有多个文件版本。首次扫描按会话和调用 ID 合并，后续复用文件签名未变化的结果。ZCode 额外跟踪 SQLite WAL，DeepSeek CLI 支持普通 JSONL 与 `.zst`、`.zstd` 压缩文件。只处理完整行，不推算缺失的耗时。缓存写入归为未命中输入，明确的总量用于判断输入是否已包含缓存。无法核对的计数不入库。
+
+导入器按渠道和逻辑会话生成检查点，内容指纹涵盖模型、调用 ID、轮次、时间、工具活动、项目和各类计数。重启或重复刷新时跳过指纹相同的会话。变化的会话和对应小时汇总在同一事务中替换。重建时只处理已启用的渠道，读取失败保留该渠道上次已提交的记录。PI 仅是本机文件来源，不单独统计。ZCode、PI 和 DeepSeek CLI 的记录各自按来源去重，不按接近的调用时间猜测跨客户端重复。
+
+GLM 估算使用内置美元价表。DeepSeek 汇总按高峰时段美元参考价估算并标注近似值。两者均不使用额度或余额反推 Token。
 
 ### Codex 累计快照
 
@@ -388,10 +434,17 @@ Codex 套餐解析保留原始值和是否推断标记。设置页和当前套�
 | `promax` | Pro 500 |
 | `team`、`business` | Business Standard |
 | `self_serve_business_prolite` | Business Premium |
-| `enterprise` | Enterprise |
-| `edu` | Edu |
+| `self_serve_business_usage_based` | Business 按量计费 |
+| `enterprise`、`ent26`、`hc_consumption`、`law`、`finserv` | Enterprise |
+| `enterprise_cbp_automation` | Enterprise 自动化 |
+| `enterprise_cbp_usage_based` | Enterprise 按量计费 |
+| `edu`、`education` | Edu |
+| `edu_plus`、`edu_pro` | Edu Plus、Edu Pro |
+| `sci`、`sci_plus` | Academic Researchers、Academic Researchers Plus |
 
-未知或缺失值回退为推断 Free。读取历史事件时可根据保留的原始标识识别新增档位，已有套餐记录无需迁移。[OpenAI 官方套餐定价](https://learn.chatgpt.com/docs/pricing#pricing-options) · [Business 席位名称](https://developers.openai.com/api/docs/guides/chatgpt-api-credits#credit-amounts)
+解析时忽略首尾空白和大小写，保留原始标识。旧数据按[Codex 官方套餐标识](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/auth.rs)重新解析，无需迁移。未知或缺失值在存储中沿用推断 Free，界面不把它视为已确认的 Free 账户。
+
+当前套餐取查询时点之前（含该时点）最近一次明确识别的 Codex 用量或 7 天额度记录。先查询 `usage_events`，再查询 `quota_snapshots` 中时间更晚的周额度记录。同一时间优先用量记录。套餐不受看板渠道筛选影响，只有额度更新时也能切换档位。没有明确记录时显示「未检测到套餐」，对比列表不高亮任何档位。参考价格随应用更新，识别套餐不发起网络请求。
 
 额度按 `limit_id = codex` 和 `window_minutes = 10080` 匹配，不依赖 primary / secondary 顺序。Spark 等模型专属额度池和其他窗口不进入 Codex 账户额度。
 
@@ -401,11 +454,11 @@ Codex 套餐解析保留原始值和是否推断标记。设置页和当前套�
 remaining = clamp(1 - used_percent / 100, 0, 1)
 ```
 
-重置时间已过但没有新观测时，不推断额度恢复为 100%；对应额度从可信展示中移除并记录问题。额度提醒只使用数值合法、重置时间仍在未来且具有观测时间的快照。
+重置时间已过但没有新观测时，不推断额度恢复为 100%；对应额度从可信展示中移除并记录问题。
 
 ### Antigravity 额度与套餐推测
 
-启用 Antigravity 采集后，应用通过本机 `agy` 查询额度与可用模型。子进程在独立进程组中运行，输出上限为 512 KiB。应用不通过 shell 执行命令，不直接读取认证文件。
+启用 Antigravity 的「联网查询」后，应用通过本机 `agy` 查询额度与可用模型。这项设置独立于本机会话采集。子进程在独立进程组中运行，输出上限为 512 KiB。应用不通过 shell 执行命令，不直接读取认证文件。
 
 | 命令 | 最短请求间隔 | 超时 | 用途 |
 | --- | --- | --- | --- |
@@ -416,7 +469,7 @@ remaining = clamp(1 - used_percent / 100, 0, 1)
 
 - 查询成功时使用本次返回的有效窗口。即使结果为空，也不补入旧值或 Orca 记录。
 - 查询失败时，可只读 `orca-usage-readings.json` 中默认 Antigravity 账户的已知额度池观测，界面标注来源和时间。该账户可能与 CLI 当前账户不同，两个来源不合并。
-- 过期、无效或缺失的窗口不推断为满额。CLI 输出和 Orca 原始 JSON 不写入数据库或日志。Antigravity 额度不参与 Codex 额度曲线、Token 归因或提醒。
+- 过期、无效或缺失的窗口不推断为满额。CLI 输出和 Orca 原始 JSON 不写入数据库或日志。Antigravity 额度不参与 Codex 额度曲线或 Token 归因。
 
 **套餐推测**只使用有效的 CLI 观测。`agy usage --json` 不返回订阅名称。存在 Gemini 5H 窗口时提示「可能为 Pro / Ultra」。只有 Gemini 周窗口时显示「周额度套餐」，若模型列表包含 Neon 或 Carbon，则提示可能为 Pro / Ultra 或企业套餐。模型权限存在重叠，不能据此确认具体套餐。
 
@@ -424,11 +477,17 @@ remaining = clamp(1 - used_percent / 100, 0, 1)
 
 设置展示美国参考价。个人套餐参考 [Google AI 官方价格](https://gemini.google/us/subscriptions/)，团队与企业套餐参考 [Antigravity 官方价格](https://antigravity.google/pricing/)。团队价格区分年付与月付，企业按量计费，试用价格因活动而异。
 
+### 账户查询刷新
+
+`AccountObservationSource` 遵循 `QuotaObservingSource`，与 Antigravity CLI 额度共用刷新触发点。`LiveDashboardDataClient.updateQuotaObservations(in:)` 并发刷新，单个账户的自动查询间隔至少 60 秒。更换密钥或区域会清空上次观测并立即查询。GLM 失败时只保留未过期的观测。关闭查询或移除密钥后清空对应账户的观测。
+
+`refresh()` 的返回值表示有效快照相对上次刷新后的状态是否变化，因此两次刷新之间过期的观测也会触发一次重发布。GLM 额度不持久化，不参与 Codex 额度曲线或 Token 归因。
+
 ### 渠道筛选与查询缓存
 
-快照提供按来源的周期用量和累计 API 等值费用，普通汇总保留全部来源；Codex 额度曲线和每 1% 的 Token 归因仅使用 Codex 事件。5H 与 7d 显示偏好应用于所有额度页面。
+快照提供按来源的周期用量和累计 API 等值费用，普通汇总保留全部来源；Codex 额度曲线和每 1% 的 Token 归因仅使用 Codex 事件。看板和菜单栏弹窗的额度区对 `DashboardStore.aggregateSnapshot` 应用看板显示设置，渠道查询中、用量为空或取消全部渠道时仍保留该区域。状态栏与刘海摘要使用所选渠道的快照和状态栏显示设置。
 
-渠道视图以 Codex、Antigravity 两个独立按钮控制，默认同时选中并按 provider 聚合；均未选中时不显示用量。周期、趋势、模型、活动、项目和额度使用所选渠道的数据。通知始终使用全部渠道的快照。重启后恢复全选。
+渠道视图以 Codex、Antigravity、GLM、DeepSeek 四个独立按钮控制，默认全选，选择保存在 `usage.channels.<provider>`。周期、趋势、模型、活动和项目跟随渠道。看板与菜单栏弹窗的额度和余额独立于用量筛选。
 
 [启动预热与缓存](#重启后首次切换渠道)沿用常规查询的账户套餐口径。Codex 预热复用汇总中的周额度、消耗和每日归因。Antigravity 仅展示自身的额度池及套餐提示，排除 Codex 额度曲线、每日归因、消耗和异常提示。
 
@@ -462,7 +521,7 @@ Codex 会话分别保存以下状态。
 
 Antigravity 的 `USER_INPUT` 开启新回复，前一轮仍未结束时标记为中断。无工具调用且状态为 `DONE` 或缺失的 `PLANNER_RESPONSE` 结束当前回复。单次工具错误不会使整轮回复失败。索引确认会话空闲且更新时间不早于最后一条记录时，导入器可将未结束的回复标记为中断。
 
-两个渠道共用 Skills / Tools 活动事件表，按今日、7 日、30 日和累计范围生成调用次数排行。Skill 名称若符合 `namespace:detail`，查询层会先读取所选范围内的全部 Skill 计数，再以第一个冒号前的命名空间分组、汇总总调用次数，最后对分组结果应用 Top 20；细分名称与未带命名空间的同名调用分别作为明细和“直接使用”展示。Tools 仍按完整名称直接应用 Top 20。带有明确 `turn_id` 的活动还会在查询层按线程和回复聚合；同名活动展示一次并附带调用次数，列表不限制种类数量。
+各渠道共用 Skills / Tools 活动事件表。GLM 和 DeepSeek 的本机导入器将已识别的工具调用写为 `.tool` 事件。查询层按今日、7 日、30 日和累计范围生成调用次数排行。Skill 名称若符合 `namespace:detail`，查询层会先读取所选范围内的全部 Skill 计数，再以第一个冒号前的命名空间分组、汇总总调用次数，最后对分组结果应用 Top 20；细分名称与未带命名空间的同名调用分别作为明细和“直接使用”展示。Tools 仍按完整名称直接应用 Top 20。带有明确 `turn_id` 的活动还会在查询层按线程和回复聚合；同名活动展示一次并附带调用次数，列表不限制种类数量。
 
 ## 10. 工作区识别与关联目录
 
@@ -549,12 +608,12 @@ Guardian 的“命令权限检查”属于内部任务：其 Token 保留在工�
 ### 11.3 刷新顺序
 
 1. 打开应用数据库并执行迁移，从已提交的事件和会话等数据生成汇总快照，同时[预热单渠道快照](#重启后首次切换渠道)。
-2. 如已启用 Antigravity，在后台发起额度和模型查询，同时先导入前台数据，再处理其历史数据。用量、活动、会话、任务名称或父子关系、采集开关和来源健康均无变化时，只保存扫描结果与健康时间，跳过提前发布的汇总查询。
-3. 执行一次前台刷新，检查 Antigravity 后导入 Codex 前台用量与 7 天额度并发布。无论是否开启自动刷新都会执行。
+2. 按各服务的联网开关，在后台查询 Antigravity 额度与模型、GLM 套餐与额度和 DeepSeek 余额。如果启用了 Antigravity 本机采集，先导入其前台数据，再处理历史数据。用量、活动、会话、任务名称或父子关系、采集开关和来源健康均无变化时，只保存扫描结果与健康时间，跳过提前发布的汇总查询。
+3. 无论是否开启自动刷新，启动时都会执行一次前台刷新。按采集开关检查 Antigravity，读取 Codex 前台用量和 7 天额度，导入已启用的 GLM 与 DeepSeek 本机用量后发布快照。
 4. 前台刷新后启动历史补齐。Antigravity 提前完成的历史扫描可供紧接着的前台刷新和历史补齐各复用一次。两次复用前分别核对来源目录、日志、索引和 SQLite 侧文件的属性。文件变化、扫描失败、超过 60 秒或重建时恢复正常扫描。多个窗口并发调用 `start()` 时共享同一次启动。
-5. 若已开启自动刷新，启动流程完成后才开始计时，即使用户在首次刷新期间打开了开关。默认等待 60 秒后刷新，每轮结束后重新计时。菜单栏弹窗打开且自动刷新开启时，SwiftUI 另行启动间隔为 5 秒的轮询，弹窗关闭时取消。CLI 额度和模型查询仍受各自间隔限制。
+5. 启动流程完成后，任一自动刷新开关开启时每 60 秒检查一次。`DashboardRefreshScope` 分别指定本机 `usageProviders` 和联网 `quotaServices`。用量遵循渠道勾选与采集开关，额度遵循各服务的联网开关。菜单栏弹窗的 5 秒轮询仅在用量自动刷新开启时运行，范围限定为本机用量。CLI 额度和模型查询仍受各自间隔限制。
 
-`DashboardRefreshCoordinator` 在主线程合并手动、定时和菜单栏发起的并发刷新。关闭自动刷新会停止轮询，已经开始的共享刷新会继续执行。若刷新期间收到重建请求，调度器立即登记重建任务，等本次刷新结束后再执行。此后到达的刷新和重建请求都等待这次重建完成，避免返回重建前的快照或重复导入。
+`DashboardRefreshCoordinator` 在主线程合并手动、定时和菜单栏发起的并发刷新。进行中的刷新必须同时覆盖新请求的用量与额度范围才能复用，否则会在其结束后补查。两类自动刷新均关闭时停止轮询，已经开始的共享刷新会继续执行。若刷新期间收到重建请求，调度器立即登记重建任务，等本次刷新结束后再执行。此后到达的刷新和重建请求都等待这次重建完成，避免返回重建前的快照或重复导入。
 
 数据客户端串行调度导入，增量导入期间仍可查询已提交的数据。进程启动后的首次分叉去重仍需流式核对相关历史记录，缓存与先导入的 Antigravity 统计可提前展示。成功扫描后即使没有新增额度观测，也更新最近成功刷新时间并重新查询、发布快照。前台增量刷新返回 `stale` 且本轮出现发现、索引或读取错误时，再确认一次并跳过中间状态。仅有解码、格式、存储问题或已有的异常标记时直接发布本轮结果。后续刷新按原有策略继续检查。
 
@@ -658,7 +717,7 @@ Codex 导入器的重建和截断恢复只清理 Codex 数据。单文件失效�
 | `UsageTrendAnalysis` | 组装概览周期，计算日趋势和订阅周期趋势 |
 | `ActivityRankingQuery` | 按线程、回复和名称一次查询四个时间段的活动次数，供回复明细和技能、工具排行共用 |
 
-`DashboardUsageRows` 用二分查找重新确定各周期起点和查询截止位置。每版明细拥有独立的 `DashboardHistoryAnalysis`，汇总和前台刷新涉及的两个渠道各自保存分析结果，分析在读事务外执行。旧请求完成时只能写入它所持有的那一版。复用规则如下。
+`DashboardUsageRows` 用二分查找重新确定各周期起点和查询截止位置。每版明细拥有独立的 `DashboardHistoryAnalysis`，汇总和前台刷新涉及的各个渠道各自保存分析结果，分析在读事务外执行。旧请求完成时只能写入它所持有的那一版。复用规则如下。
 
 - 用量日期变化时，在同一读事务内比较各渠道文件修订号之和。修订号单调递增，未变渠道可以沿用该渠道的排行及趋势小计。汇总仍重算，共享套餐、额度及工作区配置取本次输入。首次读取和修订证据不完整时保守重算。
 - 本地日历、各周期起点和截止范围一致时可复用模型与渠道统计。工作区排行还要求配置、别名、目录、会话、生命周期、子代理、活动计数与线程元数据一致。有进行中的回复时重新计算工时。任务标题仅留在内存。
@@ -679,7 +738,7 @@ Codex 导入器的重建和截断恢复只清理 Codex 数据。单文件失效�
 - 模型占比、活动排行、工作区/任务/回复用量、关联目录、回复级 Skill / 工具调用，以及按模型聚合的 Token 构成与 API 等值费用估算。
 - Codex 最近有效的周额度观测和查询时传入的 Antigravity 额度，按所选渠道展示。
 
-生产环境传入 `Calendar.current` 计算概览、今日任务和订阅周期，传入 `UsageCalendar.utc` 为两个渠道的日趋势、日历及每日额度归因划分日期。菜单栏 Codex 额度图的「7 日」取最近 168 小时。
+生产环境传入 `Calendar.current` 计算概览、今日任务和订阅周期，传入 `UsageCalendar.utc` 为四个渠道的日趋势、日历及每日额度归因划分日期。菜单栏 Codex 额度图的「7 日」取最近 168 小时。
 
 `ModelPricingCatalog` 内置 API 标准单价，最近的价格更新为 2026-12-19。GPT-6.3 Astra 与 GPT-6.2 Astra 的输入 / 缓存输入 / 输出价格为 8 / 0.4 / 40，GPT-6.2 Sol 为 2 / 0.1 / 10，GPT-6.1 Terra 为 1 / 0.05 / 5，GPT-6.1 Sol 为 2 / 0.1 / 10，GPT-6 Astra 为 10 / 1 / 50，GPT-6 Sol 为 2 / 0.2 / 10，GPT-6 Luna 为 0.1 / 0.01 / 0.5，单位为美元每百万 Token。GPT-5.6 Sol（别名 `gpt-5.6`）的优惠已结束，估算统一使用标准价 5 / 0.5 / 30，不按历史日期切换价格。[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) · [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) · [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) · [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) · [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) · [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) · [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol) · [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) · [GPT-5.6 Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol)
 
@@ -693,6 +752,8 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 
 ## 14. UI 信息架构与演进
 
+[AgentVistaScrollView](../Sources/AgentVista/Support/AgentVistaScrollView.swift) 统一显示滚动提示。组件用 `onGeometryChange` 比较内容尺寸和可见区域，只有末端仍有内容时才在底部或右侧显示箭头。提示层不占布局空间，不接收鼠标事件。内容折叠、切换、窗口缩放和程序定位都沿用相同判断。
+
 ### 14.1 菜单栏
 
 摘要展示位置通过 `menuBar.summaryPlacement` 持久化，默认使用状态栏（`menuBar`），未知配置值也回退为状态栏；用户可选择刘海（`notch`）。`NotchSummaryController` 只管理非激活 `NSPanel`，复用 `StatusItemPresentation` 与 `StatusItemRenderer`，不新增数据源。使用 `NSScreen.safeAreaInsets` 和左右辅助区域的全局坐标，将 32 pt 高的摘要放在摄像头下沿；通过屏幕参数变化通知重新定位，无刘海时恢复完整状态栏摘要。有刘海时保留状态栏图标入口，两个入口复用同一个弹窗。每 30 秒重算展示时间，不触发采集；关闭实时预览会隐藏刘海面板。
@@ -701,12 +762,12 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 
 状态栏、刘海和设置预览共用额度显示规则。
 
-- 读取所选渠道的可见额度，`5H` 和 `7d` 分别控制时间窗口，默认都显示。Codex 只展示 `7d`，Antigravity 使用 `AGY` 简称，Gemini 以外的池保留组名。
+- 从所选渠道读取状态栏配置允许显示的额度。Codex 只展示 `7d`，Antigravity 使用 `AGY` 简称，Gemini 以外的池保留组名。GLM 的 5 小时与 MCP 月度额度分别标为 `GLM 5H` 和 `GLM MCP 月`。DeepSeek 按币种显示可用金额，不绘制进度条。
 - 百分比可选择已用或剩余，默认显示剩余。
 - 重置倒计时使用 `xd` / `xh` / `xm` 紧凑单位，不足一小时显示分钟。
 - 没有可见额度或关闭实时预览时，状态栏只保留应用图标。
 
-弹窗按渠道分卡展示套餐、额度和重置时间，下方给出今日 Token 和最近输出速率。展开后可查看四类 Token 和可用的 Codex 周额度趋势。内容区超过屏幕可用高度时可滚动，底部操作固定。
+弹窗与看板共用 `DashboardQuotaSettings` 和 `DashboardQuotaPresentation`，按「看板」设置分卡展示套餐、额度和余额，隐藏的项目不保留空卡片。今日 Token 和最近输出速率取自筛选后的用量快照。展开后可查看四类 Token 和可用的 Codex 周额度趋势。内容区超过屏幕可用高度时可滚动，底部操作固定。
 
 ### 14.2 详细看板
 
@@ -717,7 +778,7 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 - 看板可用内容区最小为 `920 × 690`；展示当前订阅周期时保持相同最小尺寸，标题栏与工具栏高度另外预留。窗口尺寸桥接观察 `NSWindow.contentLayoutRect`，在工具栏延迟挂载或布局变化后合并校正尺寸，避免透明标题栏遮挡内容。扩展时保持窗口顶部位置且不使用窗口缩放动画；切换皮肤重新挂载时保留用户已放大的宽高。
 - 不使用页面级 `ScrollView`。
 - 首次读取本地统计时展示与额度、周期汇总和分析区真实布局一致的动画骨架；系统启用“减少动态效果”时停止循环动画。
-- 顶部默认展开为 310 pt 完整额度与所选周期 Token 构成；多项额度按提供方分组，根据实际可用高度选择完整或精简布局，精简布局提供悬浮窗查看所选渠道的全部额度。可手动收起为 140 pt 紧凑概览，显示额度、重置时间、模型入口和各周期 Token / 耗时；设置订阅时间后增加订阅周期。点击周期自动展开，展开状态只保留于当前视图，不新增偏好。周期切换独立于下方趋势范围。
+- 顶部默认展开为 310 pt 完整额度与所选周期 Token 构成；多项额度按服务分组，在固定标题下纵向滚动。`DashboardQuotaCard` 按界面显示的整数百分比排序，将显示为 0% 的窗口和缺失提示一起放到可用项目之后，同一服务的可用窗口仍保留在前面。DeepSeek 所有币种余额均不大于零时置底。展开和紧凑概览共用排序。可手动收起为 140 pt 紧凑概览，显示额度、重置时间、模型入口和各周期 Token / 耗时；设置订阅时间后增加订阅周期。点击周期自动展开，展开状态只保留于当前视图，不新增偏好。周期切换独立于下方趋势范围。
 - 每个周期展示总量和四类 Token，用量占比通过安全的 `0...1` 计算。`TokenCompositionView` 和 `TokenCompositionMetric` 统一菜单栏、周期卡、详情与浮层的数字层级和分类颜色，保留调用方总量作为分母；`TokenCompositionCostTable` 对齐费用明细列。可选数据保留缺失状态，零值不绘制色段，小占比不人为放大。九套有效皮肤/明暗配色的 Token 分类色保持 CIE Lab ΔE76 ≥ 35，并通过小文字 4.5:1 对比度回归；占比条在相邻色段都至少 4 pt 时绘制 1 pt 边界，避免细小色段被分隔覆盖。周期切换复用同一明细区域，启用订阅周期不再增加概览高度。
 - 趋势范围只影响趋势图，不改变顶部四周期或额度。
 - 当前趋势支持 7 天、30 天和订阅周期；订阅周期选项仅在已设置第一次订阅时间时显示，并按逐月锚点汇总全部历史周期。
@@ -728,7 +789,7 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 - 项目用量排行在同一行依次放置标题、搜索框和右侧摘要，项目名称列弹性伸展。项目详情固定标题与三个标签，五项紧凑统计卡仅出现在概览；任务/回复页直接展示列表。今日任务详情默认回复标签，统计与目录独立分组。
 - 任务列表提供搜索和“最近消息 / 用量”排序；回复列表直接展示状态、耗时、模型、Skill 与工具调用总数。
 - 任务与回复调用悬浮卡共用窗口外侧子面板，分别展示任务聚合或单次回复的模型、四类 Token、完整 Skill / 工具名称和次数，不遮挡列表；面板随项目详情窗口移动。
-- 周期用量卡的模型悬浮窗展示模型排名、占比、四类 Token、费用和参考价模型数量；排行范围继承所在卡片，Token 与费用明细继续支持悬浮查看，价格规则统一在设置页“其他计费方式”查看。
+- 周期用量卡的模型悬浮窗展示模型排名、占比、四类 Token、费用和参考价模型数量；排行范围继承所在卡片，Token 与费用明细继续支持悬浮查看，在「订阅与额度」中点击对应服务的「API 计费」查看价格规则。
 
 周期与订阅汇总共用 `AgentVistaMetricSurface`，使用主题 `dashboardGrid` 分隔线，移除内层重复边框和阴影；标题统一使用 `headingFont`，仙侠与水墨保留宋体语义。Token 分类文字使用不透明主题色，浅色色板加深分类色以提升可读性。
 
@@ -740,34 +801,28 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 
 ### 14.3 设置
 
-设置使用五分类原生 TabView，尺寸为 640 × 700 pt；分类内独立滚动。说明支持换行，阈值使用复选框，套餐默认只显示当前项并提供展开入口。
+设置使用原生 TabView，尺寸为 640 × 700 pt。外观、看板与摘要、数据与更新、订阅与额度四个分类独立滚动。状态栏预览中的「额度显示设置…」通过 `Category.subscription` 跳转至订阅与额度并定位到摘要选项。
 
 设置页管理：
 
 - `appearance.skin` 独立持久化经典／水墨／青瓷／暮霞／未来科技／仙侠皮肤，未知值回退经典；`appearance.colorScheme` 保存支持切换的皮肤的跟随系统、浅色和深色偏好；`fixedColorScheme` 将水墨、仙侠固定浅色，未来科技固定深色，不覆盖保存值，切回经典、青瓷或暮霞时恢复此前偏好。`AgentVistaPalette` 集中定义六款皮肤的九组色板，经典、青瓷、暮霞按外观解析，水墨、仙侠始终解析为浅色色板，未来科技始终解析为深色色板，切换皮肤时重建窗口的临时展示状态，共享数据与统计状态保持不变。经典额度环刻度、水墨纸纹、山水远舟及额度笔触由确定性的静态 Canvas 绘制，装饰不接收点击，也不进入辅助功能树；额度条长度来自实际剩余额度，水墨山水装饰与数据无关，在额度区下方使用独立高度布局，与重置行分离；印章作为画面右下角落款，右侧统计统一使用 `AgentVistaMetricSurface` 平面分组，在提高对比度时恢复清晰轮廓；水墨另外去除图标底块。皮肤预览卡采用三列紧凑网格并沿用既有偏好键；扩展枚举值 `celadon`、`dusk`、`cyber`、`xianxia`，已移除的 `midnight` 按未知值回退经典。涟漪、落日、电路是静态 Canvas 装饰；仙侠使用独立的 `AgentVistaXianxiaQuota` 左景右数布局，`AgentVistaXianxiaScene` 将月轮、长剑、剑穗与远山绘制在有明确尺寸的左栏，不与额度文字、重置时间重叠；未来科技分段额度条和仙侠细额度条均按实际剩余比例绘制；热力图透明度由皮肤提供并覆盖文字对比度回归测试。
 - 皮肤预览卡显示对应字体、额度图形与 Token 分类色，统一使用 68% 示例额度；三列按钮提供选中轮廓、悬浮反馈、独立键盘焦点环和可换行说明。
 - 看板置顶及关闭按钮行为（关闭看板／退出应用）。
+- 「订阅与额度」按服务列出每个周期和余额，通过「看板」和「状态栏」两个按钮独立切换显示。停用时按钮置灰，仍可点击。[QuotaDisplayPreferences](../Sources/AgentVista/Support/QuotaDisplayPreferences.swift) 将 `QuotaDisplayOption` 映射到 `dashboard.quotas.<option>` 和 `menuBar.quotas.<option>`。SwiftUI 按键观察，AppKit 通过 `QuotaDisplayScope.load` 读取相同配置。
+- 升级时仅补齐缺失的键。旧的 `menuBar.showsFiveHourQuota` 对应 AGY 与 GLM 的 5 小时窗口，`menuBar.showsWeeklyQuota` 对应 Codex 和 AGY 的 7 天窗口及 GLM 月度窗口。没有旧值时默认显示，之后各自独立保存。
 - 状态栏或刘海下方的摘要展示位置、实时预览、额度口径与倒计时。
-- 「数据与更新」提供自动刷新、手动刷新和 `antigravity.collectionEnabled` 开关。关闭采集会停止 Antigravity 后台导入及 CLI 查询，保留已导入统计。
-- 「清空并重抓」先重建 Codex 数据，Antigravity 采集开启时再重建对应数据。切换显示渠道不改变重建范围。
-- Codex 周额度提醒默认关闭，支持剩余 20%、10%、5% 三个阈值。
+- 「数据与刷新」管理本机用量自动刷新、分渠道 `data.automaticRefresh.<service>`、本地手动刷新以及 `antigravity.collectionEnabled`、`data.glm.usageEnabled` 和 `data.deepseek.usageEnabled`。关闭采集保留历史统计。
+- 「订阅与额度」管理 `quota.automaticRefreshEnabled` 和 `quota.antigravity.enabled`。首次升级分别继承原自动刷新和 Antigravity 采集的开关状态，后续独立保存。`AntigravityCLIQuotaReader.executable(home:)` 同时供查询和安装检测使用。`antigravityCLISessions` 表示安装和本机会话状态，`antigravityCLI` 表示安装与最近一次额度查询状态，Orca 回落不能证明 CLI 查询成功。
+- 「订阅与额度」按服务管理 `glm.collectionEnabled` 与 `deepseek.collectionEnabled`，默认关闭。可配置、测试或移除密钥。旧 `pi.collectionEnabled`、`piFiveHour`、`piMonthly` 分别迁移至 GLM 的同类选项，保留新键已有值。DeepSeek 的余额显示独立于旧窗口设置。
+- 「清空并重抓」依次重建 Codex、GLM、DeepSeek、Antigravity，跳过已关闭采集的渠道。切换显示渠道不改变重建范围。
 - 来源健康状态。
-- 「订阅与关于」管理第一次订阅时间和 `antigravity.manualPlan`，展示 Codex 套餐、Antigravity 套餐及模型价格。手动指定套餐仅影响显示。
+- 「订阅与额度」管理第一次订阅时间和 `antigravity.manualPlan`，展示 Codex 套餐、Antigravity 套餐及模型价格。手动指定套餐仅影响显示。
+- 每个服务名称后的「API 计费」单独打开该服务的计费说明和模型费用。`SubscriptionService` 在 `ServicePricing.swift` 中维护显示选项和报价来源。OpenAI 与 Gemini 按模型前缀分组并复用 `ModelPricingCatalog` 的规则和生效时间。GLM 国内与全球、DeepSeek 人民币与美元使用独立展示价表，切换价表不会变更连接区域、余额币种或本机费用估算。
 - 自动检查更新默认开启，自动下载默认关闭。
 
-## 15. 应用状态、提醒与更新
+## 15. 应用状态与更新
 
 `DashboardLoadState` 区分：`loading`、`loaded`、`empty`、`stale`、`failed` 和 `unsupported`。存在部分来源问题时继续展示最后成功数据并明确标记，不回退为预览数字。
-
-提醒规则（当前仅提供 Codex 周额度提醒）：
-
-- Codex 提醒监控 7 天额度窗口。
-- 可配置 20%、10%、5% 阈值。
-- 同一额度窗口的同一或更宽松阈值只通知一次。
-- 观察到新的重置时间后开始新的提醒周期。
-- 过期、无重置时间、无观测时间或非法比例不触发通知。
-- 通知按本地时区显示 `M月d日 HH:mm` 的绝对重置时间，不显示相对倒计时。
-- 通知检查点保存在 UserDefaults，不写入 Codex 数据。
 
 更新规则：
 
@@ -789,13 +844,13 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 - 已知统计事件字段不兼容：标记来源不支持并保留已有统计。
 - SQLite 事务失败：回滚事件、聚合、状态和检查点。
 - 模型缺失时，Codex 依次查找 turn 和线程索引模型，最终使用 `Unknown Model`。Antigravity 沿用当前上下文的模型，缺失时使用 `unknown`。
-- Codex 套餐缺失时回退到推断 Free。Antigravity 未手动选择且无有效 CLI 推测时，只展示渠道名称。
-- 额度过期：不展示为满额，不发送提醒。
+- Codex 缺少明确套餐记录时展示「未检测到套餐」。Antigravity 未手动选择且无有效 CLI 推测时，只展示渠道名称。
+- 额度过期：不展示为满额。
 - 没有真实数据：显示空状态，不展示静态预览数字。
 
 ## 17. 测试策略
 
-测试只使用手写或生成的匿名化最小数据，不复制真实对话。XCTest App Host 会注入不可用的测试 Store，并跳过刷新、提醒和更新启动逻辑，禁止连接或迁移用户正式的 AgentVista 数据库。
+测试只使用手写或生成的匿名化最小数据，不复制真实对话。XCTest App Host 会注入不可用的测试 Store，并跳过刷新和更新启动逻辑，禁止连接或迁移用户正式的 AgentVista 数据库。
 
 覆盖范围：
 
@@ -810,14 +865,13 @@ Gemini 4 Carbon / Neon / Hydrogen 的输入、缓存输入和输出价格分别�
 - 项目配置变更时的无新增用量刷新、当前配置优先级、历史根集合绑定、Git 身份变化后的安全修复、同名项目隔离，以及迁移、重启和重建后的数据保留。
 - 会话状态乱序、归档正交性、子代理和 stale 新鲜度。
 - `DashboardStore` 本地增量刷新与加载状态转换，以及 `DashboardRefreshCoordinator` 的启动时序、自动刷新启停、并发合并和重建排队。
-- `DashboardPublicationPolicy` 在启动、订阅变更、前台刷新、历史补齐、额度查询与重建交错时的发布规则。使用临时 SQLite 阻塞重建前的订阅读取，验证旧结果不会让重建中的看板或提醒恢复旧快照。
+- `DashboardPublicationPolicy` 在启动、订阅变更、前台刷新、历史补齐、额度查询与重建交错时的发布规则。使用临时 SQLite 阻塞重建前的订阅读取，验证旧结果不会让重建中的看板恢复旧快照。
 - Codex 默认额度池筛选、周窗口识别、过期观测处理和 rollout 本地读取降级。
 - Antigravity 三类来源发现、同 UUID 去重、只读索引、半行与日志改写、项目归属修复。
 - CLI 额度及可用模型解析、Orca 默认记录隔离、套餐推测有效期与手动覆盖。
 - 读事务期间写入可提交、读快照一致性、只读连接禁止写入、读失败回滚、导入期间查询、重建隔离与偏好变化后补齐数据的发布。暂停内存分析时还会验证另一类查询能完成、新旧提交的用量和来源状态各自一致、取消重建归还查询名额，以及迟到的已取消结果被丢弃。
-- 渠道切换、启动导入期间两个渠道的首次展示、乱序完成与额度隔离、预热与直接查询一致性、刷新和偏好变更后的缓存失效、空选择、双渠道额度显隐及提醒独立性。
-- 两种渠道的按需调用链、节点正文边界及旧版应用数据迁移。
-- 额度提醒阈值、去重、权限和投递失败。
+- 渠道切换、启动导入期间各渠道的首次展示、乱序完成与额度隔离、预热与直接查询一致性、刷新和偏好变更后的缓存失效、空选择、各渠道额度显隐与用量筛选相互独立。
+- 四个渠道的按需调用链、节点正文边界、混合模型会话归属及旧版应用数据迁移。
 - GitHub Release 版本解析、DMG 下载和校验失败。
 - 菜单栏渲染、格式化和偏好配置。
 
@@ -1031,6 +1085,7 @@ GitHub 已为每个 Release 标签自动提供 ZIP 和 tar.gz 源码快照，因
 
 | 日期 | 决策 |
 | --- | --- |
+| 2026-12-31 | 接入 GLM 和 DeepSeek 本机用量、任务名与调用链。PI 会话按实际模型归类。分开配置本机采集与账户查询，合并订阅、额度显示和分服务计费入口，更新 Codex 套餐并移除提醒模块 |
 | 2026-12-24 | 普通前台刷新复用汇总输入，历史明细按日分块，额度归因移出读事务。拆分 Codex 文件导入、工作区修复及详细看板，按渠道和文件筛选修复候选 |
 | 2026-12-25 | 保护 Codex 自动回放和分叉恢复，按时隐藏过期额度，隔离项目筛选，复用渠道历史与已核对分叉，减少启动查询和持续异常重试。保持数据库 v21 |
 | 2026-12-25 | 取消后重试分叉去重，统一汇总与渠道时效处理，合并启动扫描和额度补查。v21 按来源文件记录修订，隔离工作区复核和渠道排行失效 |
@@ -1104,11 +1159,11 @@ GitHub 已为每个 Release 标签自动提供 ZIP 和 tar.gz 源码快照，因
 python3 script/export_screenshots.py
 ```
 
-脚本使用 Python 3 和当前 Xcode 编译器，在临时目录构建独立 `AgentVistaDocs.app`，并编译项目内置的 Zstandard 解码器。它复用当前组件，在临时源码副本中开放私有视图和状态入口，并固定组件使用的当前时间；不修改生产源码，不加入正式 App Target。`script/screenshots/DocumentationFixture.swift` 提供手写的匿名快照，看板和弹窗展示 Codex 周额度及 Antigravity 的 Gemini 5H 和 7d，皮肤与摘要对照只使用 Codex 周额度。数据、通知和更新服务分别注入测试替身，不连接任何来源的原始目录或正式数据库，不发送通知或发起下载。
+脚本使用 Python 3 和当前 Xcode 编译器，在临时目录构建独立 `AgentVistaDocs.app`，并编译项目内置的 Zstandard 解码器。它复用当前组件，在临时源码副本中开放私有视图和状态入口，并固定组件使用的当前时间；不修改生产源码，不加入正式 App Target。`script/screenshots/DocumentationFixture.swift` 提供手写的匿名快照，看板展示 Codex 周额度及 Antigravity 的 Gemini 5H 和 7d。菜单栏弹窗另含 GLM Lite 套餐、5 小时额度和 DeepSeek 人民币余额。皮肤与摘要对照只使用 Codex 周额度。套餐与 API 计费视图分别导出。数据和更新服务分别注入测试替身，不连接任何来源的原始目录或正式数据库，不发起下载。
 
 截图应用使用独立 Bundle ID 与进程内易失偏好，不改变 AgentVista 的皮肤、订阅时间或刷新设置。通过 `NSHostingView` 与 AppKit 以 2× 导出当前视图。设置截图直接导出各分类的生产内容，原生工具栏因离屏材质渲染限制另行交互检查；悬浮组件单独导出；不再导出无法可靠捕获的原生重建确认图。文档页头用于标注场景和示例数据，不能当作真实系统标题栏。
 
-所有图片成功生成后才复制到 `docs/images/`；`manifest.json` 记录源码提交、源码、资源与导出脚本的联合 SHA-256、固定示例时间、图片尺寸和文件哈希。六款皮肤九组配色放在 `docs/images/themes/`。这条流程验证组件能渲染，不替代真实窗口定位、鼠标悬浮、键盘焦点和系统通知测试；运行最新产品仍使用 `script/build_and_run.sh --verify`。
+所有图片成功生成后才复制到 `docs/images/`；`manifest.json` 记录源码提交、源码、资源与导出脚本的联合 SHA-256、固定示例时间、图片尺寸和文件哈希。六款皮肤九组配色放在 `docs/images/themes/`。这条流程验证组件能渲染，不替代真实窗口定位、鼠标悬浮、键盘焦点测试；运行最新产品仍使用 `script/build_and_run.sh --verify`。
 
 ## 21. 维护原则
 
@@ -1122,4 +1177,4 @@ python3 script/export_screenshots.py
 
 ## 22. 应用更名与本地数据迁移
 
-应用、Target、Scheme、模块和 Bundle ID 已统一为 AgentVista（`com.ychp.AgentVista`），更新源为 `ychp-ai/AgentVista`。`AppIdentityMigration` 分别为偏好和数据库选择迁移来源。优先使用 CodexVista，缺少对应来源时回退到 SpendScope。启动时只从一个旧偏好域导入支持的设置，保留新域已有值并记录一次性标记。新版数据库不存在时，以 SQLite backup 从旧数据库读取完整快照（包含已提交的 WAL），关闭后原子移入 `~/Library/Application Support/AgentVista/AgentVista.sqlite`。旧数据库保留，不迁移下载缓存、不修改原始 Codex 记录、不改变数据库 schema；失败时不发布半成品，下次启动可重试。通知授权归属新的 Bundle ID，由 macOS 重新管理。
+应用、Target、Scheme、模块和 Bundle ID 已统一为 AgentVista（`com.ychp.AgentVista`），更新源为 `ychp-ai/AgentVista`。`AppIdentityMigration` 分别为偏好和数据库选择迁移来源。优先使用 CodexVista，缺少对应来源时回退到 SpendScope。启动时只从一个旧偏好域导入支持的设置，保留新域已有值并记录一次性标记。新版数据库不存在时，以 SQLite backup 从旧数据库读取完整快照（包含已提交的 WAL），关闭后原子移入 `~/Library/Application Support/AgentVista/AgentVista.sqlite`。旧数据库保留，不迁移下载缓存、不修改原始 Codex 记录、不改变数据库 schema；失败时不发布半成品，下次启动可重试。

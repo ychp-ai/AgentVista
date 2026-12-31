@@ -4,14 +4,14 @@
 
 ## 1. 项目目标
 
-AgentVista 是一款原生 macOS 菜单栏应用，用于读取本机 Codex CLI / Desktop 和 Antigravity IDE / CLI / Orca 托管会话的记录，并展示 Token 用量、已观测的官方额度、趋势、活动/项目/模型排行和 API 等值费用估算。
+AgentVista 是一款原生 macOS 菜单栏应用，用于读取本机 Codex CLI / Desktop、Antigravity IDE / CLI / Orca 托管会话以及 GLM、DeepSeek 的本机用量记录，并展示 Token 用量、已观测的官方额度与余额、趋势、活动/项目/模型排行和 API 等值费用估算。
 
 必须保持以下产品边界：
 
 - 所有统计和导入进度只保存在本机。
-- 后台统计导入不读取提示词、回复、摘要、推理正文或工具输入输出；Antigravity 文件/目录类工具调用的路径字段例外，仅在内存用于 Skill 与项目身份识别，不保存完整路径或其他参数。仅当用户打开模型、推理、回复或 Antigravity 工具节点的“输入 / 输出”详情时，可按需读取该回复的本地文本片段（包括记录中的工具调用参数和返回）；只在当前详情的内存中保留，不入库、不写日志、不上传。不得主动读取记录引用的附件、文件内容、项目代码或认证文件。
-- 不读取认证文件内容，不保存原始 Git remote 或完整项目路径。
-- 不修改或删除 Codex、Antigravity 或 Orca 原始文件和数据库。
+- 后台统计导入不读取提示词、回复、摘要、推理正文或工具输入输出；Antigravity 文件/目录类工具调用的路径字段例外，仅在内存用于 Skill 与项目身份识别，不保存完整路径或其他参数。仅当用户打开模型、推理、回复或受支持的工具节点的“输入 / 输出”详情时，可按需读取该回复的本地文本片段（包括记录中的工具调用参数和返回）；只在当前详情的内存中保留，不入库、不写日志、不上传。不得主动读取记录引用的附件、文件内容、项目代码或认证文件。
+- 不读取认证文件内容，不保存原始 Git remote 或完整项目路径。AgentVista 自身保存的用户提供的 GLM Coding Plan 与 DeepSeek API Key 除外：以仅本用户可读的文件保存在本机，不写日志、不入库、不进 UserDefaults，仅用于向对应服务查询额度或余额。
+- 不修改或删除 Codex、Antigravity、Orca、ZCode、DeepSeek CLI 或 PI 原始文件和数据库。
 - 不把 API 等值费用估算描述为订阅实际账单或服务商额度。暂不实现账单对账、账户预算管理、API Key 实际消费分析、账号体系、云同步或跨设备汇总。
 
 ## 2. 技术基线
@@ -33,10 +33,11 @@ AgentVista 是一款原生 macOS 菜单栏应用，用于读取本机 Codex CLI 
 ```text
 Config/Version.xcconfig    工程与发布版本的唯一来源
 Sources/AgentVista/
-├── App/                  应用入口、生命周期、共享状态和额度提醒
+├── App/                  应用入口、生命周期、共享状态和刷新协调
 ├── Data/
 │   ├── Codex/            来源发现、事件解码、增量导入和会话归约
 │   ├── Antigravity/      多来源发现、增量导入与按需调用链
+│   ├── Accounts/         GLM、DeepSeek 本机用量、调用链与独立账户查询
 │   ├── Providers/        渠道协议、调度、来源状态和调用链路由
 │   ├── Dashboard/        看板查询、统计分析与会话查询
 │   └── Storage/          SQLite、迁移、事件、聚合和检查点
@@ -45,8 +46,8 @@ Sources/AgentVista/
 │   ├── MenuBar/          状态栏项目和弹窗
 │   └── Settings/         设置窗口
 ├── Models/               UI 与查询层共享模型
-├── Resources/            App、状态栏和 Codex 图标
-└── Support/              偏好、更新、提醒、模型价格、格式化和设计系统
+├── Resources/            App、状态栏和各服务图标
+└── Support/              偏好、更新、模型价格、格式化和设计系统
 
 Tests/AgentVistaTests/    XCTest 单元与集成测试
 script/                   构建、运行、日志和版本说明脚本
@@ -65,6 +66,9 @@ docs/                     截图和技术档案
 | Token 增量计算 | `Sources/AgentVista/Data/Codex/UsageAccumulator.swift` |
 | 幂等导入 | `Sources/AgentVista/Data/Codex/CodexImporter.swift` |
 | Antigravity 发现与导入 | `Sources/AgentVista/Data/Antigravity/AntigravitySourceDiscovery.swift`、`AntigravityImporter.swift` |
+| 账户级额度源协议 | `Sources/AgentVista/Data/Providers/QuotaObservingSource.swift` |
+| 账户额度与余额 | `Sources/AgentVista/Data/Accounts/`、`Sources/AgentVista/Support/AccountCredentialStore.swift` |
+| GLM、DeepSeek 按需调用链 | `Sources/AgentVista/Data/Accounts/LocalModelReplyTraceReader.swift`、`LocalJSONTrace.swift`、`LocalZCodeTrace.swift` |
 | Antigravity 按需调用链 | `Sources/AgentVista/Data/Antigravity/AntigravityReplyTraceReader.swift` |
 | SQLite 存储 | `Sources/AgentVista/Data/Storage/UsageStore.swift` |
 | 看板查询 | `Sources/AgentVista/Data/Dashboard/DashboardQueryService.swift` |
@@ -80,6 +84,7 @@ docs/                     截图和技术档案
 - 统计链路只解码统计白名单中的最小字段；正文详情使用独立、有限额、可取消的读取器。不得把完整 JSON、消息正文或工具参数写入日志或数据库；正文按原始文本展示，不执行内容，不加载外部资源。
 - Codex 与 Antigravity 的索引数据库必须只读访问。索引不可用时应降级到文件系统发现，不能阻断全部导入。
 - Codex 页面展示名称优先从只读索引的 `threads.name` / `threads.title` 临时读取；系统模板不可透传，仅可使用 `agent_nickname`、`agent_role` 或 `source` 中的安全代理类型元数据生成回退名称。名称不得写入 AgentVista 数据库、日志或网络请求；不得用第一条用户消息生成回退标题。
+- GLM 和 DeepSeek 任务名只从 ZCode 会话表、DeepSeek CLI 标题事件、PI 会话名称或 Orca 的 PI 会话索引读取。Orca 原生句柄必须精确匹配已发现的 PI 文件，不跟随外部路径，不读聊天日志。标题只在内存展示，不写入统计库、日志或网络请求。
 - 项目身份只保存派生 ID、展示名和哈希指纹，不保存原始 remote 和完整路径。
 - 测试只能使用匿名合成数据，不能提交真实 rollout、认证信息或对话内容。
 
@@ -93,9 +98,13 @@ docs/                     截图和技术档案
 - 额度过期且没有新观测时不得推断为 100%。
 - Codex 7 天额度与 Token 用量必须通过同一条本地 rollout 增量导入路径读取；只接受 `limit_id = codex` 且 `window_minutes = 10080` 的额度观测，不启动 Codex app-server、不发起独立 Codex 账户请求，也不依赖系统代理或额度缓存。
 - API 等值费用优先使用显式收录的模型价格；未收录独立价格的 Gemini 模型按 Gemini 4 Hydrogen 参考价回退，其他模型按 GPT-5.5 参考价回退，均须标记为近似值，不能按相似名称猜价。长上下文、缓存写入等无法从聚合事件可靠还原的附加倍率不得计入总额。
-- 额度只展示官方百分比，不以 API 等值费用或美元预算换算。Codex 周额度和 Token 归因只使用 Codex 来源；Antigravity 额度可运行用户本机 `agy usage --json` 请求官方数据，失败时只读 Orca 本地默认额度观测并标明来源和时间，不合并不同来源或账户。不得自行读取认证文件或直接调用额度接口。
+- 额度只展示官方百分比，不以 API 等值费用或美元预算换算。Codex 周额度和 Token 归因只使用 Codex 来源；Antigravity 额度可运行用户本机 `agy usage --json` 请求官方数据，失败时只读 Orca 本地默认额度观测并标明来源和时间，不合并不同来源或账户。Codex 与 Antigravity 不得自行读取认证文件或直接调用额度接口。
+- GLM Coding Plan 额度允许用用户在设置中提供的 API Key 直接请求智谱额度接口。Key 只出现在 Authorization 头，只发往用户所选区域端点（国内 `open.bigmodel.cn` / 全球 `api.z.ai`），不跟随重定向，不携带任何本机统计数据；不读取 PI 的 `auth.json`。最短请求间隔 60 秒，超时 15 秒，响应上限 512 KiB，与 Antigravity CLI 同一刷新触发点。请求失败保留上次观测直至其重置时间过期，无回落来源。响应解析按白名单校验，未知条目丢弃不猜测。套餐等级随同一份额度响应读取，仅用于当前账户展示，不归因到历史调用。
+- DeepSeek 只使用用户单独提供的密钥向 `https://api.deepseek.com/user/balance` 查询可用余额，按原币种显示，不转换为百分比。密钥与 GLM 分离，沿用相同的请求限制与隐私保护。余额在上次成功查询 5 分钟后失效。
+- 额度与用量分开计量。Codex 额度持久化并归因，Antigravity、GLM 额度与 DeepSeek 余额只在内存按账户观测，不归因、不参与 Codex 额度曲线。
+- 用量渠道只有 Codex、Antigravity、GLM 和 DeepSeek。ZCode 仅按 `model_usage` 中已完成的 GLM 请求计量，调用链可关联同会话的轮次、消息与工具元数据。DeepSeek CLI 和 PI 会话按模型归入 GLM 或 DeepSeek，按客户端、会话与消息 ID 去重。用量导入不读取密钥、不发起联网请求。
 - Antigravity 套餐可根据当前 CLI 的 Gemini 额度窗口和 `agy --output-format json models` 返回的可用模型进行粗略推测，必须标注 CLI 来源，手动选择优先；模型和窗口不能可靠区分 Pro 与 Ultra，也不能根据 Orca 未确认账户的额度推测套餐。结果只用于展示，不参与额度或用量计算。
-- 渠道筛选只区分 Codex 与 Antigravity，默认同时选中；Codex 额度按账户观测，额度提醒目前仅针对 Codex 周额度且不受渠道筛选影响。5H、7d 的显示开关适用于所有额度页面。
+- 用量渠道筛选首次默认全选，重启后保留选择。GLM 与 DeepSeek 独立配置，联网查询默认关闭。「订阅与额度」按服务配置看板和状态栏展示，菜单栏弹窗跟随看板配置，刘海及状态栏预览跟随状态栏配置。显示设置不改变采集或用量统计。
 
 ### 增量导入与存储
 
@@ -104,6 +113,7 @@ docs/                     截图和技术档案
 - 事件、聚合、上下文和检查点应在同一事务中提交，失败时整体回滚。
 - 修改表结构时增加显式迁移，并覆盖旧数据库升级路径；不要直接假设全新数据库。
 - 手动刷新、自动刷新和全量重建必须共享同一统计口径。
+- 「数据与刷新」只管理本机用量采集和刷新，菜单栏 5 秒轮询只读取本机用量。「订阅与额度」管理联网查询、密钥、额度刷新和显示。Antigravity 的 `agy` 查询与本地用量采集独立。CLI 是否安装按可执行文件判断，联网查询结果不代表已导入会话。
 - 已确认的 Codex 项目配置及历史根集合绑定在重启和全量重建后保留；不得仅按名称或目录重叠猜测项目归属，也不得为了更新项目配置改写 Token 事件或导入检查点。
 - 会话起始工作目录不能证明各目录的实际消耗；关联目录仅展示安全名称，不展示或均分目录级 Token。
 

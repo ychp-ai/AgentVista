@@ -172,8 +172,9 @@ enum DocumentationFixture {
 
     static let snapshot = makeSnapshot(channel: .all)
     static let codexSnapshot = makeSnapshot(channel: .codex)
+    static let popoverSnapshot = makeSnapshot(channel: .all, includeAccounts: true)
 
-    private static func makeSnapshot(channel: UsageChannel) -> DashboardSnapshot {
+    private static func makeSnapshot(channel: UsageChannel, includeAccounts: Bool = false) -> DashboardSnapshot {
         let monthly = daily.reduce(0) { $0 + $1.total }
         let totals = [("today", "今日", 1_200_000, 8_400_000),
                       ("sevenDays", "7 日", 1_200_000, 8_400_000),
@@ -186,7 +187,7 @@ enum DocumentationFixture {
                         aiWorktimeMilliseconds: Int64(worktime),
                         quotaConsumption: .init(id == "today" ? 8 : 24))
         }
-        let quotas: [QuotaSnapshot] = [
+        var quotas: [QuotaSnapshot] = [
             .init(id: "7d", title: "7 天额度", remaining: 0.68, resetText: "2 天后",
                   resetsAt: now.addingTimeInterval(2 * 86_400), observedAt: now),
             .init(id: "agy-gemini-5h", title: "5 小时", remaining: 0.84, resetText: "3 小时后",
@@ -196,10 +197,20 @@ enum DocumentationFixture {
                   resetsAt: now.addingTimeInterval(4 * 86_400), observedAt: now,
                   provider: .antigravity, window: .weekly, group: "Gemini", observationSource: "AGY CLI 最近观测")
         ]
+        var balance: DeepSeekBalance?
+        if includeAccounts {
+            quotas.append(.init(id: "glm-china-fiveHour", title: "5 小时", remaining: 0.76, resetText: "2 小时后",
+                                resetsAt: now.addingTimeInterval(7_200), observedAt: now,
+                                provider: .glm, window: .fiveHour, group: "GLM Coding Plan",
+                                observationSource: "GLM API 最近观测", glmPlan: .lite))
+            balance = DeepSeekBalance(amounts: [.init(currency: "CNY", total: "36.80")],
+                                      isAvailable: true, observedAt: now)
+        }
         return DashboardSnapshot(planName: PlanKind.proLite.displayName, updatedText: "刚刚刷新", periods: periods,
             subscriptionCycle: SubscriptionCycle(start: now.addingTimeInterval(-29 * 86_400),
                                                   end: now.addingTimeInterval(2 * 86_400)),
             quotas: quotas.filter { $0.provider.isVisible(in: channel) },
+            deepSeekBalance: balance,
             quotaHistory: QuotaHistorySnapshot(
                 start: now.addingTimeInterval(-7 * 86_400),
                 end: now,
@@ -234,11 +245,17 @@ enum DocumentationFixture {
 }
 
 struct DocumentationDataClient: DashboardDataClient {
+    let snapshot: DashboardSnapshot
+
+    init(snapshot: DashboardSnapshot = DocumentationFixture.snapshot) {
+        self.snapshot = snapshot
+    }
+
     func loadCached() async throws -> DashboardDataResult { result }
     func refreshUsage() async throws -> DashboardDataResult { result }
     func backfillHistory() async throws -> DashboardDataResult { result }
     func rebuildFromLocalData(progress: @escaping ImportProgressHandler) async throws -> DashboardDataResult { result }
-    var result: DashboardDataResult { .loaded(DocumentationFixture.snapshot, Self.summary) }
+    var result: DashboardDataResult { .loaded(snapshot, Self.summary) }
     static let summary = SourceSummary(cli: .connected, desktop: .connected, index: .connected,
                                        lastSuccessfulRefresh: DocumentationFixture.now,
                                        codexLastSuccessfulRefresh: DocumentationFixture.now,

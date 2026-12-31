@@ -94,8 +94,19 @@ enum DocumentationCapture {
                     ModelTokenDetailCard(entry: snapshot.modelUsage.today.entries[0]).padding(20))
         try capture("agentvista-model-pricing-popover.png", title: "Codex API 计费与模型费用", width: 550,
                     ModelPricingExplanationView(service: .codex).padding(20))
-        try capture("agentvista-popover.png", title: "菜单栏弹窗", width: 390,
-                    MenuBarPopoverView(store: store, updateService: updates))
+        for service in [SubscriptionService.antigravity, .glm, .deepSeek] {
+            try capture("agentvista-pricing-\(service.rawValue.lowercased()).png",
+                        title: "\(service.title) API 计费", width: 550,
+                        ModelPricingExplanationView(service: service).padding(20))
+        }
+        try capture("agentvista-codex-plans.png", title: "Codex 套餐对比", width: 464,
+                    CodexPlanList(currentPlanName: snapshot.planName))
+
+        let popoverClient = DocumentationDataClient(snapshot: DocumentationFixture.popoverSnapshot)
+        let popoverStore = DashboardStore(client: popoverClient, automaticRefreshEnabled: false)
+        popoverStore.publish(DashboardUpdate(aggregate: popoverClient.result))
+        try capture("agentvista-popover.png", title: "四渠道额度与余额", width: 390,
+                    MenuBarPopoverView(store: popoverStore, updateService: updates, screenHeight: 1_080))
 
         let categories = [("appearance", "外观"), ("dashboard", "看板与摘要"),
                           ("data", "数据与更新"), ("plans", "订阅与额度")]
