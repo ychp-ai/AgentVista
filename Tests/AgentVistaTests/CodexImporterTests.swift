@@ -715,11 +715,14 @@ final class CodexImporterTests: XCTestCase {
         )
         try Data("ref: refs/heads/main\n".utf8)
             .write(to: gitDirectory.appending(path: "HEAD"))
-        try Data("[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.invalid/private-project.git\n".utf8)
+        let remote = "https://example.invalid/private-project.git"
+        try Data("[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote \"origin\"]\n\turl = \(remote)\n".utf8)
             .write(to: gitDirectory.appending(path: "config"))
-        XCTAssertNotNil(GitRepositoryIdentityResolver().repositoryID(
-            forWorkingDirectory: workingDirectory.path
-        ))
+        // A cold /usr/bin/git can take several seconds on the macOS runner.
+        // This positive control checks the fixture before the default importer runs.
+        let resolver = GitRepositoryIdentityResolver(commandTimeout: .seconds(10))
+        let repositoryID = try XCTUnwrap(resolver.repositoryID(forWorkingDirectory: workingDirectory.path))
+        XCTAssertEqual(repositoryID, GitRepositoryIdentityResolver.repositoryID(repositoryURL: remote))
         try fixture.appendRaw("""
             {"type":"session_meta","payload":{"id":"\(CodexFixture.threadID)","source":"cli","cli_version":"1.0.0","cwd":"\(workingDirectory.path)"}}
             """ + "\n")

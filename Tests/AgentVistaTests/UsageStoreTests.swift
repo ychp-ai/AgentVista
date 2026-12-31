@@ -183,7 +183,9 @@ final class UsageStoreTests: XCTestCase {
         let refresh = Task { try await client.refreshUsage() }
         for await _ in entered { break }
         store.selectChannel(channel)
-        for _ in 0..<100 where store.snapshot?.channel != channel {
+        // Keep the importer blocked through the assertions, even on a busy test host.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while store.isChannelLoading && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertEqual(store.snapshot?.channel, channel)
