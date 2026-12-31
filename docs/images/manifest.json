@@ -1,6 +1,6 @@
 {
-  "source_commit": "a84ae0812e987d2b70f7282e902879a1d48b6aa6",
-  "source_sha256": "f2f0033e8012483947f140085d9d6d6ae9d45f20fd72ade7044198817abed104",
+  "source_commit": "fc018524c2ec22ff9dc47cd572eef4543ea73193",
+  "source_sha256": "2c50deb1b005fd115c6bfa1427596a41f87f905d7d78a60aef7da4d05b657d54",
   "fixture_date": "2026-09-04T08:00:00Z",
   "method": "Current SwiftUI/AppKit components, isolated documentation app, synthetic data; no live source reads",
   "scale": 2,
@@ -556,7 +556,7 @@
       "path": "agentvista-empty.png",
       "title": "尚无本地数据",
       "width": 1600,
-      "sha256": "23f164491f85f896e79d4dbdaded63181d0a73aea71c9e8daae0fea0904c8b5d"
+      "sha256": "7e1b4659640e0b11d61e9832cf53a188dd96cd8a726db4be63d37bec275db1fb"
     }
   ]
 }

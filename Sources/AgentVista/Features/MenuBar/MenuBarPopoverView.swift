@@ -98,7 +98,7 @@ struct MenuBarUnavailableContent: Equatable {
         case .empty:
             MenuBarUnavailableContent(
                 title: "未检测到本地数据",
-                description: "使用 Codex 或 Antigravity 后重新刷新即可查看 Token 用量。",
+                description: UsagePlaceholderText.empty,
                 systemImage: "tray",
                 showsRefresh: true
             )
@@ -347,7 +347,7 @@ struct MenuBarPopoverView: View {
 
         if store.selectedChannel == .noneSelected {
             unavailableCard(MenuBarUnavailableContent(
-                title: "未选择渠道", description: "选择 Codex、Antigravity、GLM 或 DeepSeek 查看用量。",
+                title: "未选择渠道", description: UsagePlaceholderText.noSelection,
                 systemImage: "line.3.horizontal.decrease.circle", showsRefresh: false
             ))
         } else if let content = MenuBarUnavailableContent.content(for: store.state) {

@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+enum UsagePlaceholderText {
+    private static let channels = "Codex、Antigravity、GLM 或 DeepSeek"
+    static let noSelection = "选择 \(channels) 查看用量。"
+    static let empty = "使用 \(channels) 后，刷新即可查看 Token 用量。"
+}
+
 enum DashboardRefreshBadge: Equatable {
     case success
     case warning
@@ -56,7 +62,7 @@ struct DashboardView: View {
                     ContentUnavailableView(
                         "未选择渠道",
                         systemImage: "line.3.horizontal.decrease.circle",
-                        description: Text("选择 Codex、Antigravity、GLM 或 DeepSeek 查看用量。")
+                        description: Text(UsagePlaceholderText.noSelection)
                     )
                 }
             } else {
@@ -73,7 +79,7 @@ struct DashboardView: View {
                     unavailableView(
                         "未检测到本地数据",
                         systemImage: "tray",
-                        description: "使用 Codex 或 Antigravity 后刷新即可查看 Token 用量。"
+                        description: UsagePlaceholderText.empty
                     )
                 case .failed(let message):
                     unavailableView(

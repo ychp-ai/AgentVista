@@ -1160,6 +1160,16 @@ final class DashboardStoreTests: XCTestCase {
         )
     }
 
+    func testUsagePlaceholdersIncludeEverySupportedChannel() throws {
+        let empty = try XCTUnwrap(MenuBarUnavailableContent.content(for: .empty(.fixture)))
+        XCTAssertEqual(empty.description, UsagePlaceholderText.empty)
+        XCTAssertTrue(empty.showsRefresh)
+        for provider in UsageProvider.allCases {
+            XCTAssertTrue(empty.description.contains(provider.displayName))
+            XCTAssertTrue(UsagePlaceholderText.noSelection.contains(provider.displayName))
+        }
+    }
+
     func testMenuUnavailableContentReplacesMetricsForNonUsableStates() throws {
         let failed = try XCTUnwrap(MenuBarUnavailableContent.content(for: .failed("读取失败")))
 

@@ -168,7 +168,7 @@ AgentVista 支持 Codex、Antigravity、GLM 和 DeepSeek 四个用量渠道。�
 
 ![首次加载的看板骨架](images/agentvista-loading.png)
 
-![尚无可统计数据时的提示](images/agentvista-empty.png)
+![未检测到本地数据时，提示使用 Codex、Antigravity、GLM 或 DeepSeek 后刷新查看 Token 用量](images/agentvista-empty.png)
 
 **只使用 GLM 或 DeepSeek 也可以查看用量。** 如果看板提示「未检测到本地数据」，先选中对应渠道，再打开「设置 → 数据与更新」，确认已打开该渠道的「采集」，检查[本机来源](#渠道与数据来源)并点击「立即刷新」。例如，在 PI 中使用 GLM 模型后，应在 GLM 下查看 PI 的连接状态。只有账户额度或余额、没有本机会话记录时，看板不会生成 Token 用量。
 
