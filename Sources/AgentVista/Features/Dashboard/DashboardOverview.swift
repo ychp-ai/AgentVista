@@ -2,18 +2,9 @@ import SwiftUI
 
 struct DashboardOverview: View {
     let snapshot: DashboardSnapshot
+    let quotaSnapshot: DashboardSnapshot
     @Binding var selectedPeriodID: String
     @Binding var showsExpandedOverview: Bool
-    @AppStorage(AppPreferenceKeys.showsFiveHourQuota) private var showsFiveHourQuota = true
-    @AppStorage(AppPreferenceKeys.showsWeeklyQuota) private var showsWeeklyQuota = true
-    @AppStorage(AppPreferenceKeys.antigravityPlan) private var antigravityPlanRaw = AntigravityPlanPreference.unspecified.rawValue
-
-    private var quotaPresentation: DashboardQuotaPresentation {
-        DashboardQuotaPresentation(
-            snapshot: snapshot, showsFiveHour: showsFiveHourQuota, showsWeekly: showsWeeklyQuota,
-            antigravityPlan: .resolved(from: antigravityPlanRaw)
-        )
-    }
 
     var body: some View {
         if showsExpandedOverview {
@@ -24,24 +15,13 @@ struct DashboardOverview: View {
                     Spacer()
                     overviewDisclosure
                 }
-                overviewPanel.frame(height: DashboardWindowLayout.overviewHeight(
-                    hasSubscriptionCycle: snapshot.subscriptionCycle != nil
-                ))
+                DashboardOverviewPanel(quotaSnapshot: quotaSnapshot) {
+                    periodMetricsSection
+                }
             }
         } else {
             compactOverview.frame(height: DashboardWindowLayout.compactOverviewHeight)
         }
-    }
-
-    private var overviewPanel: some View {
-        HStack(spacing: 16) {
-            DashboardQuotaSection(display: quotaPresentation).frame(width: 280)
-            Rectangle()
-                .fill(AgentVistaTheme.dashboardBorder)
-                .frame(width: 1)
-            periodMetricsSection
-        }
-        .dashboardPanel(padding: 14, strong: true)
     }
 
     private var overviewDisclosure: some View {
@@ -63,7 +43,7 @@ struct DashboardOverview: View {
             HStack(spacing: 14) {
                 Label("剩余额度", systemImage: "gauge.with.dots.needle.50percent")
                     .font(AgentVistaTheme.headingFont(size: 12))
-                DashboardCompactQuotas(display: quotaPresentation)
+                DashboardQuotaPanel(snapshot: quotaSnapshot, compact: true)
                 if let period = selectedPeriod {
                     PeriodModelUsageControl(
                         periodTitle: period.title,
@@ -183,5 +163,39 @@ struct DashboardOverview: View {
     private func periodTokenBreakdown(_ period: PeriodUsage) -> TokenBreakdown {
         TokenBreakdown(input: period.uncachedInput, cachedInput: period.cachedInput,
                        output: period.visibleOutput, reasoning: period.reasoning)
+    }
+}
+
+struct DashboardOverviewPanel<Content: View>: View {
+    let quotaSnapshot: DashboardSnapshot
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 16) {
+            DashboardQuotaPanel(snapshot: quotaSnapshot, compact: false).frame(width: 280)
+            Rectangle()
+                .fill(AgentVistaTheme.dashboardBorder)
+                .frame(width: 1)
+            content
+        }
+        .dashboardPanel(padding: 14, strong: true)
+        .frame(height: DashboardWindowLayout.overviewHeight(
+            hasSubscriptionCycle: quotaSnapshot.subscriptionCycle != nil
+        ))
+    }
+}
+
+private struct DashboardQuotaPanel: View {
+    let snapshot: DashboardSnapshot
+    let compact: Bool
+    var settings = DashboardQuotaSettings()
+
+    var body: some View {
+        let quotaPresentation = settings.presentation(for: snapshot)
+        if compact {
+            DashboardCompactQuotas(display: quotaPresentation)
+        } else {
+            DashboardQuotaSection(display: quotaPresentation)
+        }
     }
 }

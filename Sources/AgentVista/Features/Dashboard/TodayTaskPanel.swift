@@ -125,7 +125,7 @@ struct TodayTaskPanel: View {
     }
 
     private var taskList: some View {
-        ScrollView(.vertical) {
+        AgentVistaScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(tasks) { task in
                     Button {
@@ -383,7 +383,7 @@ struct TodayTaskDetailView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
 
-            ScrollView {
+            AgentVistaScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     switch selectedDetailTab {
                     case "用量与调用":

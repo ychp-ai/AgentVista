@@ -96,11 +96,19 @@ struct StatusItemMetricPresentation: Equatable, Identifiable {
     let id: String
     let label: String
     let value: String
-    let fraction: CGFloat
+    let fraction: CGFloat?
     let resetText: String?
     let resetDescription: String?
     let observationDescription: String?
     let paletteRole: StatusItemQuotaPaletteRole
+    let window: QuotaWindow?
+    let tooltipName: String
+
+    var valueWidth: CGFloat {
+        guard fraction == nil else { return StatusItemLayoutMetrics.richValueWidth }
+        let font = NSFont.monospacedSystemFont(ofSize: StatusItemLayoutMetrics.numericFontSize, weight: .semibold)
+        return ceil((value as NSString).size(withAttributes: [.font: font]).width) + 10
+    }
 }
 
 enum StatusItemQuotaLabel {
@@ -108,6 +116,7 @@ enum StatusItemQuotaLabel {
         let window: String = switch quota.window {
         case .fiveHour: "5H"
         case .weekly: "7d"
+        case .monthly: "月"
         case nil: quota.title
         }
         switch quota.provider {
@@ -116,7 +125,29 @@ enum StatusItemQuotaLabel {
         case .antigravity:
             let group = quota.group?.caseInsensitiveCompare("Gemini") == .orderedSame ? nil : quota.group
             return ["AGY", group, window].compactMap { $0 }.joined(separator: " ")
+        case .glm:
+            return quota.compactTitle
         }
+    }
+
+    static func tooltipName(for quota: QuotaSnapshot) -> String {
+        switch quota.provider {
+        case .codex:
+            quota.window == .weekly ? "Codex 7 天额度" : "Codex 5 小时额度"
+        case .antigravity:
+            "Antigravity \(text(for: quota).dropFirst(4)) 额度"
+        case .glm:
+            glmTooltipName(for: quota)
+        }
+    }
+
+    private static func glmTooltipName(for quota: QuotaSnapshot) -> String {
+        let window = switch quota.window {
+        case .fiveHour: "5 小时"
+        case .weekly: "7 天"
+        default: quota.title
+        }
+        return ["GLM", quota.glmPlan?.rawValue, "\(window)额度"].compactMap { $0 }.joined(separator: " ")
     }
 }
 
@@ -132,10 +163,9 @@ struct StatusItemPresentation: Equatable {
         configuration: MenuBarLabelConfiguration,
         now: Date = Date()
     ) {
-        let selectedQuotas = configuration.showsLivePreview
-            ? snapshot?.displayed(at: now).visibleQuotas(showsFiveHour: configuration.showsFiveHour, showsWeekly: configuration.showsWeekly) ?? []
-            : []
-        metrics = selectedQuotas.map { quota in
+        let current = configuration.showsLivePreview ? snapshot?.displayed(at: now) : nil
+        let selectedQuotas = current?.visibleQuotas(in: configuration.quotaScope) ?? []
+        var items = selectedQuotas.map { quota in
             let fraction: Double
             switch configuration.quotaDisplay {
             case .used: fraction = 1 - quota.remaining
@@ -154,9 +184,20 @@ struct StatusItemPresentation: Equatable {
                     ? quota.resetDescription(now: now)
                     : nil,
                 observationDescription: quota.observationSource == nil ? nil : quota.sourceObservationDescription(now: now),
-                paletteRole: quota.window == .weekly ? .weekly : .fiveHour
+                paletteRole: quota.window == .weekly ? .weekly : .fiveHour,
+                window: quota.window,
+                tooltipName: StatusItemQuotaLabel.tooltipName(for: quota)
             )
         }
+
+        if configuration.quotaScope[.deepSeekBalance], let balance = current?.deepSeekBalance {
+            items.append(StatusItemMetricPresentation(
+                id: "deepseek-balance", label: "DeepSeek", value: balance.formatted, fraction: nil,
+                resetText: nil, resetDescription: nil, observationDescription: balance.detail,
+                paletteRole: .fiveHour, window: nil, tooltipName: "DeepSeek 可用余额"
+            ))
+        }
+        metrics = items
 
         let imageWidth: CGFloat
         if metrics.isEmpty {
@@ -169,7 +210,7 @@ struct StatusItemPresentation: Equatable {
                         + StatusItemLayoutMetrics.richResetWidth)
             }
             let metricWidth = metrics.reduce(CGFloat.zero) { width, metric in
-                width + StatusItemLayoutMetrics.richValueWidth
+                width + metric.valueWidth
                     + StatusItemLayoutMetrics.labelWidth(metric.label) + 3
             }
             imageWidth = StatusItemLayoutMetrics.leadingContentWidth
@@ -189,10 +230,8 @@ struct StatusItemPresentation: Equatable {
             }.joined(separator: " · ")
         let quotaTerm = configuration.quotaDisplay == .remaining ? "剩余" : "已用"
         let quotaDescription = metrics.map { metric in
-            let quotaName = metric.label.hasPrefix("AGY ")
-                ? "Antigravity \(metric.label.dropFirst(4)) 额度"
-                : metric.id == "7d" ? "Codex 7 天额度" : "Codex 5 小时额度"
-            var description = "\(quotaName) \(quotaTerm) \(metric.value)"
+            var description = metric.fraction == nil
+                ? "\(metric.tooltipName) \(metric.value)" : "\(metric.tooltipName) \(quotaTerm) \(metric.value)"
             if let resetDescription = metric.resetDescription {
                 description += "，\(resetDescription)"
             }
@@ -273,11 +312,11 @@ struct StatusItemRenderer {
                 in: NSRect(
                     x: x + valueOffset,
                     y: 2,
-                    width: StatusItemLayoutMetrics.richValueWidth,
+                    width: metric.valueWidth,
                     height: 18
                 )
             )
-            x += valueOffset + StatusItemLayoutMetrics.richValueWidth
+            x += valueOffset + metric.valueWidth
 
             if let resetText = metric.resetText {
                 x += StatusItemLayoutMetrics.elementSpacing
@@ -289,17 +328,15 @@ struct StatusItemRenderer {
 
     private func drawValuePill(
         _ value: String,
-        fraction: CGFloat,
+        fraction: CGFloat?,
         paletteRole: StatusItemQuotaPaletteRole,
         in rect: NSRect
     ) {
         let palette = StatusItemQuotaPalette.resolve(paletteRole, theme: drawingTheme)
         drawValueBackground(in: rect, palette: palette)
-        drawLinearProgress(
-            in: rect,
-            fraction: fraction,
-            palette: palette
-        )
+        if let fraction {
+            drawLinearProgress(in: rect, fraction: fraction, palette: palette)
+        }
         drawText(
             value,
             in: NSRect(x: rect.minX, y: rect.minY + 4,
@@ -714,15 +751,9 @@ final class StatusItemController: NSObject {
         } else {
             notchSummary.hide()
         }
-        let presentation = StatusItemPresentation(
-            snapshot: store.snapshot,
-            configuration: notchFrame == nil ? configuration : MenuBarLabelConfiguration(
-                showsLivePreview: false,
-                quotaDisplay: configuration.quotaDisplay,
-                showsFiveHour: false,
-                showsWeekly: true,
-                showsResetCountdown: configuration.showsResetCountdown
-            )
+        // With the summary under the notch the status item is just the launcher.
+        let presentation = notchFrame == nil ? fullPresentation : StatusItemPresentation(
+            snapshot: nil, configuration: configuration
         )
         button.toolTip = fullPresentation.tooltip
         button.setAccessibilityValue(fullPresentation.label)

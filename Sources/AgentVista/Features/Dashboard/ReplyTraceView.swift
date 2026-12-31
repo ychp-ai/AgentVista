@@ -181,7 +181,7 @@ struct ReplyTraceContent: View {
                 metric("记录跨度", value: ReplyTraceFormat.duration(trace.end - trace.start))
                 Spacer(minLength: 0)
                 metric("首 Token 延迟", value: trace.root?.timeToFirstTokenMilliseconds.map(ReplyTraceFormat.duration) ?? "未记录")
-                    .help("Codex 记录的本次回复首 Token 延迟，不代表每次模型请求的延迟。")
+                    .help("本轮回复的首 Token 延迟。单次请求有记录时，可在对应节点查看。")
                 Spacer(minLength: 0)
                 metric("推理强度", value: trace.root?.reasoningEffort?.rawValue ?? "未记录")
                     .help("本次主回复的推理强度配置；子代理节点按各自回复的配置展示。")
@@ -261,7 +261,7 @@ struct ReplyTraceContent: View {
                 ContentUnavailableView("没有匹配节点", systemImage: "line.3.horizontal.decrease.circle")
             } else {
                 ScrollViewReader { reader in
-                    ScrollView {
+                    AgentVistaScrollView {
                         LazyVStack(spacing: 1) {
                             ForEach(visibleRows, id: \.node.id) { entry in
                                 HStack(spacing: 0) {

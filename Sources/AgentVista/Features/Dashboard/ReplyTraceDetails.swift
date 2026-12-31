@@ -24,7 +24,7 @@ struct ReplyTraceInspector: View {
     }
 
     private var overview: some View {
-        ScrollView {
+        AgentVistaScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Label(node.kind.title, systemImage: ReplyTraceFormat.icon(node.kind))
                     .font(.system(size: 10, weight: .semibold)).foregroundStyle(ReplyTraceFormat.color(node))
@@ -40,6 +40,8 @@ struct ReplyTraceInspector: View {
                     field("首 Token", node.timeToFirstTokenMilliseconds.map(ReplyTraceFormat.duration) ?? "未记录")
                     Text("本次回复记录的首 Token 延迟，不代表每次模型请求的延迟。")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
+                } else if let latency = node.timeToFirstTokenMilliseconds {
+                    field("首 Token", ReplyTraceFormat.duration(latency))
                 }
                 if node.kind == .message { field("回复阶段", node.messagePhase?.title ?? "未记录") }
                 if let exitCode = node.exitCode { field("退出码", exitCode.formatted()) }
@@ -57,8 +59,10 @@ struct ReplyTraceInspector: View {
                     field("可见输出", tokens.visibleOutput.formatted())
                     field("推理输出", tokens.reasoningOutputTokens.formatted())
                     field("缓存命中率", ReplyTraceFormat.cacheHitRate(tokens.cacheHitRate))
-                    Text("用量记录没有请求起止时间，因此不计算该次模型请求耗时。")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                    if node.duration == nil {
+                        Text("这条记录缺少请求起止时间，无法计算耗时。")
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
                 }
                 if node.timing == .estimated {
                     Text("根据记录时间重建，可能包含记录延迟；不代表精确执行时间。")
@@ -158,7 +162,7 @@ struct ReplyTraceContextDetails: View {
                 Text("本次加载范围没有压缩记录")
                     .font(.system(size: 12)).foregroundStyle(.secondary).padding(.vertical, 12)
             } else {
-                ScrollView {
+                AgentVistaScrollView {
                     VStack(spacing: 8) {
                         ForEach(trace.compactions) { node in
                             Button { onSelect(node) } label: {

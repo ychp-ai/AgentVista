@@ -844,6 +844,27 @@ struct AgentVistaInkSeal: View {
     }
 }
 
+struct SubscriptionServiceIcon: View {
+    let service: SubscriptionService
+    var size: CGFloat = 18
+
+    private var image: Image {
+        switch service {
+        case .codex: Image("CodexIcon")
+        case .antigravity: Image("AntigravityIcon")
+        case .glm: Image("GLMIcon")
+        case .deepSeek: Image("DeepSeekIcon")
+        }
+    }
+
+    var body: some View {
+        image.resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
 /// Immediate press feedback for frequently used controls, including keyboard input.
 /// No implicit animation delays selection or ignores the reduced-motion preference.
 struct AgentVistaControlStyle: ButtonStyle {

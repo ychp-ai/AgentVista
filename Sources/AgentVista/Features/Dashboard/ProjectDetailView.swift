@@ -25,7 +25,7 @@ struct ProjectDetailView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
-            ScrollView {
+            AgentVistaScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     switch selectedTab {
                     case .overview:
@@ -1291,7 +1291,7 @@ struct ProjectReplyHoverCard: View {
 
             Divider()
 
-            ScrollView(.vertical) {
+            AgentVistaScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 14) {
                     activitySection(
                         title: "Skills 调用",

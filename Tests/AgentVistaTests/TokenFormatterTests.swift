@@ -933,14 +933,65 @@ final class StatusItemPresentationTests: XCTestCase {
         XCTAssertEqual(gemini.displayTitle, "Antigravity Gemini 7 天")
     }
 
+    func testGLMQuotaTooltipAndNotchLabelUseGLMAndMonthlyCopy() {
+        let glmFiveHour = QuotaSnapshot(
+            id: "glm-china-5h", title: "5 小时", remaining: 0.72, resetText: "18:00",
+            provider: .glm, window: .fiveHour, group: "GLM Coding Plan"
+        )
+        let glmMonthly = QuotaSnapshot(
+            id: "glm-china-monthly", title: "月", remaining: 0.85, resetText: "01-15",
+            provider: .glm, window: .monthly, group: "GLM Coding Plan"
+        )
+        let snapshot = DashboardSnapshot(
+            planName: "Free", updatedText: "", periods: [],
+            quotas: [glmMonthly, glmFiveHour], models: [], dailyUsage: []
+        )
+
+        let both = StatusItemPresentation(snapshot: snapshot, configuration: .standard)
+        XCTAssertEqual(both.metrics.map(\.label), ["GLM 5H", "GLM 月"])
+        XCTAssertTrue(both.tooltip.contains("GLM 5 小时额度 剩余 72%"))
+        XCTAssertTrue(both.tooltip.contains("GLM 月额度 剩余 85%"))
+        XCTAssertFalse(both.tooltip.contains("Codex"))
+
+        let monthlyOnlyConfig = MenuBarLabelConfiguration(
+            showsLivePreview: true,
+            quotaDisplay: .remaining,
+            quotaScope: QuotaDisplayScope([.glmMonthly]),
+            showsResetCountdown: true
+        )
+        let monthlyOnly = StatusItemPresentation(snapshot: snapshot, configuration: monthlyOnlyConfig)
+        XCTAssertEqual(monthlyOnly.metrics.map(\.label), ["GLM 月"])
+        XCTAssertEqual(NotchSummaryLayout.label(for: monthlyOnly, quotaDisplay: .remaining), "月额度剩余")
+        XCTAssertEqual(NotchSummaryLayout.label(for: monthlyOnly, quotaDisplay: .used), "月额度已用")
+    }
+
+    func testVisibleQuotasSortDeterministicallyAcrossAllProvidersAndWindows() {
+        let codex7d = QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.9, resetText: "")
+        let agy5h = QuotaSnapshot(id: "agy-gemini-5h", title: "5 小时", remaining: 0.8, resetText: "",
+                                  provider: .antigravity, window: .fiveHour, group: "Gemini")
+        let agy7d = QuotaSnapshot(id: "agy-gemini-7d", title: "7 天", remaining: 0.7, resetText: "",
+                                  provider: .antigravity, window: .weekly, group: "Gemini")
+        let glm5h = QuotaSnapshot(id: "glm-china-5h", title: "5 小时", remaining: 0.6, resetText: "",
+                                  provider: .glm, window: .fiveHour)
+        let glmMonthly = QuotaSnapshot(id: "glm-china-monthly", title: "月", remaining: 0.5, resetText: "",
+                                       provider: .glm, window: .monthly)
+        let snapshot = DashboardSnapshot(
+            planName: "Pro", updatedText: "", periods: [],
+            quotas: [glmMonthly, agy7d, glm5h, codex7d, agy5h], models: [], dailyUsage: []
+        )
+        XCTAssertEqual(
+            snapshot.visibleQuotas.map(\.id),
+            ["agy-gemini-5h", "glm-china-5h", "7d", "agy-gemini-7d", "glm-china-monthly"]
+        )
+    }
+
     func testDisabledLivePreviewCollapsesStatusItemToIconOnly() {
         let presentation = StatusItemPresentation(
             snapshot: .preview,
             configuration: MenuBarLabelConfiguration(
                 showsLivePreview: false,
                 quotaDisplay: .remaining,
-                showsFiveHour: true,
-                showsWeekly: true,
+                quotaScope: .all,
                 showsResetCountdown: true
             )
         )
@@ -976,8 +1027,7 @@ final class StatusItemPresentationTests: XCTestCase {
             configuration: MenuBarLabelConfiguration(
                 showsLivePreview: true,
                 quotaDisplay: .remaining,
-                showsFiveHour: true,
-                showsWeekly: true,
+                quotaScope: .all,
                 showsResetCountdown: false
             ),
             now: now
@@ -1156,13 +1206,43 @@ final class DashboardSnapshotTests: XCTestCase {
     }
 
     func testQuotaWindowVisibilityDoesNotChangeStoredSnapshots() {
-        let snapshot = makeSnapshot(quotas: DashboardSnapshot.preview.quotas)
+        let codexWeekly = QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.84, resetText: "07-13")
+        let agyFiveHour = QuotaSnapshot(
+            id: "agy-gemini-5h", title: "5 小时", remaining: 0.85, resetText: "02:52",
+            provider: .antigravity, window: .fiveHour, group: "Gemini"
+        )
+        let agyWeekly = QuotaSnapshot(
+            id: "agy-gemini-7d", title: "7 天", remaining: 0.60, resetText: "07-13",
+            provider: .antigravity, window: .weekly, group: "Gemini"
+        )
+        let glmFiveHour = QuotaSnapshot(
+            id: "glm-5h", title: "5 小时", remaining: 0.70, resetText: "04:00",
+            provider: .glm, window: .fiveHour
+        )
+        let glmMonthly = QuotaSnapshot(
+            id: "glm-monthly", title: "月", remaining: 0.50, resetText: "08-01",
+            provider: .glm, window: .monthly
+        )
+        let snapshot = makeSnapshot(quotas: [codexWeekly, agyFiveHour, agyWeekly, glmFiveHour, glmMonthly])
 
-        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: true, showsWeekly: true).map(\.id), ["5h", "7d"])
-        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: true, showsWeekly: false).map(\.id), ["5h"])
-        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: false, showsWeekly: true).map(\.id), ["7d"])
-        XCTAssertTrue(snapshot.visibleQuotas(showsFiveHour: false, showsWeekly: false).isEmpty)
-        XCTAssertEqual(snapshot.quotas.count, 2)
+        XCTAssertEqual(
+            Set(snapshot.visibleQuotas(in: .all).map(\.id)),
+            ["7d", "agy-gemini-5h", "agy-gemini-7d", "glm-5h", "glm-monthly"]
+        )
+        XCTAssertEqual(
+            Set(snapshot.visibleQuotas(in: QuotaDisplayScope([.antigravityFiveHour, .glmFiveHour])).map(\.id)),
+            ["agy-gemini-5h", "glm-5h"]
+        )
+        XCTAssertEqual(
+            Set(snapshot.visibleQuotas(in: QuotaDisplayScope([.codexWeekly, .antigravityWeekly, .glmMonthly])).map(\.id)),
+            ["7d", "agy-gemini-7d", "glm-monthly"]
+        )
+        XCTAssertEqual(
+            snapshot.visibleQuotas(in: QuotaDisplayScope([.antigravityFiveHour, .glmMonthly])).map(\.id),
+            ["agy-gemini-5h", "glm-monthly"]
+        )
+        XCTAssertTrue(snapshot.visibleQuotas(in: .none).isEmpty)
+        XCTAssertEqual(snapshot.quotas.count, 5)
     }
 
     func testStandardMenuBarLabelIncludesExhaustedFiveHourQuota() {
@@ -1181,27 +1261,34 @@ final class DashboardSnapshotTests: XCTestCase {
     }
 
     func testMenuBarConfigurationControlsMetricAndVisibleContent() {
+        let agyFiveHour = QuotaSnapshot(
+            id: "agy-gemini-5h", title: "5 小时", remaining: 0.85, resetText: "02:52",
+            provider: .antigravity, window: .fiveHour
+        )
+        let codexWeekly = QuotaSnapshot(
+            id: "7d", title: "7 天", remaining: 0.84, resetText: "07-13"
+        )
+        let snapshot = makeSnapshot(quotas: [agyFiveHour, codexWeekly])
+
         let usedFiveHour = MenuBarLabelConfiguration(
             showsLivePreview: true,
             quotaDisplay: .used,
-            showsFiveHour: true,
-            showsWeekly: false,
+            quotaScope: QuotaDisplayScope([.antigravityFiveHour]),
             showsResetCountdown: true
         )
         let remainingWeekly = MenuBarLabelConfiguration(
             showsLivePreview: true,
             quotaDisplay: .remaining,
-            showsFiveHour: false,
-            showsWeekly: true,
+            quotaScope: QuotaDisplayScope([.codexWeekly]),
             showsResetCountdown: true
         )
 
         XCTAssertEqual(
-            DashboardSnapshot.preview.menuBarLabel(configuration: usedFiveHour),
-            "5H 15%"
+            snapshot.menuBarLabel(configuration: usedFiveHour),
+            "AGY 5H 15%"
         )
         XCTAssertEqual(
-            DashboardSnapshot.preview.menuBarLabel(configuration: remainingWeekly),
+            snapshot.menuBarLabel(configuration: remainingWeekly),
             "7d 84%"
         )
     }
@@ -1210,8 +1297,7 @@ final class DashboardSnapshotTests: XCTestCase {
         let hidden = MenuBarLabelConfiguration(
             showsLivePreview: true,
             quotaDisplay: .remaining,
-            showsFiveHour: false,
-            showsWeekly: false,
+            quotaScope: .none,
             showsResetCountdown: true
         )
 
@@ -1225,8 +1311,7 @@ final class DashboardSnapshotTests: XCTestCase {
         let hidden = MenuBarLabelConfiguration(
             showsLivePreview: false,
             quotaDisplay: .remaining,
-            showsFiveHour: true,
-            showsWeekly: true,
+            quotaScope: .all,
             showsResetCountdown: true
         )
 

@@ -74,7 +74,8 @@ final class AppIdentityMigrationTests: XCTestCase {
             AppPreferenceKeys.skin: "celadon",
             AppPreferenceKeys.antigravityCollectionEnabled: false,
             AppPreferenceKeys.antigravityPlan: "plus",
-            AppPreferenceKeys.weeklyReminderEnabled: false,
+            "usageReminders.enabled": true,
+            "usageReminders.checkpoint.v1": Data([1, 2]),
             AppPreferenceKeys.showsFiveHourQuota: false,
             AppPreferenceKeys.showsWeeklyQuota: true,
             AppPreferenceKeys.automaticRefreshEnabled: false,
@@ -87,7 +88,8 @@ final class AppIdentityMigrationTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: AppPreferenceKeys.skin), "celadon")
         XCTAssertEqual(defaults.object(forKey: AppPreferenceKeys.antigravityCollectionEnabled) as? Bool, false)
         XCTAssertEqual(defaults.string(forKey: AppPreferenceKeys.antigravityPlan), "plus")
-        XCTAssertEqual(defaults.object(forKey: AppPreferenceKeys.weeklyReminderEnabled) as? Bool, false)
+        XCTAssertNil(defaults.object(forKey: "usageReminders.enabled"))
+        XCTAssertNil(defaults.object(forKey: "usageReminders.checkpoint.v1"))
         XCTAssertEqual(defaults.object(forKey: AppPreferenceKeys.showsFiveHourQuota) as? Bool, false)
         XCTAssertEqual(defaults.object(forKey: AppPreferenceKeys.showsWeeklyQuota) as? Bool, true)
         XCTAssertNil(defaults.object(forKey: AppPreferenceKeys.keepsDashboardOnTop))
@@ -98,5 +100,29 @@ final class AppIdentityMigrationTests: XCTestCase {
         AppIdentityMigration.migratePreferences(defaults: defaults, destinationDomain: domain, legacyDomains: domains)
         XCTAssertNil(defaults.object(forKey: AppPreferenceKeys.firstSubscriptionDate))
         XCTAssertEqual(defaults.persistentDomain(forName: legacyDomain)?[AppPreferenceKeys.colorScheme] as? String, "dark")
+    }
+
+    func testQuotaScopeMigrationSeedsSplitKeysFromGlobalTogglesWithoutOverwritingNewChoices() {
+        let suite = "QuotaScopeMigration-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Without legacy toggles there is nothing to seed.
+        AppIdentityMigration.migrateQuotaScopeDefaults(defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: "dashboard.quotas.codexWeekly"))
+
+        defaults.set(false, forKey: AppPreferenceKeys.showsFiveHourQuota)
+        defaults.set(true, forKey: AppPreferenceKeys.showsWeeklyQuota)
+        AppIdentityMigration.migrateQuotaScopeDefaults(defaults: defaults)
+        XCTAssertEqual(defaults.object(forKey: "dashboard.quotas.antigravityFiveHour") as? Bool, false)
+        XCTAssertEqual(defaults.object(forKey: "dashboard.quotas.glmFiveHour") as? Bool, false)
+        XCTAssertEqual(defaults.object(forKey: "dashboard.quotas.codexWeekly") as? Bool, true)
+        XCTAssertEqual(defaults.object(forKey: "menuBar.quotas.antigravityFiveHour") as? Bool, false)
+        XCTAssertEqual(defaults.object(forKey: "menuBar.quotas.glmMonthly") as? Bool, true)
+
+        // A choice already made in the new scheme is never overwritten.
+        defaults.set(true, forKey: "dashboard.quotas.antigravityFiveHour")
+        defaults.set(false, forKey: AppPreferenceKeys.showsFiveHourQuota)
+        AppIdentityMigration.migrateQuotaScopeDefaults(defaults: defaults)
+        XCTAssertEqual(defaults.object(forKey: "dashboard.quotas.antigravityFiveHour") as? Bool, true)
     }
 }

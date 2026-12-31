@@ -14,6 +14,7 @@
 		A00000000000000000000004 /* TokenFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000006 /* TokenFormatter.swift */; };
 		A00000000000000000000005 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000007 /* AppDelegate.swift */; };
 		A00000000000000000000006 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000008 /* DesignSystem.swift */; };
+		AEC40C5814C366BA3F5D3501 /* AgentVistaScrollView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEC40C5814C366BA3F5D3501 /* AgentVistaScrollView.swift */; };
 		A00000000000000000000007 /* MenuBarPopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000009 /* MenuBarPopoverView.swift */; };
 		A00000000000000000000008 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000010 /* DashboardView.swift */; };
 		D40000000000000000000030 /* DashboardAnalyticsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000030 /* DashboardAnalyticsPanel.swift */; };
@@ -27,9 +28,6 @@
 		A00000000000000000000091 /* DailyUsageHoverCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000091 /* DailyUsageHoverCard.swift */; };
 		A00000000000000000000037 /* ActivityRankingPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000037 /* ActivityRankingPanel.swift */; };
 		A00000000000000000000038 /* ProjectUsagePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000038 /* ProjectUsagePanel.swift */; };
-		A00000000000000000000039 /* UsageReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000039 /* UsageReminder.swift */; };
-		A00000000000000000000040 /* UsageReminderController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000040 /* UsageReminderController.swift */; };
-		A00000000000000000000041 /* UsageReminderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000041 /* UsageReminderTests.swift */; };
 		A00000000000000000000042 /* AppUpdateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000042 /* AppUpdateService.swift */; };
 		A00000000000000000000043 /* AppUpdateServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000043 /* AppUpdateServiceTests.swift */; };
 		A00000000000000000000046 /* ModelPricing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000046 /* ModelPricing.swift */; };
@@ -67,6 +65,7 @@
 		A000000000000000000000A2 /* AntigravityImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A2 /* AntigravityImporter.swift */; };
 		A000000000000000000000A7 /* AntigravityReplyTraceReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A7 /* AntigravityReplyTraceReader.swift */; };
 		A000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift */; };
+		AEC40C5814C366BA3F5D3502 /* AgentVistaScrollViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEC40C5814C366BA3F5D3502 /* AgentVistaScrollViewTests.swift */; };
 		A00000000000000000000023 /* CodexSourceDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000023 /* CodexSourceDiscovery.swift */; };
 		A00000000000000000000024 /* IncrementalJSONLReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000024 /* IncrementalJSONLReader.swift */; };
 		A00000000000000000000025 /* CodexImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000025 /* CodexImporter.swift */; };
@@ -115,6 +114,8 @@
 		A00000000000000000000032 /* DashboardStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000032 /* DashboardStoreTests.swift */; };
 		A000000000000000000000D6 /* UsageSourcesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000D6 /* UsageSourcesTests.swift */; };
 		A00000000000000000000033 /* AppPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000033 /* AppPreferences.swift */; };
+		A000000000000000000000E9 /* QuotaDisplayPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000E9 /* QuotaDisplayPreferences.swift */; };
+		A000000000000000000000ED /* ServicePricing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000ED /* ServicePricing.swift */; };
 		A00000000000000000000034 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000034 /* Assets.xcassets */; };
 		A00000000000000000000035 /* StatusItemController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000035 /* StatusItemController.swift */; };
 		A00000000000000000000052 /* NotchSummaryController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000052 /* NotchSummaryController.swift */; };
@@ -133,6 +134,27 @@
 		A0000000000000000000009D /* zstddeclib.c in Sources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000009D /* zstddeclib.c */; };
 		A0000000000000000000009E /* Zstd-LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000009E /* Zstd-LICENSE */; };
 		A0000000000000000000009F /* ForkUsageDeduplicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000009F /* ForkUsageDeduplicator.swift */; };
+		A000000000000000000000DC /* QuotaObservingSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000DC /* QuotaObservingSource.swift */; };
+		A000000000000000000000DD /* GLMQuotaReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000DD /* GLMQuotaReader.swift */; };
+		A000000000000000000000EB /* DeepSeekBalance.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000EB /* DeepSeekBalance.swift */; };
+		A000000000000000000000EA /* AccountAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000EA /* AccountAPI.swift */; };
+		A000000000000000000000DE /* AccountObservationSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000DE /* AccountObservationSource.swift */; };
+		A000000000000000007ABC02 /* LocalModelUsageReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000007ABC02 /* LocalModelUsageReader.swift */; };
+		A000000000000000007ABC04 /* LocalModelReplyTraceReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000007ABC04 /* LocalModelReplyTraceReader.swift */; };
+		A000000000000000007ABC05 /* LocalJSONTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000007ABC05 /* LocalJSONTrace.swift */; };
+		A000000000000000007ABC06 /* LocalZCodeTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000007ABC06 /* LocalZCodeTrace.swift */; };
+		A000000000000000007ABC08 /* LocalTaskTitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000007ABC08 /* LocalTaskTitles.swift */; };
+		A000000000000000007ABC09 /* CodexPlanList.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000007ABC09 /* CodexPlanList.swift */; };
+		A000000000000000007ABC01 /* LocalModelUsageImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000007ABC01 /* LocalModelUsageImporter.swift */; };
+		A000000000000000000000DF /* AccountCredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000DF /* AccountCredentialStore.swift */; };
+		A000000000000000000000E0 /* ChannelAutomaticRefreshToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000E0 /* ChannelAutomaticRefreshToggle.swift */; };
+		A000000000000000000000F9 /* AccountCredentialEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000F9 /* AccountCredentialEditor.swift */; };
+		A000000000000000000000EE /* ServicePricingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000EE /* ServicePricingView.swift */; };
+		A000000000000000000000E1 /* GLMQuotaReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000E1 /* GLMQuotaReaderTests.swift */; };
+		A000000000000000000000EC /* DeepSeekBalanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000EC /* DeepSeekBalanceTests.swift */; };
+		A000000000000000000000E2 /* GLMQuotaSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000E2 /* GLMQuotaSourceTests.swift */; };
+		A000000000000000007ABC03 /* LocalModelUsageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000007ABC03 /* LocalModelUsageTests.swift */; };
+		A000000000000000007ABC07 /* LocalModelReplyTraceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000007ABC07 /* LocalModelReplyTraceTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -155,6 +177,7 @@
 		B00000000000000000000006 /* TokenFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/TokenFormatter.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000007 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/App/AppDelegate.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000008 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/DesignSystem.swift; sourceTree = SOURCE_ROOT; };
+		BEC40C5814C366BA3F5D3501 /* AgentVistaScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/AgentVistaScrollView.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000009 /* MenuBarPopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/MenuBar/MenuBarPopoverView.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000010 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DashboardView.swift; sourceTree = SOURCE_ROOT; };
 		D50000000000000000000030 /* DashboardAnalyticsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DashboardAnalyticsPanel.swift; sourceTree = SOURCE_ROOT; };
@@ -168,9 +191,6 @@
 		B00000000000000000000091 /* DailyUsageHoverCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/DailyUsageHoverCard.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000037 /* ActivityRankingPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/ActivityRankingPanel.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000038 /* ProjectUsagePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Dashboard/ProjectUsagePanel.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000000039 /* UsageReminder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/UsageReminder.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000000040 /* UsageReminderController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/App/UsageReminderController.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000000041 /* UsageReminderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/UsageReminderTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000042 /* AppUpdateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/AppUpdateService.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000043 /* AppUpdateServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/AppUpdateServiceTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000046 /* ModelPricing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/ModelPricing.swift; sourceTree = SOURCE_ROOT; };
@@ -209,6 +229,7 @@
 		B000000000000000000000A2 /* AntigravityImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Antigravity/AntigravityImporter.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000A7 /* AntigravityReplyTraceReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Antigravity/AntigravityReplyTraceReader.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/QuotaDisplayPreferencesTests.swift; sourceTree = SOURCE_ROOT; };
+		BEC40C5814C366BA3F5D3502 /* AgentVistaScrollViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/AgentVistaScrollViewTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000023 /* CodexSourceDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexSourceDiscovery.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000024 /* IncrementalJSONLReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/IncrementalJSONLReader.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000025 /* CodexImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/CodexImporter.swift; sourceTree = SOURCE_ROOT; };
@@ -257,6 +278,8 @@
 		B00000000000000000000032 /* DashboardStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/DashboardStoreTests.swift; sourceTree = SOURCE_ROOT; };
 		B000000000000000000000D6 /* UsageSourcesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/UsageSourcesTests.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000033 /* AppPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/AppPreferences.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000E9 /* QuotaDisplayPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/QuotaDisplayPreferences.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000ED /* ServicePricing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/ServicePricing.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000034 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Sources/AgentVista/Resources/Assets.xcassets; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000035 /* StatusItemController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/MenuBar/StatusItemController.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000052 /* NotchSummaryController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/MenuBar/NotchSummaryController.swift; sourceTree = SOURCE_ROOT; };
@@ -275,6 +298,27 @@
 		B0000000000000000000009D /* zstddeclib.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Sources/AgentVista/Vendor/Zstd/zstddeclib.c; sourceTree = SOURCE_ROOT; };
 		B0000000000000000000009E /* Zstd-LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = Sources/AgentVista/Vendor/Zstd/Zstd-LICENSE; sourceTree = SOURCE_ROOT; };
 		B0000000000000000000009F /* ForkUsageDeduplicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Codex/ForkUsageDeduplicator.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000DC /* QuotaObservingSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Providers/QuotaObservingSource.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000DD /* GLMQuotaReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/GLMQuotaReader.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000EB /* DeepSeekBalance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/DeepSeekBalance.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000EA /* AccountAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/AccountAPI.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000DE /* AccountObservationSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/AccountObservationSource.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000007ABC02 /* LocalModelUsageReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/LocalModelUsageReader.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000007ABC04 /* LocalModelReplyTraceReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/LocalModelReplyTraceReader.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000007ABC05 /* LocalJSONTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/LocalJSONTrace.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000007ABC06 /* LocalZCodeTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/LocalZCodeTrace.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000007ABC08 /* LocalTaskTitles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/LocalTaskTitles.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000007ABC09 /* CodexPlanList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Settings/CodexPlanList.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000007ABC01 /* LocalModelUsageImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Data/Accounts/LocalModelUsageImporter.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000DF /* AccountCredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Support/AccountCredentialStore.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000E0 /* ChannelAutomaticRefreshToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Settings/ChannelAutomaticRefreshToggle.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000F9 /* AccountCredentialEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Settings/AccountCredentialEditor.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000EE /* ServicePricingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AgentVista/Features/Settings/ServicePricingView.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000E1 /* GLMQuotaReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/GLMQuotaReaderTests.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000EC /* DeepSeekBalanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/DeepSeekBalanceTests.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000000000E2 /* GLMQuotaSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/GLMQuotaSourceTests.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000007ABC03 /* LocalModelUsageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/LocalModelUsageTests.swift; sourceTree = SOURCE_ROOT; };
+		B000000000000000007ABC07 /* LocalModelReplyTraceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AgentVistaTests/LocalModelReplyTraceTests.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -321,6 +365,7 @@
 				B00000000000000000000005 /* DashboardSnapshot.swift */,
 				B00000000000000000000006 /* TokenFormatter.swift */,
 				B00000000000000000000008 /* DesignSystem.swift */,
+				BEC40C5814C366BA3F5D3501 /* AgentVistaScrollView.swift */,
 				B00000000000000000000009 /* MenuBarPopoverView.swift */,
 				B00000000000000000000010 /* DashboardView.swift */,
 				D50000000000000000000030 /* DashboardAnalyticsPanel.swift */,
@@ -342,8 +387,6 @@
 				B00000000000000000000051 /* TodayTaskPanel.swift */,
 				B00000000000000000000047 /* ModelUsagePanel.swift */,
 				B00000000000000000000046 /* ModelPricing.swift */,
-				B00000000000000000000039 /* UsageReminder.swift */,
-				B00000000000000000000040 /* UsageReminderController.swift */,
 				B00000000000000000000042 /* AppUpdateService.swift */,
 				B00000000000000000000011 /* SettingsView.swift */,
 				B00000000000000000000013 /* CodexEventModels.swift */,
@@ -418,7 +461,25 @@
 				D50000000000000000000032 /* DashboardDisplayClock.swift */,
 				B000000000000000000000DA /* DashboardRefreshCoordinator.swift */,
 				B000000000000000000000DB /* DashboardPublicationPolicy.swift */,
+				B000000000000000000000DC /* QuotaObservingSource.swift */,
+				B000000000000000000000DD /* GLMQuotaReader.swift */,
+				B000000000000000000000EB /* DeepSeekBalance.swift */,
+				B000000000000000000000EA /* AccountAPI.swift */,
+				B000000000000000000000DE /* AccountObservationSource.swift */,
+				B000000000000000007ABC02 /* LocalModelUsageReader.swift */,
+				B000000000000000007ABC04 /* LocalModelReplyTraceReader.swift */,
+				B000000000000000007ABC05 /* LocalJSONTrace.swift */,
+				B000000000000000007ABC06 /* LocalZCodeTrace.swift */,
+				B000000000000000007ABC08 /* LocalTaskTitles.swift */,
+				B000000000000000007ABC09 /* CodexPlanList.swift */,
+				B000000000000000007ABC01 /* LocalModelUsageImporter.swift */,
+				B000000000000000000000DF /* AccountCredentialStore.swift */,
+				B000000000000000000000E0 /* ChannelAutomaticRefreshToggle.swift */,
+				B000000000000000000000F9 /* AccountCredentialEditor.swift */,
+				B000000000000000000000EE /* ServicePricingView.swift */,
 				B00000000000000000000033 /* AppPreferences.swift */,
+				B000000000000000000000E9 /* QuotaDisplayPreferences.swift */,
+				B000000000000000000000ED /* ServicePricing.swift */,
 				B00000000000000000000053 /* AppIdentityMigration.swift */,
 				B00000000000000000000034 /* Assets.xcassets */,
 				B00000000000000000000035 /* StatusItemController.swift */,
@@ -440,15 +501,20 @@
 				B00000000000000000000022 /* IncrementalJSONLReaderTests.swift */,
 				B000000000000000000000A3 /* AntigravityImporterTests.swift */,
 				B000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift */,
+				BEC40C5814C366BA3F5D3502 /* AgentVistaScrollViewTests.swift */,
 				B00000000000000000000026 /* CodexImporterTests.swift */,
 				B00000000000000000000029 /* DashboardQueryServiceTests.swift */,
 				B000000000000000000000D8 /* DashboardQueryBenchmark.swift */,
 				B00000000000000000000030 /* SessionQueryServiceTests.swift */,
 				B00000000000000000000032 /* DashboardStoreTests.swift */,
 				B000000000000000000000D6 /* UsageSourcesTests.swift */,
-				B00000000000000000000041 /* UsageReminderTests.swift */,
 				B00000000000000000000043 /* AppUpdateServiceTests.swift */,
 				B00000000000000000000054 /* AppIdentityMigrationTests.swift */,
+				B000000000000000000000E1 /* GLMQuotaReaderTests.swift */,
+				B000000000000000000000EC /* DeepSeekBalanceTests.swift */,
+				B000000000000000000000E2 /* GLMQuotaSourceTests.swift */,
+				B000000000000000007ABC03 /* LocalModelUsageTests.swift */,
+				B000000000000000007ABC07 /* LocalModelReplyTraceTests.swift */,
 			);
 			name = Tests;
 			sourceTree = "<group>";
@@ -568,6 +634,7 @@
 				A00000000000000000000003 /* DashboardSnapshot.swift in Sources */,
 				A00000000000000000000004 /* TokenFormatter.swift in Sources */,
 				A00000000000000000000006 /* DesignSystem.swift in Sources */,
+				AEC40C5814C366BA3F5D3501 /* AgentVistaScrollView.swift in Sources */,
 				A00000000000000000000007 /* MenuBarPopoverView.swift in Sources */,
 				A00000000000000000000008 /* DashboardView.swift in Sources */,
 				D40000000000000000000030 /* DashboardAnalyticsPanel.swift in Sources */,
@@ -589,8 +656,6 @@
 				A00000000000000000000051 /* TodayTaskPanel.swift in Sources */,
 				A00000000000000000000047 /* ModelUsagePanel.swift in Sources */,
 				A00000000000000000000046 /* ModelPricing.swift in Sources */,
-				A00000000000000000000039 /* UsageReminder.swift in Sources */,
-				A00000000000000000000040 /* UsageReminderController.swift in Sources */,
 				A00000000000000000000042 /* AppUpdateService.swift in Sources */,
 				A00000000000000000000009 /* SettingsView.swift in Sources */,
 				A00000000000000000000013 /* CodexEventModels.swift in Sources */,
@@ -665,9 +730,27 @@
 				A000000000000000000000DA /* DashboardRefreshCoordinator.swift in Sources */,
 				A000000000000000000000DB /* DashboardPublicationPolicy.swift in Sources */,
 				A00000000000000000000033 /* AppPreferences.swift in Sources */,
+				A000000000000000000000E9 /* QuotaDisplayPreferences.swift in Sources */,
+				A000000000000000000000ED /* ServicePricing.swift in Sources */,
 				A00000000000000000000053 /* AppIdentityMigration.swift in Sources */,
 				A00000000000000000000035 /* StatusItemController.swift in Sources */,
 				A00000000000000000000052 /* NotchSummaryController.swift in Sources */,
+				A000000000000000000000DC /* QuotaObservingSource.swift in Sources */,
+				A000000000000000000000DD /* GLMQuotaReader.swift in Sources */,
+				A000000000000000000000EB /* DeepSeekBalance.swift in Sources */,
+				A000000000000000000000EA /* AccountAPI.swift in Sources */,
+				A000000000000000000000DE /* AccountObservationSource.swift in Sources */,
+				A000000000000000007ABC02 /* LocalModelUsageReader.swift in Sources */,
+				A000000000000000007ABC04 /* LocalModelReplyTraceReader.swift in Sources */,
+				A000000000000000007ABC05 /* LocalJSONTrace.swift in Sources */,
+				A000000000000000007ABC06 /* LocalZCodeTrace.swift in Sources */,
+				A000000000000000007ABC08 /* LocalTaskTitles.swift in Sources */,
+				A000000000000000007ABC09 /* CodexPlanList.swift in Sources */,
+				A000000000000000007ABC01 /* LocalModelUsageImporter.swift in Sources */,
+				A000000000000000000000DF /* AccountCredentialStore.swift in Sources */,
+				A000000000000000000000E0 /* ChannelAutomaticRefreshToggle.swift in Sources */,
+				A000000000000000000000F9 /* AccountCredentialEditor.swift in Sources */,
+				A000000000000000000000EE /* ServicePricingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -685,15 +768,20 @@
 				A00000000000000000000022 /* IncrementalJSONLReaderTests.swift in Sources */,
 				A000000000000000000000A3 /* AntigravityImporterTests.swift in Sources */,
 				A000000000000000000000A6 /* QuotaDisplayPreferencesTests.swift in Sources */,
+				AEC40C5814C366BA3F5D3502 /* AgentVistaScrollViewTests.swift in Sources */,
 				A00000000000000000000026 /* CodexImporterTests.swift in Sources */,
 				A00000000000000000000029 /* DashboardQueryServiceTests.swift in Sources */,
 				A000000000000000000000D8 /* DashboardQueryBenchmark.swift in Sources */,
 				A00000000000000000000030 /* SessionQueryServiceTests.swift in Sources */,
 				A00000000000000000000032 /* DashboardStoreTests.swift in Sources */,
 				A000000000000000000000D6 /* UsageSourcesTests.swift in Sources */,
-				A00000000000000000000041 /* UsageReminderTests.swift in Sources */,
 				A00000000000000000000043 /* AppUpdateServiceTests.swift in Sources */,
 				A00000000000000000000054 /* AppIdentityMigrationTests.swift in Sources */,
+				A000000000000000000000E1 /* GLMQuotaReaderTests.swift in Sources */,
+				A000000000000000000000EC /* DeepSeekBalanceTests.swift in Sources */,
+				A000000000000000000000E2 /* GLMQuotaSourceTests.swift in Sources */,
+				A000000000000000007ABC03 /* LocalModelUsageTests.swift in Sources */,
+				A000000000000000007ABC07 /* LocalModelReplyTraceTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -7,7 +7,7 @@ struct ReplyTraceContentLoader: View {
     @State private var reload = 0
 
     var body: some View {
-        ScrollView {
+        AgentVistaScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(node.name).font(.system(size: 15, weight: .semibold))
                 if let content {

@@ -7,8 +7,13 @@ enum PlanKind: String, Codable, Sendable {
     case proMax
     case businessStandard
     case businessPremium
+    case businessUsage
     case enterprise
-    case edu
+    case enterpriseAutomation
+    case enterpriseUsage
+    case edu, eduPlus, eduPro
+    case research, researchPlus
+    case glm, deepSeek
     case antigravityLocalBudget
 
     var displayName: String {
@@ -21,8 +26,17 @@ enum PlanKind: String, Codable, Sendable {
         case .proMax: "Pro 500"
         case .businessStandard: "Business Standard"
         case .businessPremium: "Business Premium"
+        case .businessUsage: "Business 按量计费"
         case .enterprise: "Enterprise"
+        case .enterpriseAutomation: "Enterprise 自动化"
+        case .enterpriseUsage: "Enterprise 按量计费"
         case .edu: "Edu"
+        case .eduPlus: "Edu Plus"
+        case .eduPro: "Edu Pro"
+        case .research: "Academic Researchers"
+        case .researchPlus: "Academic Researchers Plus"
+        case .glm: "GLM"
+        case .deepSeek: "DeepSeek"
         case .antigravityLocalBudget: "Antigravity"
         }
     }

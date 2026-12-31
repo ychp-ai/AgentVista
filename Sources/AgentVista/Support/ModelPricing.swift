@@ -221,27 +221,38 @@ enum ModelPricingCatalog {
             longContextOutputMultiplier: nil,
             cacheWriteMultiplier: nil
         ),
-        gemini("gemini-4-carbon", input: 4, cached: 0.20, output: 20),
-        gemini("gemini-4-neon", input: 3, cached: 0.15, output: 15),
-        gemini("gemini-4-hydrogen", input: 1.5, cached: 0.075, output: 7.5),
+        textRule("gemini-4-carbon", input: 4, cached: 0.20, output: 20),
+        textRule("gemini-4-neon", input: 3, cached: 0.15, output: 15),
+        textRule("gemini-4-hydrogen", input: 1.5, cached: 0.075, output: 7.5),
         // Gemini Developer API rate as published on 2026-12-19, including the
         // temporary rate through 2026-12-31. The catalog re-prices historical totals.
-        gemini("gemini-3.8-flash", input: 0.75, cached: 0.075, output: 3.75),
-        gemini("gemini-3.1-pro-preview", input: 2, cached: 0.20, output: 12),
-        gemini("gemini-3.1-flash-lite", input: 0.25, cached: 0.025, output: 1.5),
-        gemini("gemini-3-flash-preview", input: 0.5, cached: 0.05, output: 3),
+        textRule("gemini-3.8-flash", input: 0.75, cached: 0.075, output: 3.75),
+        textRule("gemini-3.1-pro-preview", input: 2, cached: 0.20, output: 12),
+        textRule("gemini-3.1-flash-lite", input: 0.25, cached: 0.025, output: 1.5),
+        textRule("gemini-3-flash-preview", input: 0.5, cached: 0.05, output: 3),
         // Vertex AI published text rates for legacy 2.5 models.
-        gemini("gemini-2.5-pro", input: 1.25, cached: 0.125, output: 10),
-        gemini("gemini-2.5-flash", input: 0.30, cached: 0.03, output: 2.5),
-        gemini("gemini-2.5-flash-lite", input: 0.10, cached: 0.01, output: 0.40)
+        textRule("gemini-2.5-pro", input: 1.25, cached: 0.125, output: 10),
+        textRule("gemini-2.5-flash", input: 0.30, cached: 0.03, output: 2.5),
+        textRule("gemini-2.5-flash-lite", input: 0.10, cached: 0.01, output: 0.40)
     ]
 
     private static let regularRules: [ModelPricingRule] = introductoryRules.map { rule in
         rule.modelID == "gemini-3.8-flash"
-            ? gemini("gemini-3.8-flash", input: 1.5, cached: 0.15, output: 7.5)
+            ? textRule("gemini-3.8-flash", input: 1.5, cached: 0.15, output: 7.5)
             : rule
     }
     private static let gemini38PriceChange = Date(timeIntervalSince1970: 1_798_761_600) // 2027-01-01 UTC
+
+    // Dashboard totals are aggregated across billing periods, so use the peak
+    // USD rate as a labelled reference for DeepSeek, never as an account charge.
+    private static let localModelRules: [ModelPricingRule] = {
+        let rows = SubscriptionService.glm.prices(in: .usd)
+            + SubscriptionService.deepSeek.prices(in: .usd).filter { $0.model.hasSuffix(" · 高峰") }
+        return rows.map { row in
+            let id = row.model.components(separatedBy: " · ")[0].lowercased()
+            return textRule(id, input: row.input, cached: row.cached, output: row.output)
+        }
+    }()
 
     static var publishedRules: [ModelPricingRule] { rules(asOf: Date()) }
 
@@ -252,7 +263,9 @@ enum ModelPricingCatalog {
     }
 
     static func usesReferencePricing(for modelID: String) -> Bool {
-        explicitRule(for: modelID, in: introductoryRules) == nil
+        let id = normalized(modelID)
+        if id.hasPrefix("deepseek-") { return true }
+        return explicitRule(for: modelID, in: introductoryRules) == nil
     }
 
     private static func rules(asOf date: Date) -> [ModelPricingRule] {
@@ -270,6 +283,9 @@ enum ModelPricingCatalog {
                 break
             }
         }
+        if normalizedID.hasPrefix("glm-") || normalizedID.hasPrefix("deepseek-") {
+            return localModelRules.first { $0.modelID == normalizedID }
+        }
         return rules.first { $0.modelID == normalizedID }
     }
 
@@ -277,7 +293,7 @@ enum ModelPricingCatalog {
         modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private static func gemini(_ id: String, input: Double, cached: Double, output: Double) -> ModelPricingRule {
+    private static func textRule(_ id: String, input: Double, cached: Double, output: Double) -> ModelPricingRule {
         ModelPricingRule(modelID: id, inputPerMillionUSD: input, cachedInputPerMillionUSD: cached,
                          outputPerMillionUSD: output, longContextThresholdTokens: nil,
                          longContextInputMultiplier: nil, longContextOutputMultiplier: nil,
@@ -299,8 +315,8 @@ enum ModelCostFormatter {
         return approximate ? "≈" + formatted : formatted
     }
 
-    static func rate(_ value: Double) -> String {
-        let formatted = String(format: "$%.3f", value)
+    static func rate(_ value: Double, symbol: String = "$") -> String {
+        let formatted = symbol + String(format: "%.3f", value)
         return formatted.hasSuffix("0") ? String(formatted.dropLast()) : formatted
     }
 }

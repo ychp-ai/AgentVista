@@ -13,24 +13,25 @@ actor DashboardReader {
     func prepare(
         now: Date, calendar: Calendar, usageCalendar: Calendar, firstSubscriptionDate: Date?,
         channel: UsageChannel,
-        quota: (quotas: [QuotaSnapshot], planInference: AntigravityPlanInference?),
-        metadata: UsageThreadMetadata, status: DashboardSourceStatus, antigravityEnabled: Bool
+        quota: [QuotaSnapshot], deepSeekBalance: DeepSeekBalance? = nil, antigravityPlanInference: AntigravityPlanInference?,
+        metadata: UsageThreadMetadata, status: DashboardSourceStatus, enabledProviders: Set<UsageProvider>
     ) throws -> DashboardReadSnapshot {
         try Task.checkCancellation()
         return try store.inReadSnapshot {
             if channel.providers.contains(.codex), try store.hasPendingForkReconciliation() {
                 throw LiveDashboardDataError.pendingForkReconciliation
             }
-            let query = try service.prepare(
+            var query = try service.prepare(
                 now: now, calendar: calendar, usageCalendar: usageCalendar,
                 firstSubscriptionDate: firstSubscriptionDate, channel: channel,
-                antigravityQuotas: quota.quotas, antigravityPlanInference: quota.planInference,
+                liveQuotas: quota, antigravityPlanInference: antigravityPlanInference,
                 metadata: metadata
             )
+            query.deepSeekBalance = deepSeekBalance
             try Task.checkCancellation()
             return try DashboardReadSnapshot(
-                query: query, facts: store.sourceFacts(), kinds: store.antigravitySessionKinds(),
-                status: status, antigravityEnabled: antigravityEnabled
+                query: query, facts: store.sourceFacts(), kinds: store.sessionKindsByProvider(),
+                status: status, enabledProviders: enabledProviders
             )
         }
     }
@@ -43,9 +44,11 @@ struct DashboardReadSnapshot: Sendable {
 
     let query: PreparedDashboardQuery
     let facts: StoredSourceFacts
-    let kinds: Set<UsageSourceKind>
+    /// Session source kinds for every provider whose health is not persisted per file.
+    let kinds: [UsageProvider: Set<UsageSourceKind>]
     let status: DashboardSourceStatus
-    let antigravityEnabled: Bool
+    /// Providers whose collection preference is on, regardless of whether any data exists yet.
+    let enabledProviders: Set<UsageProvider>
 
     #if compiler(>=6.2)
     @concurrent
@@ -54,8 +57,8 @@ struct DashboardReadSnapshot: Sendable {
         let snapshot = try query.channelSnapshot(for: provider, reuseRankings: true)
         try Task.checkCancellation()
         return try status.result(
-            for: snapshot, facts: facts, agyKinds: kinds, importResults: [:],
-            antigravityEnabled: antigravityEnabled
+            for: snapshot, facts: facts, kindsByProvider: kinds, importResults: [:],
+            enabledProviders: enabledProviders
         )
     }
 
@@ -83,8 +86,8 @@ struct DashboardReadSnapshot: Sendable {
             let snapshot = try await analyze(query)
             try Task.checkCancellation()
             let result = try status.result(
-                for: snapshot, facts: facts, agyKinds: kinds,
-                importResults: importResults, antigravityEnabled: antigravityEnabled
+                for: snapshot, facts: facts, kindsByProvider: kinds,
+                importResults: importResults, enabledProviders: enabledProviders
             )
             return InitialDashboardData(aggregate: result, channels: channels)
         } catch {

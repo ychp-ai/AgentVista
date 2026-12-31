@@ -61,6 +61,21 @@ final class UsageSourcesTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
     }
 
+    func testRetiredChannelDoesNotParticipateInUsageSelection() throws {
+        let suite = "UsageSelection-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "usage.channels.pi")
+        XCTAssertEqual(UsageChannel.persisted(from: defaults), .all)
+        defaults.set(false, forKey: AppPreferenceKeys.usageChannel(.antigravity))
+        XCTAssertEqual(UsageChannel.persisted(from: defaults), .codex)
+        defaults.set(true, forKey: "usage.channels.pi")
+        defaults.set(false, forKey: AppPreferenceKeys.usageChannel(.codex))
+        XCTAssertEqual(UsageChannel.persisted(from: defaults), .noneSelected)
+        UsageChannel.deepSeek.save(to: defaults)
+        XCTAssertEqual(UsageChannel.persisted(from: defaults), .deepSeek)
+    }
+
     func testProviderIdentityPreservesExistingThreadIDsAndChannelSelection() {
         XCTAssertEqual(UsageProvider.codex.threadID(for: "thread"), "thread")
         XCTAssertEqual(UsageProvider.antigravity.threadID(for: "thread"), "agy:thread")

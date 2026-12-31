@@ -1,17 +1,7 @@
 import SwiftUI
 
-private struct DashboardQuotaContentHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 struct DashboardQuotaSection: View {
     let display: DashboardQuotaPresentation
-    @State private var showsAllQuotas = false
-    @State private var allQuotaContentHeight: CGFloat = 0
 
     private var visibleQuotas: [QuotaSnapshot] { display.visibleQuotas }
     private var quotaGroups: [DashboardQuotaGroup] { display.groups }
@@ -19,27 +9,27 @@ struct DashboardQuotaSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Label("额度使用", systemImage: "gauge.with.dots.needle.50percent")
+                Label(display.balance == nil ? "额度使用" : "额度与余额", systemImage: "gauge.with.dots.needle.50percent")
                     .font(AgentVistaTheme.headingFont(size: 14))
                     .foregroundStyle(AgentVistaTheme.dashboardPrimaryText)
 
                 Spacer(minLength: 8)
 
-                if display.showsIdentity {
-                    quotaIdentityBadge
+                if display.showsIdentity, let group = quotaGroups.first {
+                    quotaIdentityBadge(group.provider)
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("额度使用")
+            .accessibilityLabel(display.balance == nil ? "额度使用" : "额度与余额")
 
-            if visibleQuotas.isEmpty {
-                ContentUnavailableView(
-                    display.unavailableText,
-                    systemImage: "chart.donut"
-                )
-                .foregroundStyle(AgentVistaTheme.dashboardMutedText)
-            } else if quotaGroups.count > 1 || quotaGroups.first?.itemCount != 1 {
-                quotaGroupsOverview
+            if display.cards.count > 1 || (quotaGroups.first?.itemCount ?? 0) > 1 {
+                quotaList
+            } else if let balance = display.balance {
+                DeepSeekBalanceRow(balance: balance)
+                    .frame(maxHeight: .infinity)
+            } else if visibleQuotas.isEmpty {
+                ContentUnavailableView(display.unavailableText, systemImage: "chart.donut")
+                    .foregroundStyle(AgentVistaTheme.dashboardMutedText)
             } else if AgentVistaTheme.isInk {
                 VStack(spacing: 8) {
                     ForEach(visibleQuotas) { quota in
@@ -85,54 +75,42 @@ struct DashboardQuotaSection: View {
         }
     }
 
-    private var quotaGroupsOverview: some View {
-        let maxItems = quotaGroups.map(\.itemCount).max() ?? 0
-        return ViewThatFits(in: .vertical) {
-            quotaGroupList(quotaGroups)
-
-            if maxItems > 2 {
-                quotaGroupList(quotaGroups.map { $0.limited(to: 2) }, showsMore: true)
-            }
-            if maxItems > 1 {
-                quotaGroupList(quotaGroups.map { $0.limited(to: 1) }, showsMore: true)
-            }
-
-            // Keep the entry point available even at unusually large text sizes.
+    private var quotaList: some View {
+        AgentVistaScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(quotaGroups) { group in
-                    quotaGroupHeader(group.provider)
+                ForEach(display.cards) { card in
+                    quotaCard(card).modifier(QuotaGroupStyle())
                 }
-                moreQuotasButton
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func quotaGroupList(_ groups: [DashboardQuotaGroup], showsMore: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            quotaGroupCards(groups)
-            if showsMore {
-                moreQuotasButton
+    @ViewBuilder
+    private func quotaCard(_ card: DashboardQuotaCard) -> some View {
+        switch card {
+        case .group(let group):
+            VStack(alignment: .leading, spacing: 7) {
+                quotaGroupHeader(group.provider)
+                ForEach(group.quotas) { quota in
+                    quotaProgressRow(quota)
+                }
+                if let unavailableText = group.unavailableText {
+                    Text(unavailableText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(AgentVistaTheme.dashboardMutedText)
+                }
             }
+        case .balance(let balance):
+            DeepSeekBalanceRow(balance: balance)
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func quotaGroupCards(_ groups: [DashboardQuotaGroup]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(groups) { group in
-                VStack(alignment: .leading, spacing: 7) {
-                    quotaGroupHeader(group.provider)
-                    ForEach(group.quotas) { quota in
-                        quotaProgressRow(quota)
-                    }
-                    if let unavailableText = group.unavailableText {
-                        Text(unavailableText)
-                            .font(.system(size: 10))
-                            .foregroundStyle(AgentVistaTheme.dashboardMutedText)
-                    }
-                }
+    private struct QuotaGroupStyle: ViewModifier {
+        func body(content: Content) -> some View {
+            content
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
                 .background(AgentVistaTheme.dashboardControlBackground.opacity(0.45),
@@ -141,26 +119,14 @@ struct DashboardQuotaSection: View {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .stroke(AgentVistaTheme.dashboardBorder.opacity(0.7), lineWidth: 0.7)
                 }
-            }
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func quotaGroupHeader(_ provider: UsageProvider) -> some View {
+    private func quotaGroupHeader(_ provider: QuotaProvider) -> some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let title = display.title(for: provider, at: context.date)
             HStack(spacing: 6) {
-                if provider == .codex {
-                    Image("CodexIcon")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 16, height: 16)
-                        .accessibilityHidden(true)
-                } else {
-                    Image(systemName: "sparkles")
-                        .frame(width: 16, height: 16)
-                        .accessibilityHidden(true)
-                }
+                SubscriptionServiceIcon(service: .init(provider: provider), size: 16)
                 Text(title)
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
@@ -172,80 +138,11 @@ struct DashboardQuotaSection: View {
         }
     }
 
-    private var moreQuotasButton: some View {
-        Button {
-            showsAllQuotas.toggle()
-        } label: {
-            HStack(spacing: 4) {
-                Text("更多")
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-            }
-            .font(.system(size: 11, weight: .semibold))
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(AgentVistaTheme.dashboardAccent)
-        .accessibilityLabel("查看全部渠道额度")
-        .popover(isPresented: $showsAllQuotas, arrowEdge: .trailing) {
-            allQuotasPopover
-        }
-    }
-
-    private var allQuotasPopover: some View {
-        let screenHeight = NSScreen.main?.visibleFrame.height ?? 700
-        let maxContentHeight = min(420, max(180, screenHeight - 180))
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("全部渠道额度")
-                    .font(AgentVistaTheme.headingFont(size: 14))
-                Spacer()
-                Button {
-                    showsAllQuotas = false
-                } label: {
-                    Image(systemName: "xmark")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(AgentVistaTheme.dashboardMutedText)
-                .accessibilityLabel("关闭额度详情")
-            }
-            Divider()
-            ScrollView(.vertical) {
-                quotaGroupCards(quotaGroups)
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear.preference(key: DashboardQuotaContentHeightKey.self, value: geometry.size.height)
-                        }
-                    }
-            }
-            .frame(height: min(allQuotaContentHeight > 0 ? allQuotaContentHeight : 180, maxContentHeight))
-            .onPreferenceChange(DashboardQuotaContentHeightKey.self) { height in
-                if abs(allQuotaContentHeight - height) > 0.5 {
-                    allQuotaContentHeight = height
-                }
-            }
-        }
-        .padding(14)
-        .frame(width: 340)
-        .foregroundStyle(AgentVistaTheme.dashboardPrimaryText)
-        .background(AgentVistaTheme.dashboardSurfaceStrong)
-    }
-
-    private var quotaIdentityBadge: some View {
+    private func quotaIdentityBadge(_ provider: QuotaProvider) -> some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let identity = display.identity(at: context.date)
             HStack(spacing: 6) {
-                if visibleQuotas.contains(where: { $0.provider == .codex }) {
-                    Image("CodexIcon")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 18, height: 18)
-                        .accessibilityHidden(true)
-                } else {
-                    Image(systemName: "sparkles")
-                        .accessibilityHidden(true)
-                }
+                SubscriptionServiceIcon(service: .init(provider: provider))
 
                 Circle()
                     .fill(Color.green)
@@ -342,13 +239,29 @@ struct DashboardQuotaSection: View {
     }
 
     private func quotaCenterLabel(_ quota: QuotaSnapshot) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(quota.compactTitle)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(quota.dashboardColor)
-            Text("\(quota.remainingPercent)%")
-                .font(AgentVistaTheme.metricFont(size: 24))
-                .monospacedDigit()
+        Group {
+            if quota.provider == .codex {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(quota.compactTitle)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(quota.dashboardColor)
+                    Text("\(quota.remainingPercent)%")
+                        .font(AgentVistaTheme.metricFont(size: 24))
+                        .monospacedDigit()
+                }
+            } else {
+                VStack(spacing: 1) {
+                    Text(quota.compactTitle)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(quota.dashboardColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                    Text("\(quota.remainingPercent)%")
+                        .font(AgentVistaTheme.metricFont(size: 22))
+                        .monospacedDigit()
+                }
+                .frame(maxWidth: 88)
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(quota.remainingLabel)
@@ -467,29 +380,91 @@ struct DashboardCompactQuotas: View {
     let display: DashboardQuotaPresentation
 
     var body: some View {
-        let visibleQuotas = display.visibleQuotas
-        ScrollView(.horizontal, showsIndicators: false) {
+        AgentVistaScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 14) {
-                if visibleQuotas.isEmpty {
+                if display.cards.isEmpty {
                     Text(display.unavailableText).foregroundStyle(AgentVistaTheme.dashboardMutedText)
-                }
-                ForEach(visibleQuotas) { quota in
-                    HStack(spacing: 6) {
-                        Text("\(quota.compactTitle) · \(quota.remainingPercent)%")
-                            .font(AgentVistaTheme.metricFont(size: 16))
-                            .foregroundStyle(quota.dashboardColor)
-                        Text("\(quota.resetText)\(quota.resetAction)")
-                            .foregroundStyle(AgentVistaTheme.dashboardMutedText)
+                } else {
+                    ForEach(display.cards) { card in
+                        switch card {
+                        case .balance(let balance):
+                            Text("DeepSeek · \(balance.formatted)")
+                                .font(AgentVistaTheme.metricFont(size: 16))
+                                .foregroundStyle(AgentVistaTheme.dashboardAccentSecondary)
+                                .help(balance.detail)
+                        case .group(let group):
+                            ForEach(group.quotas) { quota in
+                                compactQuota(quota)
+                            }
+                            if let missing = group.unavailableText {
+                                Text(compactMissingText(missing, for: group.provider))
+                                    .foregroundStyle(AgentVistaTheme.dashboardMutedText)
+                            }
+                        }
                     }
-                    .monospacedDigit()
-                    .help(quota.sourceObservationDescription() ?? "本地观测额度")
-                    .accessibilityElement(children: .combine)
-                }
-                if !visibleQuotas.isEmpty, let missingAntigravityWeeklyText = display.missingWeeklyText {
-                    Text(missingAntigravityWeeklyText)
-                        .foregroundStyle(AgentVistaTheme.dashboardMutedText)
                 }
             }
         }
+    }
+
+    private func compactMissingText(_ text: String, for provider: QuotaProvider) -> String {
+        switch provider {
+        case .codex: "Codex \(text)"
+        case .antigravity: "AGY \(text)"
+        case .glm: text
+        }
+    }
+
+    private func compactQuota(_ quota: QuotaSnapshot) -> some View {
+        HStack(spacing: 6) {
+            Text("\(quota.compactTitle) · \(quota.remainingPercent)%")
+                .font(AgentVistaTheme.metricFont(size: 16))
+                .foregroundStyle(quota.dashboardColor)
+            Text("\(quota.resetText)\(quota.resetAction)")
+                .foregroundStyle(AgentVistaTheme.dashboardMutedText)
+        }
+        .monospacedDigit()
+        .help(quota.sourceObservationDescription() ?? "本地观测额度")
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct DeepSeekBalanceRow: View {
+    let balance: DeepSeekBalance
+
+    private var title: some View {
+        HStack(spacing: 6) {
+            SubscriptionServiceIcon(service: .deepSeek)
+            Text("DeepSeek")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    title.fixedSize()
+                    Spacer(minLength: 6)
+                    amount.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    title
+                    amount
+                }
+            }
+            .font(AgentVistaTheme.headingFont(size: 12))
+            Text(balance.detail)
+                .font(.caption2)
+                .foregroundStyle(AgentVistaTheme.dashboardMutedText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var amount: some View {
+        Text(balance.formatted)
+            .font(AgentVistaTheme.metricFont(size: 16))
+            .monospacedDigit()
+            .foregroundStyle(AgentVistaTheme.dashboardAccentSecondary)
     }
 }

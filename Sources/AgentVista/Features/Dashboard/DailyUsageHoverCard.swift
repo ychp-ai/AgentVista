@@ -11,7 +11,7 @@ struct DailyUsageHoverCard: View {
     var body: some View {
         // Keep the native popover size stable. Content-driven resizing enters
         // AppKit's animated window layout, which can crash during disclosure updates.
-        ScrollView(.vertical) {
+        AgentVistaScrollView(.vertical) {
             cardContent
         }
         .scrollIndicators(.visible)

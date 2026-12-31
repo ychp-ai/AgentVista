@@ -2,6 +2,8 @@ import Foundation
 
 enum SourceHealth: String, Sendable {
     case connected
+    case installed
+    case queryFailed
     case missing
     case degraded
     case unsupported
@@ -12,11 +14,18 @@ struct SourceSummary: Sendable {
     let desktop: SourceHealth
     let index: SourceHealth
     let lastSuccessfulRefresh: Date?
+    var codexLastSuccessfulRefresh: Date?
+    var antigravityLastSuccessfulRefresh: Date?
     var antigravity: SourceHealth = .missing
     var antigravityIDE: SourceHealth = .missing
+    /// Installation and local records are independent of the most recent online response.
+    var antigravityCLISessions: SourceHealth = .missing
     var antigravityCLI: SourceHealth = .missing
     var antigravityOrca: SourceHealth = .missing
     var antigravityEnabled: Bool = false
+    var modelSources: Set<UsageSourceKind> = []
+    var modelLastRefresh: [UsageProvider: Date] = [:]
+    var failedModelProviders: Set<UsageProvider> = []
 }
 
 enum DashboardDataResult: Sendable {
@@ -48,9 +57,9 @@ protocol DashboardDataClient: Sendable {
     func loadCached() async throws -> DashboardDataResult
     func loadCached(channel: UsageChannel) async throws -> DashboardDataResult
     func refreshEarlySources(scope: ImportScope) async throws -> DashboardDataResult?
-    func updateQuotaObservations() async throws -> Bool
+    func updateQuotaObservations(in scope: DashboardRefreshScope) async throws -> Bool
     func refreshUsage() async throws -> DashboardDataResult
-    func refreshForDisplay() async throws -> DashboardUpdate
+    func refreshForDisplay(in scope: DashboardRefreshScope) async throws -> DashboardUpdate
     func backfillHistory() async throws -> DashboardDataResult
     func rebuildFromLocalData(
         progress: @escaping ImportProgressHandler
@@ -61,7 +70,7 @@ extension DashboardDataClient {
     var displayDate: Date { cacheContext.now }
     var cacheContext: DashboardCacheContext { DashboardCacheContext() }
 
-    func refreshForDisplay() async throws -> DashboardUpdate {
+    func refreshForDisplay(in scope: DashboardRefreshScope) async throws -> DashboardUpdate {
         // Clients without source diagnostics retain one confirmation for partial reads.
         DashboardUpdate(aggregate: try await refreshUsage(), shouldConfirmPartialRead: true)
     }
@@ -76,7 +85,7 @@ extension DashboardDataClient {
     }
 
     func refreshEarlySources(scope: ImportScope) async throws -> DashboardDataResult? { nil }
-    func updateQuotaObservations() async throws -> Bool { false }
+    func updateQuotaObservations(in scope: DashboardRefreshScope) async throws -> Bool { false }
 
     func rebuildFromLocalData() async throws -> DashboardDataResult {
         try await rebuildFromLocalData(progress: { _ in })

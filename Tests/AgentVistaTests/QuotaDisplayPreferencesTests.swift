@@ -5,6 +5,69 @@ import XCTest
 @testable import AgentVista
 
 final class QuotaDisplayPreferencesTests: XCTestCase {
+    @MainActor
+    func testServiceIconsAndProviderMappings() throws {
+        XCTAssertEqual(SubscriptionService(account: .glm), SubscriptionService(provider: .glm))
+        XCTAssertEqual(SubscriptionService(account: .deepSeek), .deepSeek)
+        for provider in QuotaProvider.allCases {
+            XCTAssertEqual(SubscriptionService(provider: provider).options.first?.provider, provider)
+        }
+        for name in ["CodexIcon", "AntigravityIcon", "GLMIcon", "DeepSeekIcon"] {
+            let image = try XCTUnwrap(NSImage(named: name), "Missing service icon: \(name)")
+            XCTAssertTrue(image.isValid)
+            XCTAssertFalse(image.isTemplate)
+        }
+    }
+
+    func testEachServiceOwnsItsDisplayRowsAndPricing() throws {
+        XCTAssertEqual(SubscriptionService.allCases.map(\.title), ["Codex", "Antigravity", "GLM Coding Plan", "DeepSeek"])
+        XCTAssertEqual(SubscriptionService.allCases.flatMap(\.options), QuotaDisplayOption.allCases)
+        for service in SubscriptionService.allCases {
+            for currency in service.currencies {
+                let rows = service.prices(in: currency)
+                XCTAssertFalse(rows.isEmpty)
+                XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+                let prefix = switch service {
+                case .codex: "gpt-"
+                case .antigravity: "gemini-"
+                case .glm: "GLM-"
+                case .deepSeek: "deepseek-"
+                }
+                XCTAssertTrue(rows.allSatisfy { $0.model.hasPrefix(prefix) })
+                XCTAssertEqual(service.pricingURL(for: currency).scheme, "https")
+            }
+        }
+    }
+
+    func testPublishedPricesMatchDashboardIncludingGeminiChangeAndSparkReference() throws {
+        let codex = SubscriptionService.codex.prices(in: .usd)
+        let agy = SubscriptionService.antigravity.prices(in: .usd)
+        XCTAssertEqual(Set((codex + agy).map(\.id)), Set(ModelPricingCatalog.listedModelIDs))
+        XCTAssertEqual(codex.filter(\.approximate).map(\.id), ["gpt-5.3-codex-spark"])
+        XCTAssertTrue(SubscriptionService.codex.prices(in: .cny).isEmpty)
+        for date in [Date(timeIntervalSince1970: 1_798_761_599), Date(timeIntervalSince1970: 1_798_761_600)] {
+            for service in [SubscriptionService.codex, .antigravity] {
+                for row in service.prices(in: .usd, asOf: date) {
+                    let rule = try XCTUnwrap(ModelPricingCatalog.rule(for: row.model, asOf: date))
+                    XCTAssertEqual(row.input, rule.inputPerMillionUSD)
+                    XCTAssertEqual(row.cached, rule.cachedInputPerMillionUSD)
+                    XCTAssertEqual(row.output, rule.outputPerMillionUSD)
+                }
+            }
+        }
+    }
+
+    func testRegionalRatesUseIndependentTablesAndKeepSubCentPrecision() {
+        XCTAssertEqual(SubscriptionService.glm.prices(in: .cny).first?.input, 8)
+        XCTAssertEqual(SubscriptionService.glm.prices(in: .usd).first?.input, 1.4)
+        XCTAssertEqual(SubscriptionService.glm.pricingURL(for: .cny).host, "docs.bigmodel.cn")
+        XCTAssertEqual(SubscriptionService.glm.pricingURL(for: .usd).host, "docs.z.ai")
+        XCTAssertEqual(SubscriptionService.deepSeek.prices(in: .cny).map(\.output), [4, 8, 13.5, 27])
+        XCTAssertEqual(SubscriptionService.deepSeek.prices(in: .usd).map(\.cached), [0.003, 0.006, 0.022, 0.044])
+        XCTAssertEqual(PricingCurrency.usd.label(for: 0.003, approximate: false), "$0.003")
+        XCTAssertEqual(PricingCurrency.cny.label(for: 0.02, approximate: false), "¥0.02")
+    }
+
     func testCLIQuotaParserReadsIndependentWindowsAndDoesNotInventMissingOnes() {
         let fixture = """
         {"status":"SUCCESS","command":{"data":{"groups":[
@@ -257,35 +320,173 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(MenuBarLabelConfiguration.load(from: defaults), .standard)
+        // Before the split keys are written, the previous global toggles still decide.
         defaults.set(true, forKey: AppPreferenceKeys.showsFiveHourQuota)
         defaults.set(false, forKey: AppPreferenceKeys.showsWeeklyQuota)
         let configuration = MenuBarLabelConfiguration.load(from: defaults)
-        XCTAssertTrue(configuration.showsFiveHour)
-        XCTAssertFalse(configuration.showsWeekly)
+        XCTAssertEqual(configuration.quotaScope, QuotaDisplayScope([.antigravityFiveHour, .glmFiveHour, .deepSeekBalance]))
         XCTAssertTrue(configuration.showsLivePreview)
+
+        // Once a split key is written it wins over the legacy value.
+        defaults.set(false, forKey: "menuBar.quotas.codexWeekly")
+        XCTAssertEqual(MenuBarLabelConfiguration.load(from: defaults).quotaScope[.codexWeekly], false)
+        defaults.set(true, forKey: "menuBar.quotas.codexWeekly")
+        XCTAssertEqual(MenuBarLabelConfiguration.load(from: defaults).quotaScope[.codexWeekly], true)
     }
 
-    func testMenuBarGroupsQuotasBySelectedProviderEvenWhenOneHasNoData() {
-        let quotas = [
-            QuotaSnapshot(id: "agy-gemini-5h", title: "5 小时额度", remaining: 0.6, resetText: "稍后",
-                          provider: .antigravity, window: .fiveHour),
-            QuotaSnapshot(id: "7d", title: "7 天额度", remaining: 0.9, resetText: "稍后"),
-            QuotaSnapshot(id: "agy-gemini-7d", title: "7 天额度", remaining: 0.5, resetText: "稍后",
-                          provider: .antigravity, window: .weekly)
-        ]
+    @MainActor
+    func testEachQuotaToggleWritesOneStableKeyAndLeavesOtherSurfaceAlone() throws {
+        let suite = "QuotaDisplayBindings-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let names = ["codexWeekly", "antigravityFiveHour", "antigravityWeekly", "glmFiveHour", "glmMonthly", "deepSeekBalance"]
+        XCTAssertEqual(QuotaDisplayOption.allCases.map(\.rawValue), names)
+        for surface in QuotaDisplaySurface.allCases {
+            let other: QuotaDisplaySurface = surface == .dashboard ? .menuBar : .dashboard
+            let prefix = surface == .dashboard ? "dashboard.quotas." : "menuBar.quotas."
+            for option in QuotaDisplayOption.allCases {
+                let preferences = QuotaDisplayPreferences(surface, store: defaults)
+                XCTAssertEqual(preferences.wrappedValue, .all)
+                preferences.binding(for: option).wrappedValue = false
+                XCTAssertEqual(defaults.persistentDomain(forName: suite) as? [String: Bool], [prefix + option.rawValue: false])
+                let expected = QuotaDisplayScope(Set(QuotaDisplayOption.allCases).subtracting([option]))
+                XCTAssertEqual(QuotaDisplayScope.load(surface, from: defaults), expected)
+                XCTAssertEqual(QuotaDisplayPreferences(surface, store: defaults).wrappedValue, expected)
+                XCTAssertEqual(QuotaDisplayScope.load(other, from: defaults), .all)
+                XCTAssertEqual(MenuBarLabelConfiguration.load(from: defaults).quotaScope, surface == .menuBar ? expected : .all)
+                defaults.removeObject(forKey: prefix + option.rawValue)
+            }
+        }
+    }
 
-        let both = MenuBarQuotaGroup.groups(channel: .all, quotas: quotas)
-        XCTAssertEqual(both.map(\.provider), [.codex, .antigravity])
-        XCTAssertEqual(both[0].quotas.map(\.id), ["7d"])
-        XCTAssertEqual(both[1].quotas.map(\.id), ["agy-gemini-5h", "agy-gemini-7d"])
+    func testLegacyFallbackAndPartialMigrationKeepMonthlyIndependentOfWeekly() throws {
+        let suite = "QuotaDisplayUpgrade-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: AppPreferenceKeys.showsWeeklyQuota)
+        defaults.set(true, forKey: "dashboard.quotas.piMonthly")
+        defaults.set(true, forKey: "menuBar.quotas.antigravityWeekly")
+        let dashboard = QuotaDisplayScope([.antigravityFiveHour, .glmFiveHour, .glmMonthly, .deepSeekBalance])
+        let menuBar = QuotaDisplayScope([.antigravityFiveHour, .glmFiveHour, .antigravityWeekly, .deepSeekBalance])
+        XCTAssertEqual(QuotaDisplayScope.load(.dashboard, from: defaults), dashboard)
+        XCTAssertEqual(QuotaDisplayScope.load(.menuBar, from: defaults), menuBar)
+        AppIdentityMigration.migrateQuotaScopeDefaults(defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: "dashboard.quotas.glmFiveHour"))
+        defaults.set(true, forKey: AppPreferenceKeys.showsWeeklyQuota)
+        AppIdentityMigration.migrateQuotaScopeDefaults(defaults: defaults)
+        XCTAssertEqual(QuotaDisplayScope.load(.dashboard, from: defaults), dashboard)
+        XCTAssertEqual(MenuBarLabelConfiguration.load(from: defaults).quotaScope, menuBar)
+    }
 
-        let codexOnly = MenuBarQuotaGroup.groups(channel: .codex, quotas: quotas)
-        XCTAssertEqual(codexOnly.map(\.provider), [.codex])
-        XCTAssertEqual(codexOnly[0].quotas.map(\.id), ["7d"])
-        let antigravityOnly = MenuBarQuotaGroup.groups(channel: .antigravity, quotas: [])
-        XCTAssertEqual(antigravityOnly.map(\.provider), [.antigravity])
-        XCTAssertTrue(antigravityOnly[0].quotas.isEmpty)
-        XCTAssertTrue(MenuBarQuotaGroup.groups(channel: .noneSelected, quotas: quotas).isEmpty)
+    @MainActor
+    func testOpenViewsObserveQuotaChangesOnlyForTheirOwnSurface() async throws {
+        let suite = "QuotaDisplayObservation-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var dashboard: QuotaDisplayScope?
+        var menuBar: QuotaDisplayScope?
+        let host = NSHostingView(rootView: VStack {
+            QuotaScopeProbe(preferences: .init(.dashboard, store: defaults)) { dashboard = $0 }
+            QuotaScopeProbe(preferences: .init(.menuBar, store: defaults)) { menuBar = $0 }
+        })
+        func waitForViews(_ ready: () -> Bool) async throws {
+            for _ in 0..<100 {
+                host.layoutSubtreeIfNeeded()
+                _ = host.fittingSize
+                if ready() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("The open views did not receive the updated quota preferences")
+        }
+        try await waitForViews { dashboard == .all && menuBar == .all }
+        let settings = QuotaDisplayPreferences(.menuBar, store: defaults)
+        settings.binding(for: .glmMonthly).wrappedValue = false
+        try await waitForViews { menuBar?[.glmMonthly] == false }
+        XCTAssertEqual(dashboard, .all)
+        XCTAssertEqual(menuBar, MenuBarLabelConfiguration.load(from: defaults).quotaScope)
+        defaults.set(false, forKey: "dashboard.quotas.antigravityFiveHour")
+        try await waitForViews { dashboard?[.antigravityFiveHour] == false }
+        XCTAssertEqual(menuBar?[.antigravityFiveHour], true)
+        XCTAssertEqual(dashboard?[.glmMonthly], true)
+    }
+
+    func testQuotaDisplayScopeMapsProviderWindows() {
+        let codexWeekly = QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.8, resetText: "")
+        let agyFiveHour = QuotaSnapshot(id: "agy-5h", title: "5 小时", remaining: 0.6, resetText: "",
+                                        provider: .antigravity, window: .fiveHour)
+        let agyWeekly = QuotaSnapshot(id: "agy-7d", title: "7 天", remaining: 0.5, resetText: "",
+                                      provider: .antigravity, window: .weekly)
+        let glmFiveHour = QuotaSnapshot(id: "glm-5h", title: "5 小时", remaining: 0.4, resetText: "",
+                                        provider: .glm, window: .fiveHour)
+        let glmMonthly = QuotaSnapshot(id: "glm-monthly", title: "月", remaining: 0.3, resetText: "",
+                                       provider: .glm, window: .monthly)
+        let quotas = [codexWeekly, agyFiveHour, agyWeekly, glmFiveHour, glmMonthly]
+
+        func visible(_ scope: QuotaDisplayScope) -> Set<String> {
+            Set(quotas.filter { scope.includes($0) }.map(\.id))
+        }
+        XCTAssertEqual(visible(.all), Set(quotas.map(\.id)))
+        XCTAssertFalse(QuotaDisplayScope.none.includesAny(in: .all))
+        XCTAssertEqual(visible(QuotaDisplayScope([.codexWeekly, .antigravityWeekly, .glmMonthly])), ["7d", "agy-7d", "glm-monthly"])
+        XCTAssertEqual(visible(QuotaDisplayScope([.antigravityFiveHour, .glmFiveHour])), ["agy-5h", "glm-5h"])
+        // The monthly toggle is independent of the weekly one.
+        XCTAssertEqual(visible(QuotaDisplayScope([.codexWeekly, .antigravityWeekly])), ["7d", "agy-7d"])
+        XCTAssertEqual(visible(QuotaDisplayScope([.glmMonthly])), ["glm-monthly"])
+        XCTAssertEqual(visible(QuotaDisplayScope([.antigravityFiveHour])), ["agy-5h"])
+    }
+
+    @MainActor
+    func testDashboardAndPopoverCardsFollowDashboardSwitchesWhileOpen() async throws {
+        let suite = "PopoverQuotaScope-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let snapshot = DashboardSnapshot(
+            planName: "Pro", updatedText: "", periods: [],
+            quotas: [
+                QuotaSnapshot(id: "7d", title: "7 天", remaining: 0.8, resetText: ""),
+                QuotaSnapshot(id: "agy-7d", title: "7 天", remaining: 0, resetText: "",
+                              provider: .antigravity, window: .weekly),
+                QuotaSnapshot(id: "glm-5h", title: "5 小时", remaining: 0.4, resetText: "",
+                              provider: .glm, window: .fiveHour),
+                QuotaSnapshot(id: "glm-monthly", title: "月", remaining: 0.3, resetText: "",
+                              provider: .glm, window: .monthly)
+            ],
+            deepSeekBalance: DeepSeekBalance(
+                amounts: [.init(currency: "CNY", total: "8.46")], isAvailable: true, observedAt: .now
+            ),
+            models: [], dailyUsage: []
+        )
+        let visible: Set<QuotaDisplayOption> = [.codexWeekly, .antigravityWeekly, .glmMonthly, .deepSeekBalance]
+        for option in QuotaDisplayOption.allCases {
+            defaults.set(visible.contains(option), forKey: QuotaDisplaySurface.dashboard.key(for: option))
+            defaults.set(!visible.contains(option), forKey: QuotaDisplaySurface.menuBar.key(for: option))
+        }
+        var rows: [String]?
+        let host = NSHostingView(rootView: DashboardQuotaCardsProbe(snapshot: snapshot) {
+            rows = $0
+        }.defaultAppStorage(defaults))
+        func waitForRows(_ expected: [String]) async throws {
+            for _ in 0..<100 {
+                host.layoutSubtreeIfNeeded()
+                _ = host.fittingSize
+                if rows == expected { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(rows, expected)
+        }
+
+        try await waitForRows(["7d", "glm-monthly", "DeepSeek", "agy-7d"])
+        XCTAssertFalse(MenuBarLabelConfiguration.load(from: defaults).quotaScope[.deepSeekBalance])
+        defaults.set(false, forKey: "dashboard.quotas.deepSeekBalance")
+        defaults.set(false, forKey: "dashboard.quotas.codexWeekly")
+        try await waitForRows(["glm-monthly", "agy-7d"])
+        defaults.set(true, forKey: "menuBar.quotas.deepSeekBalance")
+        defaults.set(true, forKey: "dashboard.quotas.glmFiveHour")
+        try await waitForRows(["glm-5h", "glm-monthly", "agy-7d"])
+        for option in QuotaDisplayOption.allCases {
+            defaults.set(false, forKey: QuotaDisplaySurface.dashboard.key(for: option))
+        }
+        try await waitForRows([])
     }
 
     func testDashboardQuotaPresentationSharesPreferencesMissingWindowsAndPlanLabels() {
@@ -299,26 +500,48 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
             ],
             models: [], dailyUsage: []
         )
-        func display(_ fiveHour: Bool, _ weekly: Bool) -> DashboardQuotaPresentation {
+        func display(_ scope: QuotaDisplayScope) -> DashboardQuotaPresentation {
             DashboardQuotaPresentation(
-                snapshot: snapshot, showsFiveHour: fiveHour, showsWeekly: weekly, antigravityPlan: .pro
+                snapshot: snapshot, quotaScope: scope, antigravityPlan: .pro
             )
         }
-        let all = display(true, true)
+        let all = display(.all)
         XCTAssertEqual(all.groups.map(\.provider), [.codex, .antigravity])
         XCTAssertEqual(all.missingWeeklyText, "AGY 7d 暂无额度数据")
         XCTAssertFalse(all.showsIdentity)
         XCTAssertEqual(all.title(for: .codex, at: now), "Codex · Plus")
         XCTAssertEqual(all.title(for: .antigravity, at: now),
                        AntigravityPlanPreference.pro.providerLabel("Antigravity", inference: nil, at: now))
-        XCTAssertEqual(display(false, true).visibleQuotas.map(\.id), ["7d"])
-        XCTAssertNil(display(true, false).missingWeeklyText)
-        let hidden = display(false, false)
+        XCTAssertEqual(display(QuotaDisplayScope([.codexWeekly, .antigravityWeekly])).visibleQuotas.map(\.id), ["7d"])
+        XCTAssertNil(display(QuotaDisplayScope([.antigravityFiveHour])).missingWeeklyText)
+        let hidden = display(.none)
         XCTAssertTrue(hidden.visibleQuotas.isEmpty)
         XCTAssertEqual(hidden.unavailableText, "额度显示已关闭")
+
+        let codexOnlySnapshot = DashboardSnapshot(
+            planName: "Plus", updatedText: "", periods: [], quotas: [], models: [], dailyUsage: [], channel: .codex
+        )
+        let codexHidden = DashboardQuotaPresentation(
+            snapshot: codexOnlySnapshot,
+            quotaScope: QuotaDisplayScope([.antigravityFiveHour, .antigravityWeekly, .glmFiveHour, .glmMonthly]),
+            antigravityPlan: .unspecified
+        )
+        XCTAssertEqual(codexHidden.unavailableText, "额度显示已关闭")
+
+        let glmOnlySnapshot = DashboardSnapshot(
+            planName: "Free", updatedText: "", periods: [], quotas: [], models: [], dailyUsage: [], channel: .glm
+        )
+        XCTAssertEqual(
+            DashboardQuotaPresentation(snapshot: glmOnlySnapshot, quotaScope: .all, antigravityPlan: .unspecified, glmEnabled: false).unavailableText,
+            "额度显示已关闭"
+        )
+        XCTAssertEqual(
+            DashboardQuotaPresentation(snapshot: glmOnlySnapshot, quotaScope: .all, antigravityPlan: .unspecified, glmEnabled: true).unavailableText,
+            "暂无 GLM 额度数据"
+        )
     }
 
-    func testDashboardQuotaGroupsPreserveProvidersWindowsAndOverflowDetails() {
+    func testDashboardQuotaListIncludesEveryEnabledWindow() {
         let quotas = [
             QuotaSnapshot(id: "agy-gemini-5h", title: "5 小时", remaining: 0.6, resetText: "稍后",
                           provider: .antigravity, window: .fiveHour, group: "Gemini"),
@@ -332,33 +555,82 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
             planName: "Pro", updatedText: "", periods: [], quotas: quotas, models: [], dailyUsage: []
         )
         let groups = DashboardQuotaGroup.groups(
-            channel: .all, quotas: snapshot.visibleQuotas(showsFiveHour: true, showsWeekly: true), showsWeekly: true
+            channel: .all, quotas: snapshot.visibleQuotas(in: .all), scope: .all
         )
 
         XCTAssertEqual(groups.map(\.provider), [.codex, .antigravity])
         XCTAssertEqual(groups[0].quotas.map(\.id), ["7d"])
         XCTAssertEqual(groups[1].quotas.map(\.id), ["agy-gemini-5h", "agy-3p-7d", "agy-gemini-7d"])
-        XCTAssertEqual(groups[1].limited(to: 2).quotas.map(\.id), ["agy-gemini-5h", "agy-3p-7d"])
-        XCTAssertEqual(groups[1].itemCount, 3, "The full group remains available to the popover")
+        let display = DashboardQuotaPresentation(snapshot: snapshot, quotaScope: .all, antigravityPlan: .free)
+        XCTAssertEqual(display.cards.flatMap(\.windows), ["7d", "agy-gemini-5h", "agy-3p-7d", "agy-gemini-7d"])
 
+        let scope = QuotaDisplayScope([.antigravityWeekly])
         let weeklyOnly = DashboardQuotaGroup.groups(
-            channel: .antigravity, quotas: snapshot.visibleQuotas(showsFiveHour: false, showsWeekly: true), showsWeekly: true
+            channel: .antigravity, quotas: snapshot.visibleQuotas(in: scope), scope: scope
         )
         XCTAssertEqual(weeklyOnly.map(\.provider), [.antigravity])
         XCTAssertEqual(weeklyOnly[0].quotas.map(\.id), ["agy-3p-7d", "agy-gemini-7d"])
-        XCTAssertTrue(DashboardQuotaGroup.groups(channel: .noneSelected, quotas: quotas, showsWeekly: true).isEmpty)
+        XCTAssertTrue(DashboardQuotaGroup.groups(channel: .noneSelected, quotas: quotas, scope: .all).isEmpty)
     }
 
-    func testDashboardQuotaGroupsOmitMissingFiveHourAndRetainMissingWeeklyInDetails() {
+    func testDashboardMovesExhaustedWindowsAfterAllLiveCardsWithoutHidingBalances() {
+        let quotas = [
+            QuotaSnapshot(id: "7d", title: "7 天", remaining: 0, resetText: ""),
+            QuotaSnapshot(id: "agy-5h", title: "5 小时", remaining: 0, resetText: "",
+                          provider: .antigravity, window: .fiveHour),
+            QuotaSnapshot(id: "agy-7d", title: "7 天", remaining: 0.2, resetText: "",
+                          provider: .antigravity, window: .weekly),
+            QuotaSnapshot(id: "glm-5h", title: "5 小时", remaining: 0.0001, resetText: "",
+                          provider: .glm, window: .fiveHour),
+            QuotaSnapshot(id: "glm-monthly", title: "月", remaining: 0.8, resetText: "",
+                          provider: .glm, window: .monthly)
+        ]
+        func cards(usd: String, scope: QuotaDisplayScope = .all) -> [DashboardQuotaCard] {
+            let balance = DeepSeekBalance(amounts: [
+                .init(currency: "CNY", total: "-1.00"), .init(currency: "USD", total: usd)
+            ], isAvailable: false, observedAt: .now)
+            let snapshot = DashboardSnapshot(planName: "Pro", updatedText: "", periods: [], quotas: quotas,
+                                             deepSeekBalance: balance, models: [], dailyUsage: [])
+            return DashboardQuotaPresentation(snapshot: snapshot, quotaScope: scope, antigravityPlan: .free).cards
+        }
+
+        let active = cards(usd: "0.000001")
+        XCTAssertEqual(active.flatMap(\.windows), ["agy-7d", "glm-monthly", "DeepSeek", "7d", "agy-5h", "glm-5h"])
+        XCTAssertEqual(Set(active.map(\.id)).count, active.count)
+        XCTAssertEqual(cards(usd: "0.00").flatMap(\.windows),
+                       ["agy-7d", "glm-monthly", "7d", "agy-5h", "glm-5h", "DeepSeek"])
+        XCTAssertEqual(cards(usd: "1", scope: .init([.codexWeekly, .glmMonthly])).flatMap(\.windows), ["glm-monthly", "7d"])
+        XCTAssertTrue(cards(usd: "1", scope: .none).isEmpty)
+    }
+
+    func testDashboardOrdersMissingProvidersAndMissingWindowsAfterPositiveBalances() {
+        let fiveHour = QuotaSnapshot(id: "agy-5h", title: "5 小时", remaining: 0.6, resetText: "",
+                                     provider: .antigravity, window: .fiveHour)
+        let balance = DeepSeekBalance(amounts: [.init(currency: "CNY", total: "2.00")], isAvailable: true, observedAt: .now)
+        let snapshot = DashboardSnapshot(planName: "Pro", updatedText: "", periods: [], quotas: [fiveHour],
+                                         deepSeekBalance: balance, models: [], dailyUsage: [])
+        let display = DashboardQuotaPresentation(snapshot: snapshot, quotaScope: .all, antigravityPlan: .free,
+                                                 glmEnabled: true, deepSeekEnabled: true)
+        let cards = display.cards
+        XCTAssertEqual(cards.count, 5)
+        XCTAssertEqual(Set(cards.map(\.id)).count, cards.count)
+        XCTAssertEqual(cards.prefix(2).flatMap(\.windows), ["agy-5h", "DeepSeek"])
+        let missing = cards.suffix(3).compactMap { card -> String? in
+            guard case .group(let group) = card, group.quotas.isEmpty else { return nil }
+            return group.unavailableText
+        }
+        XCTAssertEqual(missing, ["暂无额度数据", "7d 暂无额度数据", "GLM 额度暂无数据"])
+    }
+
+    func testDashboardQuotaGroupsOmitMissingFiveHourAndRetainMissingWeekly() {
         let fiveHour = QuotaSnapshot(id: "agy-5h", title: "5 小时", remaining: 0.5, resetText: "稍后",
                                      provider: .antigravity, window: .fiveHour)
-        let groups = DashboardQuotaGroup.groups(channel: .antigravity, quotas: [fiveHour], showsWeekly: true)
+        let groups = DashboardQuotaGroup.groups(channel: .antigravity, quotas: [fiveHour], scope: .all)
         XCTAssertEqual(groups[0].unavailableText, "7d 暂无额度数据")
-        XCTAssertNil(groups[0].limited(to: 1).unavailableText)
-        XCTAssertEqual(groups[0].limited(to: 2).unavailableText, "7d 暂无额度数据")
+        XCTAssertEqual(groups[0].itemCount, 2)
 
-        XCTAssertTrue(DashboardQuotaGroup.groups(channel: .antigravity, quotas: [], showsWeekly: false).isEmpty)
-        let missingWeekly = DashboardQuotaGroup.groups(channel: .antigravity, quotas: [], showsWeekly: true)
+        XCTAssertTrue(DashboardQuotaGroup.groups(channel: .antigravity, quotas: [], scope: .none).isEmpty)
+        let missingWeekly = DashboardQuotaGroup.groups(channel: .antigravity, quotas: [], scope: .all)
         XCTAssertEqual(missingWeekly[0].unavailableText, "7d 暂无额度数据")
     }
 
@@ -413,6 +685,30 @@ final class QuotaDisplayPreferencesTests: XCTestCase {
     }
 }
 
+private struct DashboardQuotaCardsProbe: View {
+    let snapshot: DashboardSnapshot
+    let report: ([String]) -> Void
+    var settings = DashboardQuotaSettings()
+
+    var body: some View {
+        let rows = settings.presentation(for: snapshot).cards.flatMap { card in
+            card.windows.isEmpty ? ["missing"] : card.windows
+        }
+        Color.clear.frame(width: 1, height: 1)
+            .onChange(of: rows, initial: true) { _, rows in report(rows) }
+    }
+}
+
+private struct QuotaScopeProbe: View {
+    var preferences: QuotaDisplayPreferences
+    let report: (QuotaDisplayScope) -> Void
+
+    var body: some View {
+        Color.clear.frame(width: 1, height: 1)
+            .onChange(of: preferences.wrappedValue, initial: true) { _, scope in report(scope) }
+    }
+}
+
 @MainActor
 @Observable
 private final class PopoverTestContentState {
@@ -424,5 +720,14 @@ private struct PopoverTestContent: View {
 
     var body: some View {
         Color.clear.frame(width: 390, height: state.height)
+    }
+}
+
+private extension DashboardQuotaCard {
+    var windows: [String] {
+        switch self {
+        case .group(let group): group.quotas.map(\.id)
+        case .balance: ["DeepSeek"]
+        }
     }
 }

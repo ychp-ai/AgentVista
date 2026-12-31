@@ -24,9 +24,9 @@ final class RolloutByteStream {
         isCompressed(url) ? url.deletingPathExtension() : url
     }
 
-    init(url: URL) throws {
+    init(url: URL, zstd: Bool = false) throws {
         handle = try FileHandle(forReadingFrom: url)
-        if Self.isCompressed(url) {
+        if zstd || Self.isCompressed(url) {
             guard let stream = ZSTD_createDStream() else {
                 throw RolloutStreamError.decoderUnavailable
             }
@@ -150,7 +150,7 @@ struct IncrementalJSONLReader: Sendable {
     /// Delivers each complete line as it is read without retaining the entire batch.
     func scan(file url: URL, fromOffset requestedOffset: Int64,
               maxBatchBytes: Int? = nil, maxLineBytes: Int? = nil,
-              throughOffset: Int64? = nil, onLine: (JSONLLine) throws -> Void) throws -> JSONLReadPosition {
+              throughOffset: Int64? = nil, zstd: Bool = false, onLine: (JSONLLine) throws -> Void) throws -> JSONLReadPosition {
         guard chunkSize > 0 else {
             throw IncrementalJSONLReaderError.invalidChunkSize(chunkSize)
         }
@@ -167,7 +167,7 @@ struct IncrementalJSONLReader: Sendable {
             throw IncrementalJSONLReaderError.invalidChunkSize(0)
         }
 
-        let stream = try RolloutByteStream(url: url)
+        let stream = try RolloutByteStream(url: url, zstd: zstd)
         guard try stream.seek(to: requestedOffset) else {
             return JSONLReadPosition(committedOffset: 0, wasTruncated: true)
         }

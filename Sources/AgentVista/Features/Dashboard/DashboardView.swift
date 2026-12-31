@@ -52,30 +52,29 @@ struct DashboardView: View {
     var body: some View {
         Group {
             if store.selectedChannel == .noneSelected {
-                ContentUnavailableView(
-                    "未选择渠道",
-                    systemImage: "line.3.horizontal.decrease.circle",
-                    description: Text("选择 Codex 或 Antigravity 查看用量。")
-                )
-                .frame(
-                    minWidth: DashboardWindowLayout.baseExpandedContentSize.width,
-                    minHeight: DashboardWindowLayout.baseExpandedContentSize.height
-                )
-                .background(AgentVistaTheme.dashboardBackground)
+                usagePlaceholder {
+                    ContentUnavailableView(
+                        "未选择渠道",
+                        systemImage: "line.3.horizontal.decrease.circle",
+                        description: Text("选择 Codex、Antigravity、GLM 或 DeepSeek 查看用量。")
+                    )
+                }
             } else {
                 switch store.state {
                 case .loading:
-                    DashboardLoadingView()
-                case .loaded(let snapshot, _):
-                    DashboardContentView(snapshot: snapshot)
+                    if store.aggregateSnapshot != nil {
+                        usagePlaceholder { ProgressView("正在加载用量") }
+                    } else {
+                        DashboardLoadingView()
+                    }
+                case .loaded(let snapshot, _), .stale(let snapshot, _, _):
+                    DashboardContentView(snapshot: snapshot, quotaSnapshot: store.aggregateSnapshot ?? snapshot)
                 case .empty:
                     unavailableView(
                         "未检测到本地数据",
                         systemImage: "tray",
                         description: "使用 Codex 或 Antigravity 后刷新即可查看 Token 用量。"
                     )
-                case .stale(let snapshot, _, _):
-                    DashboardContentView(snapshot: snapshot)
                 case .failed(let message):
                     unavailableView(
                         "暂时无法载入数据",
@@ -235,20 +234,42 @@ struct DashboardView: View {
         systemImage: String,
         description: String
     ) -> some View {
-        ContentUnavailableView {
-            Label(title, systemImage: systemImage)
-        } description: {
-            Text(description)
-        } actions: {
-            Button("刷新数据") { Task { await store.refresh() } }
-                .disabled(store.isRefreshing || store.isChannelLoading)
-            SettingsLink { Text("打开设置") }
+        usagePlaceholder {
+            ContentUnavailableView {
+                Label(title, systemImage: systemImage)
+            } description: {
+                Text(description)
+            } actions: {
+                Button("刷新数据") { Task { await store.refresh() } }
+                    .disabled(store.isRefreshing || store.isChannelLoading)
+                SettingsLink { Text("打开设置") }
+            }
+        }
+    }
+
+    // Usage can be empty or loading while the aggregate still has live account data.
+    private func usagePlaceholder<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        Group {
+            if let aggregate = store.aggregateSnapshot {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("额度与周期概览")
+                        .font(AgentVistaTheme.headingFont(size: 12))
+                    DashboardOverviewPanel(quotaSnapshot: aggregate) {
+                        content().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .foregroundStyle(AgentVistaTheme.dashboardPrimaryText)
+            } else {
+                content().background(AgentVistaTheme.dashboardBackground)
+            }
         }
         .frame(
             minWidth: DashboardWindowLayout.baseExpandedContentSize.width,
             minHeight: DashboardWindowLayout.baseExpandedContentSize.height
         )
-        .background(AgentVistaTheme.dashboardBackground)
     }
 }
 
@@ -257,7 +278,7 @@ struct UsageChannelPicker: View {
     var compact = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: compact ? 4 : 6) {
             ForEach(UsageProvider.allCases, id: \.self) { provider in
                 UsageChannelButton(store: store, provider: provider, compact: compact)
             }
@@ -283,24 +304,23 @@ private struct UsageChannelButton: View {
         Button {
             store.toggleChannel(provider)
         } label: {
-            HStack(spacing: 4) {
-                if provider == .codex {
-                    Image("CodexIcon")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 13, height: 13)
-                        .accessibilityHidden(true)
-                } else {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 11, weight: .semibold))
-                        .accessibilityHidden(true)
+            HStack(spacing: compact ? 3 : 4) {
+                switch provider {
+                case .codex:
+                    SubscriptionServiceIcon(service: .codex, size: 13)
+                case .antigravity:
+                    SubscriptionServiceIcon(service: .antigravity, size: 13)
+                case .glm:
+                    SubscriptionServiceIcon(service: .glm, size: compact ? 15 : 13)
+                case .deepSeek:
+                    SubscriptionServiceIcon(service: .deepSeek, size: compact ? 15 : 13)
                 }
-                Text(title)
+                if !compact { Text(title) }
             }
             .font(.system(size: compact ? 10 : 11, weight: .medium))
             .foregroundStyle(selected ? AgentVistaTheme.dashboardAccent : AgentVistaTheme.dashboardMutedText)
-            .padding(.horizontal, compact ? 6 : 8)
-            .frame(height: 26)
+            .padding(.horizontal, compact ? 0 : 8)
+            .frame(width: compact ? 28 : nil, height: 26)
             .background(selected ? AgentVistaTheme.dashboardAccent.opacity(0.13) : .clear,
                         in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .overlay {
@@ -308,6 +328,7 @@ private struct UsageChannelButton: View {
                     .stroke(selected ? AgentVistaTheme.dashboardAccent.opacity(0.55)
                             : AgentVistaTheme.dashboardBorder, lineWidth: 0.8)
             }
+            .saturation(selected ? 1 : 0)
             .opacity(selected ? 1 : 0.7)
         }
         .buttonStyle(.plain)
@@ -361,6 +382,7 @@ private struct DashboardRefreshButtonLabel: View {
 
 private struct DashboardContentView: View {
     let snapshot: DashboardSnapshot
+    let quotaSnapshot: DashboardSnapshot
     @State private var selectedRange = TrendRange.defaultRange
     @State private var selectedAnalyticsTab = DashboardAnalyticsTab.defaultTab
     @State private var selectedPeriodID = "today"
@@ -377,7 +399,7 @@ private struct DashboardContentView: View {
             AgentVistaGlassGroup(spacing: 16) {
                 VStack(alignment: .leading, spacing: 16) {
                     DashboardOverview(
-                        snapshot: snapshot, selectedPeriodID: $selectedPeriodID,
+                        snapshot: snapshot, quotaSnapshot: quotaSnapshot, selectedPeriodID: $selectedPeriodID,
                         showsExpandedOverview: $showsExpandedOverview
                     )
                     DashboardAnalyticsPanel(

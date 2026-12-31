@@ -48,7 +48,7 @@ struct ActivityRankingPanel: View {
             if entries.isEmpty {
                 compactEmptyState(title: title)
             } else {
-                ScrollView(.vertical) {
+                AgentVistaScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                             rankingRow(
@@ -233,7 +233,7 @@ private struct SkillBreakdownPopover: View {
                 .fill(AgentVistaTheme.dashboardBorder)
                 .frame(height: 1)
 
-            ScrollView(.vertical) {
+            AgentVistaScrollView(.vertical) {
                 LazyVStack(spacing: 8) {
                     ForEach(entry.details) { detail in
                         VStack(alignment: .leading, spacing: 4) {

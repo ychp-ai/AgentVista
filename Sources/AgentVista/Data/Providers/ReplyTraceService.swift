@@ -19,10 +19,13 @@ protocol ReplyTraceReading: Sendable {
 actor ReplyTraceService {
     static let shared = ReplyTraceService()
     private let codex: CodexReplyTraceReader
+    private let localModels: LocalModelReplyTraceReader
     private let antigravity: AntigravityReplyTraceReader
 
     init(rootURL: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".codex"),
-         antigravityRoots: AntigravitySourceRoots = AntigravitySourceRoots()) {
+         antigravityRoots: AntigravitySourceRoots = AntigravitySourceRoots(),
+         modelUsageHome: URL? = nil) {
+        localModels = LocalModelReplyTraceReader(home: modelUsageHome ?? rootURL.deletingLastPathComponent())
         codex = CodexReplyTraceReader(rootURL: rootURL)
         antigravity = AntigravityReplyTraceReader(roots: antigravityRoots)
     }
@@ -41,6 +44,7 @@ actor ReplyTraceService {
         switch UsageProvider(threadID: threadID) {
         case .codex: codex
         case .antigravity: antigravity
+        case .glm, .deepSeek: localModels
         }
     }
 }

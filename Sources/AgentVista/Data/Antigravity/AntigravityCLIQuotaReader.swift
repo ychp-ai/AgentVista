@@ -81,7 +81,7 @@ enum AntigravityCLIQuotaReader {
         }
     }
 
-    private static func executable(home: URL) -> URL? {
+    static func executable(home: URL) -> URL? {
         var candidates = [home.appendingPathComponent(".gemini/bin/agy"), home.appendingPathComponent(".local/bin/agy")]
         candidates += [URL(fileURLWithPath: "/opt/homebrew/bin/agy"), URL(fileURLWithPath: "/usr/local/bin/agy")]
         if let path = ProcessInfo.processInfo.environment["PATH"] {

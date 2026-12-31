@@ -5,7 +5,12 @@ actor LiveDashboardDataClient: DashboardDataClient {
     private let writer: UsageStore
     private let sources: UsageSources
     private let codex: CodexUsageSource
+    /// Antigravity stays concrete: its plan inference is an Antigravity-only result type.
     private let quotaSource: AntigravityQuotaSource
+    /// Every in-memory quota source, including Antigravity, refreshed on the shared cadence.
+    private let quotaSources: [SubscriptionService: any QuotaObservingSource]
+    private let glm: AccountObservationSource<[QuotaSnapshot]>?
+    private let deepSeek: AccountObservationSource<DeepSeekBalance>?
     private let reader: DashboardReader
     private let now: @Sendable () -> Date
     private let fixedCalendar: Calendar?
@@ -22,7 +27,7 @@ actor LiveDashboardDataClient: DashboardDataClient {
     // A projection can wait behind a channel query. A later import, new
     // metadata read or quota refresh invalidates its captured inputs.
     private var projectionVersion: UInt64 = 0
-    private var lastAggregateAntigravityEnabled: Bool?
+    private var lastAggregateEnabledProviders: Set<UsageProvider>?
     private var writerHasExclusiveAccess = false
     private var waiters: [Resource: [OperationWaiter]] = [:]
 
@@ -37,8 +42,13 @@ actor LiveDashboardDataClient: DashboardDataClient {
         antigravityPreferences: @escaping @Sendable () -> AntigravityPreferences = {
             AntigravityPreferences(isCollectionEnabled: false)
         },
+        antigravityCLIInstalled: (@Sendable () -> Bool)? = nil,
         antigravityQuotaFetcher: (@Sendable (Date, Calendar) async -> AntigravityCLIQuotaObservation?)? = nil,
         antigravityModelFetcher: (@Sendable (Date) async -> AntigravityCLIModelObservation?)? = nil,
+        modelUsageHome: URL? = nil,
+        modelUsageEnabled: @escaping @Sendable (AccountService) -> Bool = { $0.collectsUsage() },
+        glm: AccountObservationSource<[QuotaSnapshot]>? = nil,
+        deepSeek: AccountObservationSource<DeepSeekBalance>? = nil,
         beforeImport: @escaping @Sendable (ImportScope) async -> Void = { _ in },
         beforeQuery: @escaping @Sendable () async -> Void = {},
         analyze: @escaping DashboardReadSnapshot.Analysis = { try $0.snapshot() }
@@ -62,12 +72,24 @@ actor LiveDashboardDataClient: DashboardDataClient {
             beforeImport: beforeImport
         )
         registered.append(codex)
+        if let modelUsageHome {
+            let importer = LocalModelUsageImporter(home: modelUsageHome, store: store, now: now)
+            for service in [AccountService.glm, .deepSeek] {
+                registered.append(LocalModelUsageSource(service: service, importer: importer, enabled: modelUsageEnabled))
+            }
+        }
         sources = UsageSources(registered)
         quotaSource = AntigravityQuotaSource(
             roots: antigravityRoots, calendar: calendar ?? .autoupdatingCurrent, now: now,
-            preferences: antigravityPreferences, quotaFetcher: antigravityQuotaFetcher,
+            preferences: antigravityPreferences, cliInstalled: antigravityCLIInstalled, quotaFetcher: antigravityQuotaFetcher,
             modelFetcher: antigravityModelFetcher
         )
+        var observing: [SubscriptionService: any QuotaObservingSource] = [.antigravity: quotaSource]
+        self.glm = glm
+        self.deepSeek = deepSeek
+        observing[.glm] = glm
+        observing[.deepSeek] = deepSeek
+        quotaSources = observing
         self.now = now
         fixedCalendar = calendar
         self.usageCalendar = usageCalendar
@@ -128,8 +150,12 @@ actor LiveDashboardDataClient: DashboardDataClient {
         if channel == .all { projectionVersion &+= 1 }
         let input = try await prepare(channel: channel)
         let result = try await input.result(prewarm: prewarm, importResults: [:], analyze: analyze)
-        if channel == .all { lastAggregateAntigravityEnabled = input.antigravityEnabled }
+        if channel == .all { lastAggregateEnabledProviders = input.enabledProviders }
         return result
+    }
+
+    private var enabledProviders: Set<UsageProvider> {
+        Set(UsageProvider.allCases.filter(sources.isEnabled))
     }
 
     func refreshEarlySources(scope: ImportScope) async throws -> DashboardDataResult? {
@@ -139,7 +165,7 @@ actor LiveDashboardDataClient: DashboardDataClient {
         guard !results.isEmpty else { return nil }
         let changed = results.values.contains(where: \.hasDashboardChanges)
             || sourceStatus.changesEarlyHealth(results)
-            || lastAggregateAntigravityEnabled != sources.isEnabled(.antigravity)
+            || lastAggregateEnabledProviders != enabledProviders
         // Keep the scan evidence and health timestamps even if the initial
         // aggregate already includes every visible value from this pass.
         try sourceStatus.record(results, refreshedAt: scope == .foreground ? now() : nil, in: writer)
@@ -147,31 +173,40 @@ actor LiveDashboardDataClient: DashboardDataClient {
         return try await loadCachedAfterImport(results).aggregate
     }
 
-    func updateQuotaObservations() async throws -> Bool {
-        guard try await quotaSource.refresh() else { return false }
-        projectionVersion &+= 1
-        return true
+    func updateQuotaObservations(in scope: DashboardRefreshScope = .all) async throws -> Bool {
+        let changed = try await withThrowingTaskGroup(of: Bool.self) { group in
+            for (service, source) in quotaSources where scope.quotaServices.contains(service) {
+                group.addTask { try await source.refresh() }
+            }
+            var changed = false
+            for try await update in group { changed = changed || update }
+            return changed
+        }
+        if changed { projectionVersion &+= 1 }
+        return changed
     }
 
     func refreshUsage() async throws -> DashboardDataResult {
         try await refreshForDisplay().aggregate
     }
 
-    func refreshForDisplay() async throws -> DashboardUpdate {
-        try await refresh(scope: .foreground)
+    func refreshForDisplay(in scope: DashboardRefreshScope = .all) async throws -> DashboardUpdate {
+        try await refresh(scope: .foreground, providers: scope.usageProviders)
     }
 
     func backfillHistory() async throws -> DashboardDataResult {
         try await refresh(scope: .history).aggregate
     }
 
-    private func refresh(scope: ImportScope) async throws -> DashboardUpdate {
+    private func refresh(
+        scope: ImportScope, providers: Set<UsageProvider> = Set(UsageProvider.allCases)
+    ) async throws -> DashboardUpdate {
         try await beginWrite()
         defer { finishWrite() }
         try Task.checkCancellation()
         let results = try await sources.run(.refresh(scope, beforeReset: {
             try await self.reserveForReset()
-        }))
+        }), providers: providers)
         try sourceStatus.record(results, refreshedAt: scope == .foreground ? now() : nil, in: writer)
         return try await loadCachedAfterImport(results)
     }
@@ -203,9 +238,9 @@ actor LiveDashboardDataClient: DashboardDataClient {
         if !exclusive { try await acquire(.aggregate) }
         defer { if !exclusive { release(.aggregate) } }
         let version = projectionVersion
-        let input = try await prepare(channel: .all)
+        let input = try await prepare(channel: .all, refreshed: Set(results.keys))
         let result = try await input.result(prewarm: false, importResults: results, analyze: analyze).aggregate
-        lastAggregateAntigravityEnabled = input.antigravityEnabled
+        lastAggregateEnabledProviders = input.enabledProviders
         guard !exclusive, case .loaded = result else {
             return DashboardUpdate(
                 aggregate: result, shouldConfirmPartialRead: results.values.contains(where: \.hasTransientFailure)
@@ -225,7 +260,7 @@ actor LiveDashboardDataClient: DashboardDataClient {
         let currentContext = cacheContext
         let original = input.query.window.cacheContext
         if version == projectionVersion, channel.providers.count == 1, let provider = channel.providers.first,
-           sources.isEnabled(.antigravity) == input.antigravityEnabled,
+           enabledProviders == input.enabledProviders,
            currentContext.isFresh(since: original),
            currentContext.canDisplay(
                original, quotas: input.query.aggregateQuota.snapshots, inference: input.query.antigravityPlanInference
@@ -302,21 +337,30 @@ actor LiveDashboardDataClient: DashboardDataClient {
         waiters[resource]?.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
-    private func prepare(channel: UsageChannel) async throws -> DashboardReadSnapshot {
+    private func prepare(channel: UsageChannel, refreshed: Set<UsageProvider> = []) async throws -> DashboardReadSnapshot {
         try await acquire(.reader)
         defer { release(.reader) }
         try Task.checkCancellation()
         await beforeQuery()
         try Task.checkCancellation()
         let currentDate = now()
-        let metadata = try await sources.threadMetadata(reuseCached: channel != .all)
-        let quota = await quotaSource.snapshot(at: currentDate, channel: channel)
+        // Explicit aggregate reads must see project assignment edits even without new rollout events.
+        let reuseMetadata = channel != .all || (!refreshed.isEmpty && !refreshed.contains(.codex))
+        let metadata = try await sources.threadMetadata(reuseCached: reuseMetadata)
+        let antigravity = await quotaSource.snapshot(
+            at: currentDate, channel: channel, refreshLocal: refreshed.contains(.antigravity)
+        )
+        let glmQuotas = await glm?.value(at: currentDate) ?? []
+        let balance = await deepSeek?.value(at: currentDate)
+        var status = sourceStatus
+        status.antigravityCLI = antigravity.cliHealth
         try Task.checkCancellation()
         return try await reader.prepare(
             now: currentDate, calendar: calendar, usageCalendar: usageCalendar,
             firstSubscriptionDate: firstSubscriptionDate(), channel: channel,
-            quota: quota, metadata: metadata, status: sourceStatus,
-            antigravityEnabled: sources.isEnabled(.antigravity)
+            quota: antigravity.quotas + glmQuotas, deepSeekBalance: balance,
+            antigravityPlanInference: antigravity.planInference,
+            metadata: metadata, status: status, enabledProviders: enabledProviders
         )
     }
 }

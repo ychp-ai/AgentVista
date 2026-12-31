@@ -146,7 +146,7 @@ struct ProjectConversationHoverCard: View {
             if expandsActivityDetails {
                 activityDetails
             } else {
-                ScrollView(.vertical) {
+                AgentVistaScrollView(.vertical) {
                     activityDetails
                 }
                 .frame(minHeight: 110, maxHeight: 380)

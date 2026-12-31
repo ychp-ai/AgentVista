@@ -22,14 +22,9 @@ enum AppIdentityMigration {
             AppPreferenceKeys.keepsDashboardOnTop,
             AppPreferenceKeys.dashboardCloseBehavior,
             AppPreferenceKeys.automaticRefreshEnabled,
-            AppPreferenceKeys.usageRemindersEnabled,
-            AppPreferenceKeys.remindsAtTwentyPercent,
-            AppPreferenceKeys.remindsAtTenPercent,
-            AppPreferenceKeys.remindsAtFivePercent,
-            AppPreferenceKeys.usageReminderCheckpoint,
             AppPreferenceKeys.antigravityCollectionEnabled,
             AppPreferenceKeys.antigravityPlan,
-            AppPreferenceKeys.weeklyReminderEnabled,
+            "pi.collectionEnabled",
             AppPreferenceKeys.showsFiveHourQuota,
             AppPreferenceKeys.showsWeeklyQuota,
             AppPreferenceKeys.showsLivePreview,
@@ -45,6 +40,32 @@ enum AppIdentityMigration {
         }
         destination[preferencesMigrationKey] = true
         defaults.setPersistentDomain(destination, forName: destinationDomain)
+    }
+
+    /// Seed the split dashboard/menu-bar quota scopes from the previous global window
+    /// toggles. Idempotent: only fills keys the user has not set in the new scheme, so
+    /// changing a new toggle never gets overwritten by a later launch.
+    static func migrateQuotaScopeDefaults(defaults: UserDefaults = .standard) {
+        // Respect prior opt-outs once. Subsequent local usage changes never affect network access.
+        for (key, legacy) in [
+            (AppPreferenceKeys.antigravityQuotaEnabled, AppPreferenceKeys.antigravityCollectionEnabled),
+            (AppPreferenceKeys.quotaAutomaticRefreshEnabled, AppPreferenceKeys.automaticRefreshEnabled)
+        ] where defaults.object(forKey: key) == nil {
+            defaults.set(defaults.object(forKey: legacy) as? Bool ?? true, forKey: key)
+        }
+        if defaults.object(forKey: AppPreferenceKeys.glmCollectionEnabled) == nil,
+           let enabled = defaults.object(forKey: "pi.collectionEnabled") as? Bool {
+            defaults.set(enabled, forKey: AppPreferenceKeys.glmCollectionEnabled)
+        }
+        for surface in QuotaDisplaySurface.allCases {
+            for option in QuotaDisplayOption.allCases {
+                let key = surface.key(for: option)
+                if defaults.object(forKey: key) == nil,
+                   let value = option.legacyValue(for: surface, in: defaults) {
+                    defaults.set(value, forKey: key)
+                }
+            }
+        }
     }
 
     static func prepareDatabase(

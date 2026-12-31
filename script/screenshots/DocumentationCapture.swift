@@ -17,20 +17,19 @@ enum DocumentationCapture {
             AppPreferenceKeys.skin: "standard", AppPreferenceKeys.colorScheme: "light",
             AppPreferenceKeys.firstSubscriptionDate: DocumentationFixture.snapshot.subscriptionCycle!.start.timeIntervalSince1970,
             AppPreferenceKeys.antigravityPlan: AntigravityPlanPreference.pro.rawValue,
-            AppPreferenceKeys.automaticRefreshEnabled: false,
+            QuotaDisplaySurface.dashboard.key(for: .glmMonthly): false,
+            QuotaDisplaySurface.menuBar.key(for: .glmFiveHour): false,
+            AppPreferenceKeys.automaticRefreshEnabled: true,
+            AppPreferenceKeys.automaticRefresh(.antigravity): false,
             AppPreferenceKeys.automaticallyChecksForUpdates: false,
-            AppPreferenceKeys.usageRemindersEnabled: true,
             "AppleLanguages": ["zh-Hans"], "AppleLocale": "zh_CN"
         ], forName: UserDefaults.argumentDomain)
 
         let store = DashboardStore(client: DocumentationDataClient(), automaticRefreshEnabled: false)
-        store.state = .loaded(DocumentationFixture.snapshot, DocumentationDataClient.summary)
-        store.sourceSummary = DocumentationDataClient.summary
-        let reminders = UsageReminderController(store: store, notificationClient: DocumentationNotifications())
-        reminders.authorizationStatus = .authorized
+        store.publish(DashboardUpdate(aggregate: DocumentationDataClient().result))
         let updates = AppUpdateService(provider: DocumentationUpdates())
         updates.state = .upToDate(checkedAt: DocumentationFixture.now)
-        let settings = SettingsView(store: store, reminderController: reminders, updateService: updates)
+        let settings = SettingsView(store: store, updateService: updates)
         let snapshot = DocumentationFixture.snapshot
 
         for tab in DashboardAnalyticsTab.allCases {
@@ -38,12 +37,12 @@ enum DocumentationCapture {
                                                           .activity: "activity-usage", .project: "project-usage"]
             try capture("agentvista-\(names[tab]!).png", title: tab.rawValue,
                         width: 1060, height: 840,
-                        DashboardContentView(snapshot: snapshot, selectedRange: tab == .trend ? .thirtyDays : .sevenDays, selectedAnalyticsTab: tab))
+                        DashboardContentView(snapshot: snapshot, quotaSnapshot: snapshot, selectedRange: tab == .trend ? .thirtyDays : .sevenDays, selectedAnalyticsTab: tab))
         }
         try capture("agentvista-dashboard-compact.png", title: "最小窗口 · 紧凑概览", width: 920, height: 690,
-                    DashboardContentView(snapshot: snapshot, selectedAnalyticsTab: .todayTasks, showsExpandedOverview: false))
+                    DashboardContentView(snapshot: snapshot, quotaSnapshot: snapshot, selectedAnalyticsTab: .todayTasks, showsExpandedOverview: false))
         try capture("agentvista-subscription-composition.png", title: "订阅周期 · Token 构成", width: 920, height: 690,
-                    DashboardContentView(snapshot: snapshot, selectedPeriodID: "subscriptionCycle", showsExpandedOverview: true))
+                    DashboardContentView(snapshot: snapshot, quotaSnapshot: snapshot, selectedPeriodID: "subscriptionCycle", showsExpandedOverview: true))
         let workspace = DocumentationFixture.workspaces[0]
         let conversation = workspace.conversations[0]
         let replyRow = ProjectReplyDetailRow(id: "example-row", conversationTitle: conversation.displayTitle!,
@@ -93,19 +92,18 @@ enum DocumentationCapture {
                     ModelCostDetailCard(entry: snapshot.modelUsage.today.entries[0]).padding(20))
         try capture("agentvista-model-token-hover-details.png", title: "模型 Token 明细", width: 430,
                     ModelTokenDetailCard(entry: snapshot.modelUsage.today.entries[0]).padding(20))
-        try capture("agentvista-model-pricing-popover.png", title: "模型标准价格目录", width: 760,
-                    ModelPricingExplanationView().padding(20))
+        try capture("agentvista-model-pricing-popover.png", title: "Codex API 计费与模型费用", width: 550,
+                    ModelPricingExplanationView(service: .codex).padding(20))
         try capture("agentvista-popover.png", title: "菜单栏弹窗", width: 390,
                     MenuBarPopoverView(store: store, updateService: updates))
 
-        let categories = [("appearance", "外观"), ("dashboard", "看板与摘要"), ("reminders", "额度提醒"),
-                          ("data", "数据与更新"), ("plans", "订阅与关于")]
+        let categories = [("appearance", "外观"), ("dashboard", "看板与摘要"),
+                          ("data", "数据与更新"), ("plans", "订阅与额度")]
         // Native Settings toolbar is checked in the product. Offscreen capture renders
         // each production content page directly, since NSTabView draws a black strip.
         let settingsPages = [
             AnyView(settings.settingsPage { settings.appearanceSettings }),
-            AnyView(settings.settingsPage { settings.dashboardSettings; settings.statusBarSettings }),
-            AnyView(settings.settingsPage { settings.usageReminderSettings }),
+            AnyView(settings.settingsPage { settings.dashboardAndSummarySettings }),
             AnyView(settings.settingsPage { settings.dataAndRefreshSettings; settings.softwareUpdateSettings }),
             AnyView(settings.settingsPage { settings.planAndBillingSettings; settings.privacyNotice })
         ]
@@ -118,7 +116,7 @@ enum DocumentationCapture {
                     DailyUsageHoverCard(usage: usage, dateText: "2026年9月4日", showsModelDetails: .constant(true), isExpanded: true))
         for tab in DashboardAnalyticsTab.allCases {
             try capture("layout/main-\(tab).png", title: "最小窗口 · \(tab.rawValue)", width: 920, height: 690,
-                        DashboardContentView(snapshot: snapshot, selectedAnalyticsTab: tab))
+                        DashboardContentView(snapshot: snapshot, quotaSnapshot: snapshot, selectedAnalyticsTab: tab))
         }
         for tab in ProjectDetailTab.allCases {
             try capture("layout/project-\(tab).png", title: "最小项目详情 · \(tab.rawValue)", width: 760, height: 560,
@@ -136,7 +134,7 @@ enum DocumentationCapture {
             periods: snapshot.periods, quotas: snapshot.quotas, models: snapshot.models, dailyUsage: snapshot.dailyUsage,
             workspaceUsage: .init(today: denseRanking, sevenDays: denseRanking, thirtyDays: denseRanking, allTime: denseRanking))
         try capture("layout/main-dense.png", title: "30 条任务 · 最小窗口 · 手动收起概览", width: 920, height: 690,
-                    DashboardContentView(snapshot: denseSnapshot, showsExpandedOverview: false))
+                    DashboardContentView(snapshot: denseSnapshot, quotaSnapshot: denseSnapshot, showsExpandedOverview: false))
         let longActivity = ActivityRanking(skills: DocumentationFixture.activity.skills,
             tools: [.init(name: String(repeating: "example_namespace_", count: 5), count: 999)])
         try capture("layout/activity-long-name.png", title: "长工具名称", width: 880, height: 400,
@@ -197,7 +195,7 @@ enum DocumentationCapture {
                         }.padding(24))
             try capture("themes/agentvista-\(suffix).png", title: "\(skin.title) · \(dark ? "深色" : "浅色")",
                         width: 1060, height: 840,
-                        DashboardContentView(snapshot: codex, selectedAnalyticsTab: .todayTasks))
+                        DashboardContentView(snapshot: codex, quotaSnapshot: codex, selectedAnalyticsTab: .todayTasks))
         }
         setTheme(.standard, dark: false)
         try capture("themes/agentvista-summary-themes.png", title: "状态栏与刘海 · 全部配色", width: 850,

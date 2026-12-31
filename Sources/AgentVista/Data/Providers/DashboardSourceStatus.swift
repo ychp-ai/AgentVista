@@ -1,8 +1,11 @@
 import Foundation
 
-/// Combines persisted Codex file health with the last Antigravity scan.
+/// Combines persisted Codex file health with the last local client scans.
 /// The dashboard client serializes mutations with the corresponding import.
 struct DashboardSourceStatus: Sendable {
+    var antigravityCLI: SourceHealth = .missing
+    private var modelLastRefresh: [UsageProvider: Date] = [:]
+    private var failedModelProviders: Set<UsageProvider> = []
     private var antigravityIssues: [ImportIssue] = []
     private var antigravityLastSuccessfulRefresh: Date?
 
@@ -15,6 +18,15 @@ struct DashboardSourceStatus: Sendable {
     mutating func record(
         _ results: [UsageProvider: ImportResult], refreshedAt: Date?, in store: UsageStore
     ) throws {
+        for provider in [UsageProvider.glm, .deepSeek] {
+            guard let result = results[provider] else { continue }
+            if result.isSuccessful {
+                if let refreshedAt { modelLastRefresh[provider] = refreshedAt }
+                failedModelProviders.remove(provider)
+            } else {
+                failedModelProviders.insert(provider)
+            }
+        }
         if let result = results[.antigravity] {
             antigravityIssues = result.issues
             if result.isSuccessful, let refreshedAt { antigravityLastSuccessfulRefresh = refreshedAt }
@@ -33,27 +45,39 @@ struct DashboardSourceStatus: Sendable {
     func result(
         for snapshot: DashboardSnapshot,
         facts: StoredSourceFacts,
-        agyKinds: Set<UsageSourceKind>,
+        kindsByProvider: [UsageProvider: Set<UsageSourceKind>],
         importResults: [UsageProvider: ImportResult],
-        antigravityEnabled: Bool
+        enabledProviders: Set<UsageProvider>
     ) throws -> DashboardDataResult {
+        let antigravityEnabled = enabledProviders.contains(.antigravity)
+        let agyKinds = kindsByProvider[.antigravity] ?? []
         let agyHealth: SourceHealth = !antigravityEnabled ? .missing
-            : !antigravityIssues.isEmpty ? .degraded : agyKinds.isEmpty ? .missing : .connected
+            : !antigravityIssues.isEmpty ? .degraded : agyKinds.isEmpty ? antigravityCLI : .connected
+        let cliSessions: SourceHealth = antigravityCLI == .missing ? .missing
+            : agyKinds.contains(.antigravityCLI) ? .connected : .installed
+        let codexLastSuccessfulRefresh = facts.lastSuccessfulRefreshMilliseconds.map {
+            Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
+        }
+        let failed = failedModelProviders.intersection(enabledProviders)
         let summary = SourceSummary(
             cli: facts.hasCLIData ? .connected : .missing,
             desktop: facts.hasDesktopData ? .connected : .missing,
             index: sourceHealth(for: facts.indexHealth),
-            lastSuccessfulRefresh: [antigravityLastSuccessfulRefresh, facts.lastSuccessfulRefreshMilliseconds.map {
-                Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
-            }].compactMap { $0 }.max(),
+            lastSuccessfulRefresh: [antigravityLastSuccessfulRefresh, codexLastSuccessfulRefresh, modelLastRefresh.values.max()].compactMap { $0 }.max(),
+            codexLastSuccessfulRefresh: codexLastSuccessfulRefresh,
+            antigravityLastSuccessfulRefresh: antigravityLastSuccessfulRefresh,
             antigravity: agyHealth,
             antigravityIDE: antigravityEnabled && agyKinds.contains(.antigravityIDE) ? .connected : .missing,
-            antigravityCLI: antigravityEnabled && agyKinds.contains(.antigravityCLI) ? .connected : .missing,
+            antigravityCLISessions: cliSessions,
+            antigravityCLI: antigravityCLI,
             antigravityOrca: antigravityEnabled && agyKinds.contains(.antigravityOrca) ? .connected : .missing,
-            antigravityEnabled: antigravityEnabled
+            antigravityEnabled: antigravityEnabled,
+            modelSources: (kindsByProvider[.glm] ?? []).union(kindsByProvider[.deepSeek] ?? []),
+            modelLastRefresh: modelLastRefresh, failedModelProviders: failed
         )
         let issues = importResults[.codex]?.issues ?? []
-        let hasUsage = snapshot.totalTokens > 0 || !snapshot.quotas.isEmpty || !agyKinds.isEmpty
+        let hasUsage = snapshot.totalTokens > 0 || !snapshot.quotas.isEmpty || snapshot.deepSeekBalance != nil
+            || kindsByProvider.values.contains { !$0.isEmpty }
             || snapshot.periods.contains { $0.quotaConsumption.percentagePoints != nil }
         let hasDegradedIndex: Bool
         if case .degraded = facts.indexHealth {
@@ -63,7 +87,7 @@ struct DashboardSourceStatus: Sendable {
         }
 
         if hasUsage || snapshot.channel != .all {
-            if !issues.isEmpty || (antigravityEnabled && !antigravityIssues.isEmpty) || hasDegradedIndex
+            if !failed.isEmpty || !issues.isEmpty || (antigravityEnabled && !antigravityIssues.isEmpty) || hasDegradedIndex
                 || facts.hasDegradedFiles || facts.hasUnsupportedFiles {
                 return .stale(
                     snapshot,
@@ -90,7 +114,7 @@ struct DashboardSourceStatus: Sendable {
         }) {
             throw LiveDashboardDataError.importFailed
         }
-        if antigravityEnabled && !antigravityIssues.isEmpty {
+        if !failed.isEmpty || (antigravityEnabled && !antigravityIssues.isEmpty) {
             throw LiveDashboardDataError.importFailed
         }
         return .empty(summary)

@@ -8,14 +8,20 @@ extension UsageReader {
     }
 
     /// The source summary always covers every channel, even for a filtered dashboard.
-    func antigravitySessionKinds() throws -> Set<UsageSourceKind> {
+    /// Codex health comes from its persisted file status, so only in-memory providers appear here.
+    func sessionKindsByProvider() throws -> [UsageProvider: Set<UsageSourceKind>] {
         let rows = try database.query(
-            sql: "SELECT DISTINCT source_kind FROM sessions WHERE provider = ?",
-            bindings: [.text(UsageProvider.antigravity.rawValue)]
+            sql: "SELECT DISTINCT provider, source_kind FROM sessions WHERE provider != ?",
+            bindings: [.text(UsageProvider.codex.rawValue)]
         )
-        return try Set(rows.map {
-            try SQLiteRow(table: "sessions", values: $0).requiredEnum("source_kind", as: UsageSourceKind.self)
-        })
+        var result: [UsageProvider: Set<UsageSourceKind>] = [:]
+        for values in rows {
+            let row = SQLiteRow(table: "sessions", values: values)
+            let provider = try row.requiredEnum("provider", as: UsageProvider.self)
+            let kind = try row.requiredEnum("source_kind", as: UsageSourceKind.self)
+            result[provider, default: []].insert(kind)
+        }
+        return result
     }
 
     func pendingForkFiles() throws -> [String] {

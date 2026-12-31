@@ -229,7 +229,7 @@ final class UsageStoreTests: XCTestCase {
             try store.inReadSnapshot {
                 try service.prepare(
                     now: now, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: nil,
-                    channel: channel, antigravityQuotas: [], antigravityPlanInference: nil,
+                    channel: channel, liveQuotas: [], antigravityPlanInference: nil,
                     metadata: .init(displayTitlesByThreadID: ["thread-cli": "Updated"])
                 )
             }
@@ -280,7 +280,7 @@ final class UsageStoreTests: XCTestCase {
         let prepared = try service.prepare(
             now: now, calendar: UsageCalendar.utc, usageCalendar: nil,
             firstSubscriptionDate: .init(timeIntervalSince1970: 1), channel: .all,
-            antigravityQuotas: [.init(id: "5h", title: "5h", remaining: 0.9, resetText: "", provider: .antigravity)],
+            liveQuotas: [.init(id: "5h", title: "5h", remaining: 0.9, resetText: "", provider: .antigravity)],
             antigravityPlanInference: nil, metadata: metadata
         )
         let expected = try service.snapshot(
@@ -313,7 +313,7 @@ final class UsageStoreTests: XCTestCase {
             try store.inReadSnapshot {
                 try service.prepare(
                     now: now, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: nil,
-                    channel: .all, antigravityQuotas: [], antigravityPlanInference: nil, metadata: metadata
+                    channel: .all, liveQuotas: [], antigravityPlanInference: nil, metadata: metadata
                 )
             }
         }
@@ -367,7 +367,7 @@ final class UsageStoreTests: XCTestCase {
         func prepare() throws -> PreparedDashboardQuery {
             try service.prepare(
                 now: now, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: .init(timeIntervalSince1970: 1),
-                channel: .all, antigravityQuotas: quotas, antigravityPlanInference: plan, metadata: metadata
+                channel: .all, liveQuotas: quotas, antigravityPlanInference: plan, metadata: metadata
             )
         }
         let query = try prepare()
@@ -376,7 +376,7 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertFalse(aggregate.quotaHistory.points.isEmpty)
         let expected = try service.snapshot(
             now: now, calendar: UsageCalendar.utc, firstSubscriptionDate: .init(timeIntervalSince1970: 1),
-            channel: .antigravity, antigravityQuotas: quotas, antigravityPlanInference: plan, metadata: metadata
+            channel: .antigravity, liveQuotas: quotas, antigravityPlanInference: plan, metadata: metadata
         )
         let actual = try query.channelSnapshot(for: .antigravity)
         XCTAssertEqual(actual.channel, .antigravity)

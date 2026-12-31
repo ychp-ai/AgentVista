@@ -34,7 +34,8 @@ struct UsageSources: Sendable {
 
     func run(
         _ request: UsageImportRequest,
-        earlyOnly: Bool = false
+        earlyOnly: Bool = false,
+        providers: Set<UsageProvider> = Set(UsageProvider.allCases)
     ) async throws -> [UsageProvider: ImportResult] {
         // Refresh lightweight sources first. Rebuild the primary store before replaying those sources.
         let ordered: [any UsageDataSource] = switch request {
@@ -44,7 +45,7 @@ struct UsageSources: Sendable {
         var results: [UsageProvider: ImportResult] = [:]
         for source in ordered {
             try Task.checkCancellation()
-            guard source.isEnabled else { continue }
+            guard providers.contains(source.provider), source.isEnabled else { continue }
             results[source.provider] = try await source.run(request, earlyOnly: earlyOnly)
             try Task.checkCancellation()
         }

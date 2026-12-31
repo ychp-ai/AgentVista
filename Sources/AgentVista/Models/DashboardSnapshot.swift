@@ -33,6 +33,7 @@ struct DashboardSnapshot: Sendable {
     let updatedText: String
     let periods: [PeriodUsage]
     let subscriptionCycle: SubscriptionCycle?
+    private(set) var deepSeekBalance: DeepSeekBalance?
     private(set) var quotas: [QuotaSnapshot]
     private(set) var antigravityPlanInference: AntigravityPlanInference?
     let quotaHistory: QuotaHistorySnapshot
@@ -53,6 +54,7 @@ struct DashboardSnapshot: Sendable {
         periods: [PeriodUsage],
         subscriptionCycle: SubscriptionCycle? = nil,
         quotas: [QuotaSnapshot],
+        deepSeekBalance: DeepSeekBalance? = nil,
         quotaHistory: QuotaHistorySnapshot = .empty,
         rollingSevenDayQuotaConsumption: QuotaConsumption = .init(),
         outputTokenRate: OutputTokenRate? = nil,
@@ -74,6 +76,7 @@ struct DashboardSnapshot: Sendable {
         self.periods = periods
         self.subscriptionCycle = subscriptionCycle
         self.quotas = quotas
+        self.deepSeekBalance = deepSeekBalance
         self.antigravityPlanInference = antigravityPlanInference
         self.quotaHistory = quotaHistory
         self.rollingSevenDayQuotaConsumption = rollingSevenDayQuotaConsumption
@@ -107,6 +110,7 @@ struct DashboardSnapshot: Sendable {
     /// remain valid at their original observation times.
     func displayed(at date: Date) -> Self {
         var value = self
+        if deepSeekBalance?.isCurrent(at: date) == false { value.deepSeekBalance = nil }
         if quotas.contains(where: { !$0.isCurrent(at: date) }) {
             value.quotas = quotas.filter { $0.isCurrent(at: date) }
         }
@@ -116,22 +120,16 @@ struct DashboardSnapshot: Sendable {
 
     var visibleQuotas: [QuotaSnapshot] {
         quotas.filter { $0.window != nil }.sorted {
-            let left = $0.window == .fiveHour ? 0 : 1
-            let right = $1.window == .fiveHour ? 0 : 1
-            if left != right { return left < right }
-            if $0.provider != $1.provider { return $0.provider == .codex }
+            let leftWindow = $0.window?.sortRank ?? Int.max
+            let rightWindow = $1.window?.sortRank ?? Int.max
+            if leftWindow != rightWindow { return leftWindow < rightWindow }
+            if $0.provider != $1.provider { return $0.provider.sortRank < $1.provider.sortRank }
             return $0.id < $1.id
         }
     }
 
-    func visibleQuotas(showsFiveHour: Bool, showsWeekly: Bool) -> [QuotaSnapshot] {
-        visibleQuotas.filter { quota in
-            switch quota.window {
-            case .fiveHour: showsFiveHour
-            case .weekly: showsWeekly
-            case nil: false
-            }
-        }
+    func visibleQuotas(in scope: QuotaDisplayScope) -> [QuotaSnapshot] {
+        visibleQuotas.filter { scope.includes($0) }
     }
 
     var menuBarQuotaLabel: String {
@@ -140,9 +138,11 @@ struct DashboardSnapshot: Sendable {
 
     func menuBarLabel(configuration: MenuBarLabelConfiguration) -> String {
         guard configuration.showsLivePreview else { return "AgentVista" }
-        let components = visibleQuotas(
-            showsFiveHour: configuration.showsFiveHour, showsWeekly: configuration.showsWeekly
-        ).map { $0.label(for: configuration.quotaDisplay) }
+        var components = visibleQuotas(in: configuration.quotaScope)
+            .map { $0.label(for: configuration.quotaDisplay) }
+        if configuration.quotaScope[.deepSeekBalance], let deepSeekBalance {
+            components.append("DeepSeek \(deepSeekBalance.formatted)")
+        }
         return components.isEmpty ? "AgentVista" : components.joined(separator: " · ")
     }
 
@@ -156,9 +156,11 @@ struct DashboardSnapshot: Sendable {
         )
     }
 
+    static let unknownCodexPlan = "未检测到套餐"
+
     static func empty(updatedText: String) -> DashboardSnapshot {
         DashboardSnapshot(
-            planName: "Free",
+            planName: unknownCodexPlan,
             updatedText: updatedText,
             periods: [
                 zeroPeriod(id: "today", title: "今日"),
@@ -342,6 +344,11 @@ struct ProjectConversationUsage: Identifiable, Equatable, Sendable {
 
     var sourceLabel: String {
         switch sourceKind {
+        case .glmZCode: "ZCode · GLM"
+        case .glmDSH: "DSH · GLM"
+        case .glmPI: "PI · GLM"
+        case .deepSeekCLI: "DeepSeek CLI"
+        case .deepSeekPI: "PI · DeepSeek"
         case .antigravityOrca: "Orca · AGY"
         case .antigravityIDE, .antigravityCLI: "AGY"
         case .cli, .desktop, .unknown: "Codex"
@@ -723,14 +730,82 @@ struct PeriodUsage: Identifiable, Sendable {
     }
 }
 
+/// Only percentage-based limits have a window and support used/remaining display.
+enum QuotaProvider: String, CaseIterable, Sendable {
+    case codex, antigravity, glm
+
+    var displayName: String {
+        switch self {
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        case .glm: "GLM"
+        }
+    }
+
+    var sortRank: Int {
+        switch self {
+        case .codex: 0
+        case .antigravity: 1
+        case .glm: 2
+        }
+    }
+
+    func isVisible(in channel: UsageChannel) -> Bool {
+        switch self {
+        case .codex: channel.includes(.codex)
+        case .antigravity: channel.includes(.antigravity)
+        case .glm: channel != .noneSelected
+        }
+    }
+}
+
 enum QuotaWindow: String, Sendable {
     case fiveHour = "5h"
     case weekly = "7d"
+    /// A calendar-month pool that resets on the plan's billing day, not after 30 days.
+    case monthly = "monthly"
+
+    var sortRank: Int {
+        switch self {
+        case .fiveHour: 0
+        case .weekly: 1
+        case .monthly: 2
+        }
+    }
+}
+
+/// An account observation. This tier does not describe historical usage events.
+enum GLMPlanLevel: String, Sendable {
+    case lite = "Lite"
+    case pro = "Pro"
+    case max = "Max"
+
+    init?(apiValue: String?) {
+        switch apiValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "lite": self = .lite
+        case "pro": self = .pro
+        case "max": self = .max
+        default: return nil
+        }
+    }
+}
+
+extension Sequence where Element == QuotaSnapshot {
+    func glmPlan(at date: Date) -> GLMPlanLevel? {
+        first { $0.provider == .glm && $0.isCurrent(at: date) && $0.glmPlan != nil }?.glmPlan
+    }
 }
 
 struct QuotaSnapshot: Identifiable, Equatable, Sendable {
+    // An idle GLM window can report 0% used without a reset. Expire the
+    // observation after five minutes without turning that expiry into a reset.
+    var expiresAt: Date? {
+        if provider == .glm, resetsAt == nil { return observedAt?.addingTimeInterval(300) }
+        return resetsAt
+    }
+
     func isCurrent(at date: Date) -> Bool {
-        resetsAt.map { $0 > date } ?? true
+        expiresAt.map { $0 > date } ?? true
     }
 
     let id: String
@@ -739,10 +814,11 @@ struct QuotaSnapshot: Identifiable, Equatable, Sendable {
     let resetText: String
     let resetsAt: Date?
     let observedAt: Date?
-    let provider: UsageProvider
+    let provider: QuotaProvider
     let window: QuotaWindow?
     let group: String?
     let observationSource: String?
+    let glmPlan: GLMPlanLevel?
 
     init(
         id: String,
@@ -751,10 +827,11 @@ struct QuotaSnapshot: Identifiable, Equatable, Sendable {
         resetText: String,
         resetsAt: Date? = nil,
         observedAt: Date? = nil,
-        provider: UsageProvider = .codex,
+        provider: QuotaProvider = .codex,
         window: QuotaWindow? = nil,
         group: String? = nil,
-        observationSource: String? = nil
+        observationSource: String? = nil,
+        glmPlan: GLMPlanLevel? = nil
     ) {
         self.id = id
         self.title = title
@@ -766,6 +843,7 @@ struct QuotaSnapshot: Identifiable, Equatable, Sendable {
         self.window = window ?? QuotaWindow(rawValue: id)
         self.group = group
         self.observationSource = observationSource
+        self.glmPlan = glmPlan
     }
 
     var remainingPercent: Int { Int((remaining * 100).rounded()) }
@@ -774,10 +852,14 @@ struct QuotaSnapshot: Identifiable, Equatable, Sendable {
         let windowTitle: String = switch window {
         case .fiveHour: "5H"
         case .weekly: "7d"
+        case .monthly: "月"
         case nil: title
         }
-        guard provider == .antigravity else { return windowTitle }
-        return ["AGY", group, windowTitle].compactMap { $0 }.joined(separator: " ")
+        return switch provider {
+        case .codex: windowTitle
+        case .antigravity: ["AGY", group, windowTitle].compactMap { $0 }.joined(separator: " ")
+        case .glm: "GLM \(window == .monthly ? title : windowTitle)"
+        }
     }
 
     var displayTitle: String {
@@ -837,7 +919,7 @@ struct QuotaSnapshot: Identifiable, Equatable, Sendable {
         return "\(totalMinutes) 分钟后\(resetAction)"
     }
 
-    var resetAction: String { "重置" }
+    var resetAction: String { provider == .glm && resetsAt == nil ? "" : "重置" }
 
     func observationDescription(now: Date = Date()) -> String? {
         guard let observedAt else { return nil }

@@ -6,20 +6,21 @@ import os
 struct DashboardQuotaQuery: Sendable {
     private let window: DashboardQueryWindow
     private let history: [StoredQuotaEvent]
-    private let fallbackPlan: PlanKind?
-    private let antigravityQuotas: [QuotaSnapshot]
+    private let codexPlan: PlanKind?
+    private let liveQuotas: [QuotaSnapshot]
     private let resolved = OSAllocatedUnfairLock<DashboardQuotaAnalysis?>(initialState: nil)
 
     init(
         store: UsageReader, channel: UsageChannel,
-        window: DashboardQueryWindow, antigravityQuotas: [QuotaSnapshot]
+        window: DashboardQueryWindow, liveQuotas: [QuotaSnapshot]
     ) throws {
         self.window = window
         let includesCodex = channel.includes(.codex)
         history = includesCodex ? try store.quotaHistory() : []
-        // Antigravity still displays the account plan without reading Codex quota events.
-        fallbackPlan = includesCodex ? nil : try store.latestExplicitCodexPlan()
-        self.antigravityQuotas = channel.includes(.antigravity) ? antigravityQuotas : []
+        // Account identity stays the same under every usage filter.
+        codexPlan = try store.latestExplicitCodexPlan(at: window.nowMilliseconds)
+        // In-memory account quotas (Antigravity CLI/Orca, GLM API) are already provider-tagged.
+        self.liveQuotas = liveQuotas.filter { $0.provider.isVisible(in: channel) }
     }
 
     var isResolved: Bool { resolved.withLock { $0 != nil } }
@@ -29,7 +30,7 @@ struct DashboardQuotaQuery: Sendable {
             if let cached { return cached }
             let result = DashboardQuotaAnalysis(
                 window: window, rows: rows, history: history,
-                fallbackPlan: fallbackPlan, antigravityQuotas: antigravityQuotas
+                codexPlan: codexPlan, liveQuotas: liveQuotas
             )
             cached = result
             return result
@@ -46,7 +47,7 @@ struct DashboardQuotaAnalysis {
     let consumption: QuotaConsumptionHistory
 
     init(window: DashboardQueryWindow, rows: DashboardUsageRows,
-         history events: [StoredQuotaEvent], fallbackPlan: PlanKind?, antigravityQuotas: [QuotaSnapshot]) {
+         history events: [StoredQuotaEvent], codexPlan: PlanKind?, liveQuotas: [QuotaSnapshot]) {
         let nowMilliseconds = window.nowMilliseconds
         let quotaHistory = events.filter { $0.observation.observedAtMilliseconds <= nowMilliseconds }
         let tokens = quotaHistory.isEmpty ? [] : rows.historical.compactMap { row -> (Int64, Double)? in
@@ -67,21 +68,23 @@ struct DashboardQuotaAnalysis {
         // same fingerprint tie-break as latestQuotas(). Keep display and cutoff separate.
         let latest = events.first { $0.observation.kind == .weekly }?.observation
         let current = Self.quotas(weekly: latest, now: window.now, calendar: window.calendar)
-        snapshots = current.quotas + antigravityQuotas.filter { $0.provider == .antigravity }
+        snapshots = current.quotas + liveQuotas.filter { $0.provider != .codex }
         issues = current.issues
-        let explicit = fallbackPlan ?? rows.all.last { $0.provider == .codex && !$0.plan.isInferred }?.plan.kind
-        planName = (explicit ?? .free).displayName
+        planName = codexPlan?.displayName ?? DashboardSnapshot.unknownCodexPlan
     }
 
-    /// Weekly consumption, attribution and related issues belong to Codex.
-    /// Keep the account plan available just as in a filtered database query.
+    /// Weekly consumption, attribution and related issues belong to the provider whose
+    /// quota is persisted with its tokens. Keep the account plan available just as in a
+    /// filtered database query.
     init(aggregate: DashboardQuotaAnalysis, provider: UsageProvider, now: Date) {
         planName = aggregate.planName
-        snapshots = aggregate.snapshots.filter { $0.provider == provider }
-        issues = provider == .codex ? aggregate.issues : []
-        history = provider == .codex ? aggregate.history : QuotaHistorySnapshot.make(events: [], now: now)
-        days = provider == .codex ? aggregate.days : [:]
-        consumption = provider == .codex ? aggregate.consumption : QuotaConsumptionHistory()
+        let channel = UsageChannel(providers: [provider])
+        snapshots = aggregate.snapshots.filter { $0.provider.isVisible(in: channel) }
+        let attributed = provider.meters.supportsTokenAttribution
+        issues = attributed ? aggregate.issues : []
+        history = attributed ? aggregate.history : QuotaHistorySnapshot.make(events: [], now: now)
+        days = attributed ? aggregate.days : [:]
+        consumption = attributed ? aggregate.consumption : QuotaConsumptionHistory()
     }
 
     private static func quotas(

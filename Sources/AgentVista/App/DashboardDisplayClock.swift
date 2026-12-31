@@ -40,7 +40,8 @@ final class DashboardDisplayClock {
             $0.dateInterval(of: .day, for: current.now)?.end
         }
         for snapshot in [aggregate, selected].compactMap({ $0 }) {
-            dates += snapshot.quotas.compactMap(\.resetsAt)
+            dates += snapshot.quotas.compactMap(\.expiresAt)
+            if let expiry = snapshot.deepSeekBalance?.expiresAt { dates.append(expiry) }
             if let expiry = snapshot.antigravityPlanInference?.expiresAt { dates.append(expiry) }
         }
         guard let next = dates.filter({ $0 > current.now }).min(), next != deadline else { return }

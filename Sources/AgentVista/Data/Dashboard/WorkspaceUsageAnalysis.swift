@@ -375,7 +375,16 @@ private struct ProjectUsageIdentityNode: Hashable {
     let identity: String
 }
 
+private extension StoredUsageQueryRow {
+    // These sources have exactly one deduplicated usage event per model request.
+    // Codex and Antigravity can report several deltas for the same call.
+    var modelRequestID: String? {
+        provider == .glm || provider == .deepSeek ? fingerprint : nil
+    }
+}
+
 private struct WorkspaceRollupKey: Hashable {
+    let requestID: String?
     let provider: UsageProvider
     let threadID: String
     let turnID: String?
@@ -386,6 +395,7 @@ private struct WorkspaceRollupKey: Hashable {
     let workspace: WorkspaceUsageKey
 
     init(row: StoredUsageQueryRow) {
+        requestID = row.modelRequestID
         provider = row.provider
         threadID = row.threadID
         turnID = row.turnID
@@ -517,7 +527,9 @@ private struct ProjectReplyUsageAccumulator {
         if row.threadID != ownerThreadID { subagentThreadIDs.insert(row.threadID) }
         if !row.model.isEmpty {
             modelCalls.insert(ProjectReplyModelCallKey(
-                threadID: row.threadID, turnID: sourceTurnID, model: row.model
+                threadID: row.threadID,
+                turnID: row.modelRequestID ?? sourceTurnID,
+                model: row.model
             ))
             try modelUsage[row.model, default: UsageAggregate()].add(row, context: "workspace.reply.model.\(row.model)")
         }

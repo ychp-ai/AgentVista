@@ -14,7 +14,7 @@ final class DashboardQueryService {
         usageCalendar: Calendar? = nil,
         firstSubscriptionDate: Date? = nil,
         channel: UsageChannel = .all,
-        antigravityQuotas: [QuotaSnapshot] = [],
+        liveQuotas: [QuotaSnapshot] = [],
         antigravityPlanInference: AntigravityPlanInference? = nil,
         metadata: UsageThreadMetadata = UsageThreadMetadata()
     ) throws -> DashboardSnapshot {
@@ -22,7 +22,7 @@ final class DashboardQueryService {
             try prepare(
                 now: now, calendar: calendar, usageCalendar: usageCalendar,
                 firstSubscriptionDate: firstSubscriptionDate, channel: channel,
-                antigravityQuotas: antigravityQuotas, antigravityPlanInference: antigravityPlanInference,
+                liveQuotas: liveQuotas, antigravityPlanInference: antigravityPlanInference,
                 metadata: metadata
             )
         }
@@ -32,7 +32,7 @@ final class DashboardQueryService {
     /// The caller pins revisions, event rows and all other inputs in one read snapshot.
     func prepare(
         now: Date, calendar: Calendar, usageCalendar: Calendar?, firstSubscriptionDate: Date?,
-        channel: UsageChannel, antigravityQuotas: [QuotaSnapshot],
+        channel: UsageChannel, liveQuotas: [QuotaSnapshot],
         antigravityPlanInference: AntigravityPlanInference?, metadata: UsageThreadMetadata
     ) throws -> PreparedDashboardQuery {
         let window = try DashboardQueryWindow(
@@ -62,7 +62,7 @@ final class DashboardQueryService {
         let activity = try ActivityRankingQuery(store: store, window: window, channel: channel)
         let workspace = try WorkspaceUsageQuery(store: store, window: window, channel: channel)
         let quota = try DashboardQuotaQuery(
-            store: store, channel: channel, window: window, antigravityQuotas: antigravityQuotas
+            store: store, channel: channel, window: window, liveQuotas: liveQuotas
         )
         return PreparedDashboardQuery(
             window: window, channel: channel, rows: rows, activity: activity, workspace: workspace,
@@ -86,6 +86,7 @@ struct PreparedDashboardQuery: Sendable {
     let historyAnalysis: DashboardHistoryAnalysis?
 
     fileprivate let selection: UsageProvider?
+    var deepSeekBalance: DeepSeekBalance?
 
     var aggregateQuota: DashboardQuotaAnalysis {
         precondition(channel == .all)
@@ -136,6 +137,7 @@ struct PreparedDashboardQuery: Sendable {
             periods: try trends.periods(worktimeByPeriodID: workspaces.worktimeByPeriodID),
             subscriptionCycle: window.subscriptionCycle,
             quotas: quota.snapshots,
+            deepSeekBalance: deepSeekBalance,
             quotaHistory: quota.history,
             rollingSevenDayQuotaConsumption: quota.consumption.total(from: quota.history.start),
             outputTokenRate: workspaces.outputTokenRate,

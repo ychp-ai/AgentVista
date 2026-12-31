@@ -14,7 +14,7 @@ final class DashboardQueryServiceTests: XCTestCase {
             try store.inReadSnapshot {
                 try service.prepare(
                     now: date, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: nil,
-                    channel: .all, antigravityQuotas: [], antigravityPlanInference: nil, metadata: .init()
+                    channel: .all, liveQuotas: [], antigravityPlanInference: nil, metadata: .init()
                 )
             }
         }
@@ -168,7 +168,7 @@ final class DashboardQueryServiceTests: XCTestCase {
             try store.inReadSnapshot {
                 try service.prepare(
                     now: now, calendar: UsageCalendar.utc, usageCalendar: nil, firstSubscriptionDate: nil,
-                    channel: .all, antigravityQuotas: [], antigravityPlanInference: nil, metadata: .init()
+                    channel: .all, liveQuotas: [], antigravityPlanInference: nil, metadata: .init()
                 )
             }
         }
@@ -1593,7 +1593,7 @@ final class DashboardQueryServiceTests: XCTestCase {
         XCTAssertTrue(snapshot.quotas.isEmpty)
         XCTAssertTrue(snapshot.models.isEmpty)
         XCTAssertTrue(snapshot.dailyUsage.isEmpty)
-        XCTAssertEqual(snapshot.planName, "Free")
+        XCTAssertEqual(snapshot.planName, DashboardSnapshot.unknownCodexPlan)
         XCTAssertEqual(snapshot.activityRankings, .empty)
         XCTAssertEqual(snapshot.workspaceUsage, .empty)
     }
@@ -3352,6 +3352,7 @@ final class DashboardQueryServiceTests: XCTestCase {
     func testDisplaysLatestRecognizedPlanByItsPublishedName() throws {
         let now = Date(timeIntervalSince1970: 10_000)
         let cases = [
+            ("free", "Free"),
             ("go", "Go"),
             ("prolite", "Pro 100"),
             ("pro", "Pro 200"),
@@ -3359,8 +3360,21 @@ final class DashboardQueryServiceTests: XCTestCase {
             ("team", "Business Standard"),
             ("business", "Business Standard"),
             ("self_serve_business_prolite", "Business Premium"),
+            ("self_serve_business_usage_based", "Business 按量计费"),
             ("enterprise", "Enterprise"),
-            ("edu", "Edu")
+            ("ent26", "Enterprise"),
+            ("hc_consumption", "Enterprise"),
+            ("law", "Enterprise"),
+            ("finserv", "Enterprise"),
+            ("enterprise_cbp_automation", "Enterprise 自动化"),
+            ("enterprise_cbp_usage_based", "Enterprise 按量计费"),
+            ("edu", "Edu"),
+            ("education", "Edu"),
+            ("edu_plus", "Edu Plus"),
+            ("edu_pro", "Edu Pro"),
+            ("sci", "Academic Researchers"),
+            ("sci_plus", "Academic Researchers Plus"),
+            (" PROLITE ", "Pro 100")
         ]
         for (rawPlan, expectedName) in cases {
             let store = try makeStore()
@@ -3376,6 +3390,42 @@ final class DashboardQueryServiceTests: XCTestCase {
 
             XCTAssertEqual(snapshot.planName, expectedName, rawPlan)
         }
+    }
+
+    func testCodexPlanFollowsQuotaOnlyChangesAcrossChannelsAndIgnoresUnconfirmedTiers() throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let store = try makeStore()
+        func weekly(_ id: String, _ seconds: TimeInterval, _ raw: String?) -> StoredQuotaEvent {
+            StoredQuotaEvent(fingerprint: id, threadID: "thread-1", observation: .init(
+                kind: .weekly, observedAtMilliseconds: Int64((10_000 + seconds) * 1000),
+                windowMinutes: 10_080, remaining: 0.5, resetsAtMilliseconds: 20_000_000,
+                plan: PlanResolver.resolve(rawValue: raw)), sourceKind: .cli)
+        }
+        try store.commit(batch(events: [
+            usage("plus", at: now.addingTimeInterval(-10), total: 1, planRaw: "plus"),
+            usage("newer", at: now.addingTimeInterval(-2), total: 1, planRaw: "")
+        ], quotas: [
+            weekly("older", -20, "free"), weekly("upgrade", -5, "prolite"),
+            weekly("inferred", -1, "unknown"), weekly("future", 1, "promax")
+        ]))
+        let query = DashboardQueryService(store: store)
+        for channel in [UsageChannel.all, .codex, .glm, .antigravity, .noneSelected] {
+            let current = try query.snapshot(now: now, calendar: .current, channel: channel)
+            XCTAssertEqual(current.planName, "Pro 100")
+        }
+        XCTAssertEqual(try query.snapshot(now: now.addingTimeInterval(2), calendar: .current).planName, "Pro 500")
+        XCTAssertEqual(try query.snapshot(now: now.addingTimeInterval(-6), calendar: .current).planName, "Plus")
+    }
+
+    func testCodexPlanUsesWeeklyObservationWhenNoUsageHasAnExplicitTier() throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let store = try makeStore()
+        try store.commit(batch(events: [usage("unknown", at: now.addingTimeInterval(-2), total: 1, planRaw: "unrecognized")],
+                               quotas: [quota("weekly", kind: .weekly, now: now, reset: now.addingTimeInterval(600))]))
+        let query = DashboardQueryService(store: store)
+        XCTAssertEqual(try query.snapshot(now: now.addingTimeInterval(-1), calendar: .current).planName,
+                       DashboardSnapshot.unknownCodexPlan)
+        XCTAssertEqual(try query.snapshot(now: now, calendar: .current).planName, "Plus")
     }
 
     func testLegacyPlanStorageUsesRecognizedRawPlanInsteadOfItsOldFallback() throws {

@@ -262,7 +262,7 @@ struct ModelUsagePanel: View {
                 )
                 .foregroundStyle(AgentVistaTheme.dashboardMutedText)
             } else {
-                ScrollView(.vertical) {
+                AgentVistaScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(ranking.entries.enumerated()), id: \.element.id) { index, entry in
                             modelRow(entry, rank: index + 1)
@@ -540,11 +540,11 @@ private struct ModelCostDetailCard: View {
                     value: ModelCostFormatter.usd(total, approximate: usesReferencePricing),
                     emphasized: true
                 )
-                Text(
-                    usesReferencePricing
-                        ? "该模型没有独立公开价，按 \(rule.modelID) 参考价估算；不代表订阅实际账单。"
-                        : "按标准 API 单价估算，不代表订阅实际账单；未计长上下文、缓存写入和工具调用附加费。"
-                )
+                Text(rule.modelID.hasPrefix("deepseek-")
+                    ? "按 DeepSeek 高峰时段美元参考价估算，未区分空闲时段，也未计入工具费用。"
+                    : usesReferencePricing
+                        ? "未收录该模型的独立单价，按 \(rule.modelID) 参考价估算。"
+                        : "按标准 API 单价估算，未计长上下文、缓存写入和工具调用附加费。")
                     .font(.system(size: 9.5))
                     .foregroundStyle(AgentVistaTheme.dashboardMutedText)
                     .fixedSize(horizontal: false, vertical: true)

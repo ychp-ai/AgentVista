@@ -16,6 +16,7 @@ final class DashboardRefreshCoordinator {
     private let sleeper: Sleeper
     private var startup: Startup = .idle
     private var refreshTask: Task<Void, Never>?
+    private var activeScope: DashboardRefreshScope = .all
     private var rebuildTask: Task<Void, Never>?
     private var automaticTask: Task<Void, Never>?
 
@@ -42,11 +43,19 @@ final class DashboardRefreshCoordinator {
         }
     }
 
-    func refresh(_ operation: @escaping Operation) async {
-        if let active = rebuildTask ?? refreshTask {
-            await active.value
+    func refresh(in scope: DashboardRefreshScope, _ operation: @escaping Operation) async {
+        if let rebuildTask {
+            await rebuildTask.value
             return
         }
+        if let active = refreshTask {
+            let covered = activeScope.covers(scope)
+            await active.value
+            // A manual refresh must also reach services omitted by an in-flight poll.
+            if !covered, !Task.isCancelled { await refresh(in: scope, operation) }
+            return
+        }
+        activeScope = scope
         let task = Task { [weak self] in
             defer { self?.refreshTask = nil }
             await operation()

@@ -302,15 +302,30 @@ extension UsageReader {
         bindings.append(contentsOf: providers.map { .text($0.rawValue) })
     }
 
-    func latestExplicitCodexPlan() throws -> PlanKind? {
-        try database.firstMappedQuery(sql: """
-            SELECT plan, plan_raw, plan_is_inferred FROM usage_events
-            WHERE provider = 'codex'
+    /// An account change can arrive in rate_limits without any new tokens.
+    /// Both reads use provider/time indexes. Usage wins a timestamp tie.
+    func latestExplicitCodexPlan(at milliseconds: Int64) throws -> PlanKind? {
+        typealias Observation = (time: Int64, kind: PlanKind)
+        func explicit(_ values: [String: SQLiteValue], table: String) throws -> Observation? {
+            let row = SQLiteRow(table: table, values: values)
+            let plan = try SQLitePlanResolution.from(row: row)
+            guard !plan.isInferred else { return nil }
+            return (try row.requiredInt64("observed_at_ms"), plan.kind)
+        }
+        let usage = try database.firstMappedQuery(sql: """
+            SELECT observed_at_ms, plan, plan_raw, plan_is_inferred FROM usage_events
+            WHERE provider = 'codex' AND observed_at_ms <= ? AND (plan_is_inferred = 0 OR plan_raw IS NOT NULL)
             ORDER BY observed_at_ms DESC, fingerprint DESC
-            """) { values in
-                let plan = try SQLitePlanResolution.from(row: SQLiteRow(table: "usage_events", values: values))
-                return plan.isInferred ? nil : plan.kind
+            """, bindings: [.integer(milliseconds)]) { try explicit($0, table: "usage_events") }
+        let quota = try database.firstMappedQuery(sql: """
+            SELECT observed_at_ms, plan, plan_raw, plan_is_inferred FROM quota_snapshots
+            WHERE provider = 'codex' AND kind = 'weekly' AND window_minutes = 10080
+              AND observed_at_ms > ? AND observed_at_ms <= ? AND (plan_is_inferred = 0 OR plan_raw IS NOT NULL)
+            ORDER BY observed_at_ms DESC, fingerprint DESC
+            """, bindings: [.integer(usage?.time ?? .min), .integer(milliseconds)]) {
+                try explicit($0, table: "quota_snapshots")
             }
+        return quota?.kind ?? usage?.kind
     }
 
     func turnLifecycleEvents(

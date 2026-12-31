@@ -10,8 +10,16 @@ enum NotchSummaryLayout {
     static func label(for presentation: StatusItemPresentation, quotaDisplay: QuotaDisplayPreference) -> String {
         guard !presentation.metrics.isEmpty else { return "暂无额度" }
         let term = quotaDisplay == .remaining ? "剩余" : "已用"
+        if presentation.metrics.contains(where: { $0.fraction == nil }) {
+            return presentation.metrics.count == 1 ? "可用余额" : "额度与余额"
+        }
         if presentation.metrics.count > 1 { return "额度\(term)" }
-        return presentation.metrics[0].paletteRole == .fiveHour ? "5H 额度\(term)" : "7 天\(term)"
+        switch presentation.metrics[0].window {
+        case .fiveHour: return "5H 额度\(term)"
+        case .weekly: return "7 天\(term)"
+        case .monthly: return "月额度\(term)"
+        case nil: return "额度\(term)"
+        }
     }
 
     static func width(for presentation: StatusItemPresentation, quotaDisplay: QuotaDisplayPreference) -> CGFloat {

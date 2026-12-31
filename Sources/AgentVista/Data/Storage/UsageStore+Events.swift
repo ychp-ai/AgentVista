@@ -62,7 +62,7 @@ extension UsageStore {
         guard sourceKinds.allSatisfy({ $0.provider == batch.provider }) else {
             throw UsageStoreError.providerSourceMismatch
         }
-        if batch.provider == .antigravity {
+        if batch.provider != .codex {
             let fileID = batch.file.fileID
             guard batch.usageEvents.allSatisfy({ $0.sourceFileID == fileID }),
                   batch.stateEvents.allSatisfy({ $0.sourceFileID == fileID }),
@@ -136,6 +136,24 @@ extension UsageStore {
             FROM usage_events WHERE provider = 'codex'
             GROUP BY observed_at_ms - observed_at_ms % 3600000, provider, model, plan
             """)
+    }
+
+    /// A local client may rewrite or rotate an entire session. Replace changed sessions
+    /// and their derived hourly totals together, keeping the previous snapshot on failure.
+    func applyModelUsage(_ batches: [ImportBatch], provider: UsageProvider, rebuilding: Bool) throws {
+        guard provider == .glm || provider == .deepSeek,
+              batches.allSatisfy({ $0.provider == provider }) else { throw UsageStoreError.providerSourceMismatch }
+        try database.inTransaction {
+            if rebuilding { try clearImportedData(provider: provider) }
+            for batch in batches {
+                try Task.checkCancellation()
+                if !rebuilding, try fileCheckpoint(fileID: batch.file.fileID) != nil {
+                    try invalidateSourceFileInCurrentTransaction(provider: provider, fileID: batch.file.fileID)
+                }
+                try commitInCurrentTransaction(batch)
+            }
+            try Task.checkCancellation()
+        }
     }
 
     func resetImportedData(provider: UsageProvider = .codex) throws {

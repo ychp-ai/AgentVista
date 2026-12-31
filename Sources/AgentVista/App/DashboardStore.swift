@@ -36,8 +36,11 @@ final class DashboardStore {
     private(set) var isRebuildingData = false
     private(set) var rebuildProgress: ImportProgress?
     private(set) var isAutomaticRefreshEnabled: Bool
+    private var quotaAutomaticRefreshEnabled: Bool?
+    private var pollsQuotas: Bool { quotaAutomaticRefreshEnabled ?? isAutomaticRefreshEnabled }
     private(set) var sourceSummary: SourceSummary?
     private(set) var selectedChannel: UsageChannel = .all
+    private let preferences: UserDefaults?
     private(set) var isChannelLoading = false
     var aggregateSnapshot: DashboardSnapshot? {
         publishedAggregate?.displayed(at: displayClock.now)
@@ -50,6 +53,8 @@ final class DashboardStore {
     private var backfillTask: Task<Void, Never>?
     private var channelTask: Task<Void, Never>?
     private var quotaRefreshTask: Task<Void, Never>?
+    private var activeQuotaServices: Set<SubscriptionService> = []
+    private var pendingQuotaServices: Set<SubscriptionService> = []
     private var pendingChannelUpdate: DashboardUpdate?
     private var refreshFailed = false
 
@@ -59,7 +64,8 @@ final class DashboardStore {
         automaticRefreshEnabled: Bool = true,
         sleeper: @escaping DashboardRefreshCoordinator.Sleeper = { duration in
             try await ContinuousClock().sleep(for: duration)
-        }
+        },
+        preferences: UserDefaults? = nil
     ) {
         self.client = client
         displayClock = DashboardDisplayClock(client: client)
@@ -67,11 +73,15 @@ final class DashboardStore {
         publication = DashboardPublicationPolicy { try await client.loadCached() }
         refreshCoordinator = DashboardRefreshCoordinator(interval: usageRefreshInterval, sleeper: sleeper)
         isAutomaticRefreshEnabled = automaticRefreshEnabled
+        self.preferences = preferences
+        quotaAutomaticRefreshEnabled = preferences?.object(forKey: AppPreferenceKeys.quotaAutomaticRefreshEnabled) as? Bool
+        selectedChannel = preferences.map { UsageChannel.persisted(from: $0) } ?? .all
     }
 
     static func live() -> DashboardStore {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let codexRoot = home.appendingPathComponent(".codex", isDirectory: true)
+        AppIdentityMigration.migrateQuotaScopeDefaults()
         let client: any DashboardDataClient
         do {
             let databaseURL = try AppIdentityMigration.prepareDatabase(
@@ -83,12 +93,16 @@ final class DashboardStore {
                 firstSubscriptionDate: { SubscriptionCyclePreference.load() },
                 antigravityRoots: AntigravitySourceRoots(home: home),
                 antigravityPreferences: { AntigravityPreferences.load() },
+                antigravityCLIInstalled: { AntigravityCLIQuotaReader.executable(home: home) != nil },
                 antigravityQuotaFetcher: { observedAt, calendar in
                     await AntigravityCLIQuotaReader.fetch(home: home, observedAt: observedAt, calendar: calendar)
                 },
                 antigravityModelFetcher: { observedAt in
                     await AntigravityCLIQuotaReader.fetchModels(home: home, observedAt: observedAt)
-                }
+                },
+                modelUsageHome: home,
+                glm: .glm(home: home),
+                deepSeek: .deepSeek(home: home)
             )
         } catch {
             client = UnavailableDashboardDataClient()
@@ -98,7 +112,8 @@ final class DashboardStore {
         ) as? Bool ?? true
         let store = DashboardStore(
             client: client,
-            automaticRefreshEnabled: automaticRefreshEnabled
+            automaticRefreshEnabled: automaticRefreshEnabled,
+            preferences: .standard
         )
         Task { @MainActor [weak store] in
             await store?.start()
@@ -156,6 +171,7 @@ final class DashboardStore {
             return
         }
         selectedChannel = channel
+        if let preferences { channel.save(to: preferences) }
         cancelChannelQuery()
         // The final rebuilt aggregate will resolve whichever selection is current.
         guard !isRebuildingData else { return }
@@ -301,7 +317,7 @@ final class DashboardStore {
     func refreshWhileMenuBarIsPresented() async {
         await refreshCoordinator.refreshWhileMenuBarIsPresented(
             whileEnabled: { isAutomaticRefreshEnabled },
-            refresh: { await self.refreshUsage() }
+            refresh: { await self.refreshAutomatically(localOnly: true) }
         )
     }
 
@@ -309,25 +325,38 @@ final class DashboardStore {
         await refreshUsage()
     }
 
-    func refreshUsage() async {
-        await refreshCoordinator.refresh { [weak self] in
-            await self?.performRefresh()
+    func refreshQuotas() {
+        refreshQuotasInBackground(in: .quotas)
+    }
+
+    private func refreshAutomatically(localOnly: Bool = false) async {
+        let scope = DashboardRefreshScope.automatic(
+            in: preferences, usage: isAutomaticRefreshEnabled, quotas: pollsQuotas && !localOnly
+        )
+        guard !scope.isEmpty else { return }
+        await refreshUsage(in: scope)
+    }
+
+    func refreshUsage(in scope: DashboardRefreshScope = .all) async {
+        await refreshCoordinator.refresh(in: scope) { [weak self] in
+            await self?.performRefresh(in: scope)
         }
     }
 
-    private func performRefresh() async {
-        refreshQuotasInBackground()
+    private func performRefresh(in scope: DashboardRefreshScope) async {
+        refreshQuotasInBackground(in: scope)
+        guard !scope.usageProviders.isEmpty else { return }
         publication.beginForeground()
         let started = publication.version
         isRefreshing = true
         defer { isRefreshing = false }
         var result: DashboardUpdate
         do {
-            result = try await client.refreshForDisplay()
+            result = try await client.refreshForDisplay(in: scope)
             // Confirm a transient partial read before publishing it to the UI.
             if case .stale = result.aggregate, result.shouldConfirmPartialRead {
                 try Task.checkCancellation()
-                result = try await client.refreshForDisplay()
+                result = try await client.refreshForDisplay(in: scope)
             }
         } catch {
             guard publication.acceptsForeground(started) else { return }
@@ -344,17 +373,36 @@ final class DashboardStore {
 
     var isRefreshingQuotas: Bool { quotaRefreshTask != nil }
 
-    private func refreshQuotasInBackground() {
-        guard !isRebuildingData, quotaRefreshTask == nil else { return }
+    private func refreshQuotasInBackground(in scope: DashboardRefreshScope = .all) {
+        guard !isRebuildingData else { return }
+        // Codex quota is part of its local import. A manual pass may request
+        // additional account observations while a narrower poll is running.
+        let requested = scope.quotaServices
+        guard !requested.isEmpty else { return }
+        guard quotaRefreshTask == nil else {
+            pendingQuotaServices.formUnion(requested.subtracting(activeQuotaServices))
+            return
+        }
+        activeQuotaServices = requested
         let client = self.client
         quotaRefreshTask = Task { @MainActor [weak self, client] in
-            defer { self?.quotaRefreshTask = nil }
+            defer { self?.finishQuotaRefresh() }
             do {
-                guard try await client.updateQuotaObservations(), !Task.isCancelled, let self else { return }
+                guard try await client.updateQuotaObservations(in: scope), !Task.isCancelled, let self else { return }
                 try await self.publication.reloadForQuota(publish: self.publish)
             } catch {
                 // The local quota fallback and usage import remain available.
             }
+        }
+    }
+
+    private func finishQuotaRefresh() {
+        quotaRefreshTask = nil
+        activeQuotaServices.removeAll()
+        let pending = pendingQuotaServices
+        pendingQuotaServices.removeAll()
+        if !Task.isCancelled, !pending.isEmpty {
+            refreshQuotasInBackground(in: .init(quotaServices: pending))
         }
     }
 
@@ -408,9 +456,14 @@ final class DashboardStore {
         updateAutomaticRefresh()
     }
 
+    func setQuotaAutomaticRefreshEnabled(_ isEnabled: Bool) {
+        quotaAutomaticRefreshEnabled = isEnabled
+        updateAutomaticRefresh()
+    }
+
     private func updateAutomaticRefresh() {
-        refreshCoordinator.updateAutomaticRefresh(enabled: isAutomaticRefreshEnabled) { [weak self] in
-            await self?.refreshUsage()
+        refreshCoordinator.updateAutomaticRefresh(enabled: isAutomaticRefreshEnabled || pollsQuotas) { [weak self] in
+            await self?.refreshAutomatically()
         }
     }
 
@@ -439,8 +492,30 @@ final class DashboardStore {
             await publishEarlySources(scope: .foreground)
             await publishEarlySources(scope: .history)
         }
-        await refresh()
+        await refreshUsage(in: .init(usageProviders: [.antigravity]))
         if isEnabled { launchBackfill() }
+    }
+
+    func modelUsagePreferenceDidChange(_ service: AccountService) async {
+        invalidateReads(.collection)
+        await refreshUsage(in: .init(usageProviders: [service.usageProvider]))
+    }
+
+    func quotaSettingsDidChange(_ target: SubscriptionService) async {
+        invalidateReads(.collection)
+        guard !isRebuildingData else { return }
+        if activeQuotaServices.contains(target) {
+            // The in-flight response may belong to the old key. Recheck after it finishes.
+            pendingQuotaServices.insert(target)
+        } else {
+            refreshQuotasInBackground(in: .init(quotaServices: [target]))
+        }
+        // Immediately drop a disabled or replaced account, even while its request is pending.
+        do {
+            try await publication.reloadForQuota(publish: publish)
+        } catch {
+            publishRefreshFailure()
+        }
     }
 
     private func publishEarlySources(scope: ImportScope) async {

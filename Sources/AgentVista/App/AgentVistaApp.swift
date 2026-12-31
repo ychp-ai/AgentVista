@@ -30,7 +30,6 @@ struct AgentVistaApp: App {
             AgentVistaAppearanceContainer {
                 SettingsView(
                     store: appDelegate.store,
-                    reminderController: appDelegate.usageReminderController,
                     updateService: appDelegate.updateService
                 )
                     .background(

@@ -52,7 +52,8 @@ enum MenuBarUpdateText {
 
 enum MenuBarQuotaResetText {
     static func text(for quota: QuotaSnapshot, now: Date = Date()) -> String {
-        quota.detailedResetDescription(now: now) ?? "\(quota.resetText) 重置"
+        if quota.resetAction.isEmpty { return quota.resetText }
+        return quota.detailedResetDescription(now: now) ?? "\(quota.resetText) \(quota.resetAction)"
     }
 }
 
@@ -130,21 +131,6 @@ enum MenuBarSummaryLayout: Equatable {
     }
 }
 
-struct MenuBarQuotaGroup: Identifiable {
-    let provider: UsageProvider
-    let quotas: [QuotaSnapshot]
-
-    var id: String { provider.rawValue }
-
-    static func groups(channel: UsageChannel, quotas: [QuotaSnapshot]) -> [MenuBarQuotaGroup] {
-        UsageProvider.allCases
-            .filter { channel.includes($0) }
-            .map { provider in
-                MenuBarQuotaGroup(provider: provider, quotas: quotas.filter { $0.provider == provider })
-            }
-    }
-}
-
 private struct MenuBarContentHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
 
@@ -166,7 +152,7 @@ struct MenuBarAdaptiveScrollView<Content: View>: View {
     }
 
     var body: some View {
-        ScrollView {
+        AgentVistaScrollView {
             content.background {
                 GeometryReader { geometry in
                     Color.clear.preference(key: MenuBarContentHeightKey.self, value: geometry.size.height)
@@ -187,9 +173,7 @@ struct MenuBarPopoverView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(AppPreferenceKeys.showsFiveHourQuota) private var showsFiveHourQuota = true
-    @AppStorage(AppPreferenceKeys.showsWeeklyQuota) private var showsWeeklyQuota = true
-    @AppStorage(AppPreferenceKeys.antigravityPlan) private var antigravityPlanRaw = AntigravityPlanPreference.unspecified.rawValue
+    private var quotaSettings = DashboardQuotaSettings()
 
     let store: DashboardStore
     let updateService: AppUpdateService
@@ -199,15 +183,6 @@ struct MenuBarPopoverView: View {
     private let screenHeight: CGFloat
     @State private var showsDetails = false
     @State private var quotaRange: MenuBarQuotaRange = .today
-
-    private var visibleQuotas: [QuotaSnapshot] {
-        store.snapshot?.visibleQuotas(showsFiveHour: showsFiveHourQuota, showsWeekly: showsWeeklyQuota) ?? []
-    }
-
-    private func missingAntigravityWeeklyText(in quotas: [QuotaSnapshot]) -> String? {
-        guard showsWeeklyQuota, !quotas.contains(where: { $0.window == .weekly }) else { return nil }
-        return "7d 暂无额度数据"
-    }
 
     init(
         store: DashboardStore,
@@ -358,17 +333,26 @@ struct MenuBarPopoverView: View {
 
     @ViewBuilder
     private var popoverContent: some View {
+        if let snapshot = store.aggregateSnapshot ?? store.snapshot {
+            let display = quotaSettings.presentation(for: snapshot)
+            ForEach(display.cards) { card in
+                switch card {
+                case .group(let group):
+                    usageCard(group, display: display, snapshot: snapshot)
+                case .balance(let balance):
+                    DeepSeekBalanceRow(balance: balance).dashboardCard(padding: 14)
+                }
+            }
+        }
+
         if store.selectedChannel == .noneSelected {
             unavailableCard(MenuBarUnavailableContent(
-                title: "未选择渠道", description: "选择 Codex 或 Antigravity 查看用量。",
+                title: "未选择渠道", description: "选择 Codex、Antigravity、GLM 或 DeepSeek 查看用量。",
                 systemImage: "line.3.horizontal.decrease.circle", showsRefresh: false
             ))
         } else if let content = MenuBarUnavailableContent.content(for: store.state) {
             unavailableCard(content)
-        } else if let snapshot = store.snapshot {
-            ForEach(MenuBarQuotaGroup.groups(channel: snapshot.channel, quotas: visibleQuotas)) { group in
-                usageCard(group)
-            }
+        } else if store.snapshot != nil {
             todayCard
         }
     }
@@ -421,7 +405,7 @@ struct MenuBarPopoverView: View {
                     .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 0)
 
             UsageChannelPicker(store: store, compact: true)
 
@@ -450,24 +434,15 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func usageCard(_ group: MenuBarQuotaGroup) -> some View {
+    private func usageCard(
+        _ group: DashboardQuotaGroup, display: DashboardQuotaPresentation, snapshot: DashboardSnapshot
+    ) -> some View {
         VStack(spacing: 12) {
             HStack {
                 HStack(spacing: 6) {
-                    if group.provider == .codex {
-                        Image("CodexIcon")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 18, height: 18)
-                    } else {
-                        Image(systemName: "sparkles")
-                    }
+                    SubscriptionServiceIcon(service: .init(provider: group.provider))
                     TimelineView(.periodic(from: .now, by: 60)) { context in
-                        let title = group.provider == .codex
-                            ? "Codex · \(store.snapshot?.planName ?? "未检测到")"
-                            : AntigravityPlanPreference.resolved(from: antigravityPlanRaw).providerLabel(
-                                "Antigravity", inference: store.snapshot?.antigravityPlanInference, at: context.date
-                            )
+                        let title = display.title(for: group.provider, at: context.date)
                         Text(title)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -480,12 +455,13 @@ struct MenuBarPopoverView: View {
 
             quotaSection(group)
 
-            if let snapshot = store.snapshot,
-               group.provider == .codex,
+            if group.provider == .codex,
                group.quotas.contains(where: { $0.window == .weekly }) {
+                let expanded = showsDetails && store.snapshot != nil
+                let range: MenuBarQuotaRange = expanded ? quotaRange : .today
                 HStack {
-                    LabeledContent(quotaRange == .today ? "Codex 今日额度消耗" : "Codex 近 7 日额度消耗") {
-                        Text(quotaRange.consumption(in: snapshot).formatted)
+                    LabeledContent(range == .today ? "Codex 今日额度消耗" : "Codex 近 7 日额度消耗") {
+                        Text(range.consumption(in: snapshot).formatted)
                             .font(AgentVistaTheme.metricFont(size: 16))
                             .foregroundStyle(AgentVistaTheme.dashboardAccent)
                             .monospacedDigit()
@@ -493,7 +469,7 @@ struct MenuBarPopoverView: View {
                     .font(.caption)
                     .accessibilityElement(children: .combine)
                     .help(QuotaConsumption.help)
-                    if showsDetails {
+                    if expanded {
                         Picker("趋势范围", selection: $quotaRange) {
                             Text("今日").tag(MenuBarQuotaRange.today)
                             Text("7 日").tag(MenuBarQuotaRange.sevenDays)
@@ -503,9 +479,9 @@ struct MenuBarPopoverView: View {
                         .frame(width: 112)
                     }
                 }
-                if showsDetails {
+                if expanded {
                     Divider().overlay(AgentVistaTheme.dashboardBorder)
-                    MenuBarQuotaHistoryChart(history: snapshot.quotaHistory, timeRange: quotaRange)
+                    MenuBarQuotaHistoryChart(history: snapshot.quotaHistory, timeRange: range)
                 }
             }
         }
@@ -609,47 +585,25 @@ struct MenuBarPopoverView: View {
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder
-    private func quotaSection(_ group: MenuBarQuotaGroup) -> some View {
-        let quotas = group.quotas
-        let missingWeeklyText = group.provider == .antigravity ? missingAntigravityWeeklyText(in: quotas) : nil
-
-        if quotas.isEmpty {
-            HStack(spacing: 8) {
-                Image(systemName: "gauge.with.dots.needle.33percent")
-                    .font(AgentVistaTheme.headingFont(size: 13))
-                    .foregroundStyle(AgentVistaTheme.dashboardMutedText)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(!showsFiveHourQuota && !showsWeeklyQuota ? "额度显示已关闭" : "暂无可用额度数据")
-                        .font(.subheadline.weight(.semibold))
-                    Text(!showsFiveHourQuota && !showsWeeklyQuota
-                         ? "在设置中启用额度显示" : missingWeeklyText ?? "等待官方额度数据")
-                        .font(.caption)
-                        .foregroundStyle(AgentVistaTheme.dashboardMutedText)
-                }
+    private func quotaSection(_ group: DashboardQuotaGroup) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(group.quotas) { quota in
+                quotaColumn(quota, color: quotaColor(for: quota))
             }
-            .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
-        } else {
-            VStack(spacing: 10) {
-                ForEach(quotas) { quota in
-                    quotaColumn(quota, color: quotaColor(for: quota))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let missingWeeklyText {
-                Text(missingWeeklyText)
-                    .font(.caption2)
+            if let missing = group.unavailableText {
+                Text(missing)
+                    .font(.caption)
                     .foregroundStyle(AgentVistaTheme.dashboardMutedText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func quotaColumn(_ quota: QuotaSnapshot, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let titlePrefix = quota.provider == .glm ? quota.title : [quota.group, quota.title].compactMap { $0 }.joined(separator: " ")
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                Text("\([quota.group, quota.title].compactMap { $0 }.joined(separator: " "))剩余")
+                Text("\(titlePrefix)剩余")
                     .font(.caption)
                     .foregroundStyle(AgentVistaTheme.dashboardMutedText)
                 Spacer(minLength: 6)

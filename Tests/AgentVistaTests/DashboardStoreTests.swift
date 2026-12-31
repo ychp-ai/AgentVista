@@ -199,7 +199,7 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
-    func testChannelSwitchIgnoresOlderQueriesAndRefreshKeepsAggregateForReminders() async {
+    func testChannelSwitchIgnoresOlderQueriesAndRefreshKeepsAggregateCurrent() async {
         let client = ChannelDashboardDataClient()
         let store = DashboardStore(client: client, automaticRefreshEnabled: false)
         await store.loadCached()
@@ -230,17 +230,22 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertFalse(store.isChannelLoading)
     }
 
-    func testChannelButtonsToggleIndependentlyAndKeepRemindersOnAggregate() async {
+    func testChannelButtonsToggleIndependentlyAndPreserveAggregateSnapshot() async {
         let client = ChannelDashboardDataClient()
         let store = DashboardStore(client: client, automaticRefreshEnabled: false)
         await store.loadCached()
         XCTAssertTrue(store.selectedChannel.includes(.codex))
         XCTAssertTrue(store.selectedChannel.includes(.antigravity))
-
+        XCTAssertTrue(store.selectedChannel.includes(.glm))
+        XCTAssertTrue(store.selectedChannel.includes(.deepSeek))
+        store.toggleChannel(.deepSeek)
         store.toggleChannel(.codex)
-        await eventually { store.snapshot?.channel == .antigravity }
-        XCTAssertEqual(store.selectedChannel, .antigravity)
+        await eventually { store.snapshot?.channel == UsageChannel(providers: [.antigravity, .glm]) }
+        XCTAssertEqual(store.selectedChannel, UsageChannel(providers: [.antigravity, .glm]))
         store.toggleChannel(.antigravity)
+        await eventually { store.snapshot?.channel == .glm }
+        XCTAssertEqual(store.selectedChannel, .glm)
+        store.toggleChannel(.glm)
         XCTAssertEqual(store.selectedChannel, .noneSelected)
         XCTAssertNil(store.snapshot)
         XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_000)
@@ -249,12 +254,43 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertNil(store.snapshot)
         XCTAssertEqual(store.aggregateSnapshot?.todayTokens, 1_100)
 
+        store.toggleChannel(.glm)
+        await eventually { store.snapshot?.channel == .glm }
         store.toggleChannel(.antigravity)
-        await eventually { store.snapshot?.channel == .antigravity }
         store.toggleChannel(.codex)
+        store.toggleChannel(.deepSeek)
         XCTAssertEqual(store.selectedChannel, .all)
         XCTAssertEqual(store.snapshot?.todayTokens, 1_100)
         XCTAssertEqual(UsageChannel.noneSelected.toggling(.codex), .codex)
+    }
+
+    @MainActor
+    func testChannelSelectionPersistsAcrossStoreRecreations() async {
+        let suite = "ChannelPersistence-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Without stored preferences the store starts with every channel selected.
+        let first = DashboardStore(client: ChannelDashboardDataClient(), automaticRefreshEnabled: false)
+        XCTAssertEqual(first.selectedChannel, .all)
+
+        let persisted = DashboardStore(
+            client: ChannelDashboardDataClient(), automaticRefreshEnabled: false, preferences: defaults
+        )
+        XCTAssertEqual(persisted.selectedChannel, .all)
+        persisted.toggleChannel(.codex)
+        persisted.toggleChannel(.glm)
+        persisted.toggleChannel(.deepSeek)
+        XCTAssertEqual(persisted.selectedChannel, .antigravity)
+        XCTAssertEqual(defaults.object(forKey: AppPreferenceKeys.usageChannelCodex) as? Bool, false)
+        XCTAssertEqual(defaults.object(forKey: AppPreferenceKeys.usageChannel(.glm)) as? Bool, false)
+        XCTAssertEqual(defaults.object(forKey: AppPreferenceKeys.usageChannelAntigravity) as? Bool, true)
+
+        let reopened = DashboardStore(
+            client: ChannelDashboardDataClient(), automaticRefreshEnabled: false, preferences: defaults
+        )
+        XCTAssertEqual(reopened.selectedChannel, .antigravity)
+        reopened.toggleChannel(.codex)
+        XCTAssertEqual(reopened.selectedChannel, UsageChannel(providers: [.antigravity, .codex]))
     }
 
     func testSubscriptionChangeReplacesObsoleteChannelReadWithoutWaitingForItsResult() async {
@@ -558,6 +594,157 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(refreshCount, 1)
     }
 
+    func testChannelRefreshChoicesAreIndependentOfCollectionAndDashboardFilters() throws {
+        let suite = "ChannelRefresh-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func selected(usage: Bool = true, quotas: Bool = true) -> DashboardRefreshScope {
+            .automatic(in: defaults, usage: usage, quotas: quotas)
+        }
+        XCTAssertEqual(selected().usageProviders, [.codex, .antigravity, .glm, .deepSeek])
+        XCTAssertEqual(selected().quotaServices, [.antigravity])
+        defaults.set(true, forKey: AppPreferenceKeys.glmCollectionEnabled)
+        defaults.set(true, forKey: AppPreferenceKeys.deepSeekCollectionEnabled)
+        UsageChannel.noneSelected.save(to: defaults)
+        XCTAssertEqual(selected(), .all)
+        XCTAssertEqual(selected(usage: false), .quotas)
+        XCTAssertEqual(selected(quotas: false), .local)
+        XCTAssertTrue(selected(usage: false, quotas: false).isEmpty)
+        defaults.set(false, forKey: AppPreferenceKeys.antigravityCollectionEnabled)
+        defaults.set(false, forKey: AppPreferenceKeys.automaticRefresh(.codex))
+        XCTAssertEqual(selected().usageProviders, [.glm, .deepSeek])
+        defaults.set(false, forKey: AppPreferenceKeys.glmUsageEnabled)
+        defaults.set(false, forKey: AppPreferenceKeys.deepSeekUsageEnabled)
+        XCTAssertEqual(selected(), .quotas)
+        defaults.set(true, forKey: AppPreferenceKeys.antigravityCollectionEnabled)
+        defaults.set(false, forKey: AppPreferenceKeys.antigravityQuotaEnabled)
+        defaults.set(false, forKey: AppPreferenceKeys.deepSeekCollectionEnabled)
+        XCTAssertEqual(selected().usageProviders, [.antigravity])
+        XCTAssertEqual(selected().quotaServices, [.glm])
+        XCTAssertEqual(UsageChannel.persisted(from: defaults), .noneSelected)
+    }
+
+    func testOptOutsArePreservedOnceWhenQuotaSettingsSplitFromUsage() throws {
+        let suite = "SplitQuota-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: AppPreferenceKeys.antigravityCollectionEnabled)
+        defaults.set(false, forKey: AppPreferenceKeys.automaticRefreshEnabled)
+        AppIdentityMigration.migrateQuotaScopeDefaults(defaults: defaults)
+        defaults.set(true, forKey: AppPreferenceKeys.antigravityCollectionEnabled)
+        defaults.set(true, forKey: AppPreferenceKeys.automaticRefreshEnabled)
+        AppIdentityMigration.migrateQuotaScopeDefaults(defaults: defaults)
+        let prefs = AntigravityPreferences.load(from: defaults)
+        XCTAssertTrue(prefs.isCollectionEnabled)
+        XCTAssertFalse(prefs.isQuotaEnabled)
+        XCTAssertEqual(defaults.object(forKey: AppPreferenceKeys.quotaAutomaticRefreshEnabled) as? Bool, false)
+    }
+
+    func testMenuBarPollReadsCurrentChoicesAndManualRefreshStillCoversAllServices() async throws {
+        let suite = "MenuBarPolling-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: AppPreferenceKeys.automaticRefresh(.codex))
+        defaults.set(false, forKey: AppPreferenceKeys.automaticRefresh(.antigravity))
+        defaults.set(false, forKey: AppPreferenceKeys.automaticRefresh(.glm))
+        defaults.set(false, forKey: AppPreferenceKeys.automaticRefresh(.deepSeek))
+        defaults.set(true, forKey: AppPreferenceKeys.glmCollectionEnabled)
+        let sleeper = SuspendedSleeper()
+        let client = FakeDashboardDataClient(
+            loadResult: .empty(.fixture), refreshResults: [.empty(.fixture), .empty(.fixture)]
+        )
+        let store = DashboardStore(client: client, sleeper: { try await sleeper.sleep(for: $0) }, preferences: defaults)
+        let task = Task { await store.refreshWhileMenuBarIsPresented() }
+        defer { task.cancel() }
+        await eventually { await sleeper.callCount == 1 }
+        await sleeper.resumeNext()
+        await eventually { await sleeper.callCount == 2 }
+        await eventually { !store.isRefreshingQuotas }
+        let quotas = await client.quotaScopes
+        let local = await client.refreshCount
+        XCTAssertTrue(quotas.isEmpty, "The five-second usage poll must never query accounts")
+        XCTAssertEqual(local, 0)
+
+        await sleeper.resumeNext()
+        await eventually { await sleeper.callCount == 3 }
+        defaults.set(true, forKey: AppPreferenceKeys.automaticRefresh(.codex))
+        await sleeper.resumeNext()
+        await eventually { await sleeper.callCount == 4 }
+        task.cancel()
+        await task.value
+        await store.refresh()
+        await eventually { !store.isRefreshingQuotas }
+        let passes = await client.localScopes
+        let requests = await client.quotaScopes
+        XCTAssertEqual(passes, [.init(usageProviders: [.codex]), .all])
+        XCTAssertEqual(requests, [.all])
+    }
+
+    func testUsageAndQuotaSettingsDispatchIndependentManualRefreshes() async {
+        let client = FakeDashboardDataClient(loadResult: .empty(.fixture), refreshResults: [.empty(.fixture)])
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.refreshUsage(in: .local)
+        let before = await client.quotaScopes
+        XCTAssertTrue(before.isEmpty)
+        store.refreshQuotas()
+        await eventually { !store.isRefreshingQuotas }
+        await store.quotaSettingsDidChange(.deepSeek)
+        await eventually { !store.isRefreshingQuotas }
+        let local = await client.localScopes
+        let requests = await client.quotaScopes
+        XCTAssertEqual(local, [.local])
+        XCTAssertEqual(requests, [.quotas, .init(quotaServices: [.deepSeek])])
+    }
+
+    func testUsageTimerCanPauseWhileAutomaticQuotaPollingContinues() async throws {
+        let suite = "IndependentPolling-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: AppPreferenceKeys.quotaAutomaticRefreshEnabled)
+        defaults.set(true, forKey: AppPreferenceKeys.deepSeekCollectionEnabled)
+        defaults.set(false, forKey: AppPreferenceKeys.antigravityQuotaEnabled)
+        let sleeper = SuspendedSleeper()
+        let client = FakeDashboardDataClient(loadResult: .empty(.fixture), refreshResults: [.empty(.fixture)])
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false,
+                                   sleeper: { try await sleeper.sleep(for: $0) }, preferences: defaults)
+        await store.start()
+        await eventually { await sleeper.callCount == 1 }
+        await eventually { !store.isRefreshingQuotas }
+        await sleeper.resumeNext()
+        await eventually { await sleeper.callCount == 2 }
+        await eventually { !store.isRefreshingQuotas }
+        let local = await client.localScopes
+        let requests = await client.quotaScopes
+        XCTAssertEqual(local, [.all])
+        XCTAssertEqual(requests.last, .init(quotaServices: [.deepSeek]))
+        store.setQuotaAutomaticRefreshEnabled(false)
+        await eventually { await sleeper.cancellationCount == 1 }
+    }
+
+    func testManualRefreshIncludesSourcesOmittedByPendingAutomaticPass() async {
+        let client = FakeDashboardDataClient(
+            loadResult: .empty(.fixture), refreshResults: [.empty(.fixture), .empty(.fixture)], pauseRefresh: true
+        )
+        let store = DashboardStore(client: client)
+        await client.pauseQuotaRead()
+        let poll = Task { await store.refreshUsage(in: .init(usageProviders: [.codex], quotaServices: [.glm])) }
+        await eventually { await client.readIsPaused }
+        await eventually { await client.refreshCount == 1 }
+        let manual = Task { await store.refresh() }
+        await Task.yield()
+        await client.resumeRefresh()
+        await poll.value
+        await eventually { await client.refreshCount == 2 }
+        await client.resumeRefresh()
+        await manual.value
+        await client.finishRead(.success(.empty(.fixture)))
+        await eventually { !store.isRefreshingQuotas }
+        let passes = await client.localScopes
+        let requests = await client.quotaScopes
+        XCTAssertEqual(passes, [.init(usageProviders: [.codex], quotaServices: [.glm]), .all])
+        XCTAssertEqual(requests.last?.quotaServices, [.antigravity, .deepSeek])
+    }
+
     func testMenuBarRefreshHonorsDisabledAutomaticRefresh() async {
         let sleeper = SuspendedSleeper()
         let client = FakeDashboardDataClient(loadResult: .empty(.fixture), refreshResults: [])
@@ -854,29 +1041,38 @@ final class DashboardStoreTests: XCTestCase {
     func testCodexPlanCatalogIncludesOfficialTiersAndMarksOnlyTheMatchingTierCurrent() {
         let names = [
             "Free", "Go", "Plus", "Pro 100", "Pro 200", "Pro 500",
-            "Business Standard", "Business Premium", "Enterprise", "Edu"
+            "Business Standard", "Business Premium", "Business 按量计费", "Enterprise",
+            "Enterprise 自动化", "Enterprise 按量计费", "Edu", "Edu Plus", "Edu Pro",
+            "Academic Researchers", "Academic Researchers Plus"
         ]
         XCTAssertEqual(
             CodexPlanCatalog.plans.map(\.name),
             names
         )
-        XCTAssertFalse(CodexPlanCatalog.plans[0].isPaid)
-        XCTAssertTrue(CodexPlanCatalog.plans.dropFirst().allSatisfy(\.isPaid))
+        let prices = Dictionary(uniqueKeysWithValues: CodexPlanCatalog.plans.map { ($0.kind, $0.price) })
+        XCTAssertEqual(prices[.free], "$0/月")
+        XCTAssertEqual(prices[.proLite], "$100/月")
+        XCTAssertEqual(prices[.pro20x], "$200/月")
+        XCTAssertEqual(prices[.proMax], "$500/月")
+        XCTAssertEqual(prices[.businessStandard], "年付 $20 · 月付 $25")
+        XCTAssertEqual(prices[.businessPremium], "年付 $100 · 月付 $125")
 
         for name in names {
             let currentPlans = CodexPlanCatalog.plans.filter {
                 CodexPlanCatalog.isCurrent($0, currentPlanName: name)
             }
             XCTAssertEqual(currentPlans.map(\.name), [name])
+            XCTAssertEqual(currentPlans.first?.section, CodexPlanCatalog.section(for: name))
         }
     }
 
-    func testCodexPlanCatalogFallsBackToFreeWhenCurrentPlanIsUnavailable() {
-        let currentPlans = CodexPlanCatalog.plans.filter {
-            CodexPlanCatalog.isCurrent($0, currentPlanName: nil)
+    func testCodexPlanCatalogOnlyMarksFreeWhenTheAccountReportsIt() {
+        for name in [nil, DashboardSnapshot.unknownCodexPlan, "unrecognized"] {
+            XCTAssertFalse(CodexPlanCatalog.plans.contains { CodexPlanCatalog.isCurrent($0, currentPlanName: name) })
         }
-
-        XCTAssertEqual(currentPlans.map(\.name), ["Free"])
+        XCTAssertEqual(CodexPlanCatalog.section(for: nil), .personal)
+        XCTAssertEqual(CodexPlanCatalog.section(for: "Business Premium"), .work)
+        XCTAssertEqual(CodexPlanCatalog.section(for: "Edu Plus"), .academic)
     }
 
     func testMenuStaleAvailabilityDescribesDataRefreshWithoutImplyingPlanExpiry() {
@@ -1488,6 +1684,8 @@ final class DashboardStoreTests: XCTestCase {
             return XCTFail("Expected successful refresh with no new records")
         }
         XCTAssertEqual(refreshedSummary.lastSuccessfulRefresh, Date(timeIntervalSince1970: 1_000))
+        XCTAssertEqual(refreshedSummary.codexLastSuccessfulRefresh, refreshedSummary.lastSuccessfulRefresh)
+        XCTAssertNil(refreshedSummary.antigravityLastSuccessfulRefresh)
     }
 
     func testOrcaQuotaAloneLoadsAndRespectsSelectedChannel() async throws {
@@ -1523,6 +1721,95 @@ final class DashboardStoreTests: XCTestCase {
             return XCTFail("Expected a channel snapshot")
         }
         XCTAssertTrue(codex.visibleQuotas.isEmpty)
+
+        let store = DashboardStore(client: client, automaticRefreshEnabled: false)
+        await store.loadCached()
+        for channel: UsageChannel in [.codex, .glm, .deepSeek, .noneSelected, .all] {
+            store.selectChannel(channel)
+            await eventually { !store.isChannelLoading }
+            if channel == .noneSelected { XCTAssertNil(store.snapshot) }
+            let aggregate = try XCTUnwrap(store.aggregateSnapshot)
+            let display = DashboardQuotaPresentation(
+                snapshot: aggregate, quotaScope: .init([.antigravityWeekly]), antigravityPlan: .free
+            )
+            XCTAssertEqual(display.visibleQuotas.map(\.id), snapshot.visibleQuotas.map(\.id))
+            XCTAssertEqual(display.groups.map(\.provider), [.antigravity])
+        }
+    }
+
+    func testAgyCLIHealthTracksExecutableAndQueryEvenWithoutImportedSessions() async throws {
+        for success in [true, false] {
+            let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: home) }
+            let installed = Locked(false)
+            let client = try LiveDashboardDataClient(
+                codexRootURL: home.appendingPathComponent("codex"),
+                databaseURL: home.appendingPathComponent("store/db.sqlite"),
+                antigravityRoots: AntigravitySourceRoots(home: home),
+                antigravityPreferences: { .init(isCollectionEnabled: true) },
+                antigravityCLIInstalled: { installed.value },
+                antigravityQuotaFetcher: { _, _ in
+                    success ? .init(quotas: [], planInference: nil) : nil
+                }
+            )
+            func health() async throws -> SourceHealth? {
+                guard case .empty(let summary) = try await client.loadCached() else { return nil }
+                return summary.antigravityCLI
+            }
+            let absent = try await health()
+            XCTAssertEqual(absent, .missing)
+            installed.value = true
+            let ready = try await health()
+            XCTAssertEqual(ready, .installed)
+            let changed = try await client.updateQuotaObservations()
+            XCTAssertTrue(changed, "CLI status should publish even with no quota cards")
+            let queried = try await health()
+            XCTAssertEqual(queried, success ? .connected : .queryFailed)
+            guard case .empty(let summary) = try await client.loadCached() else { return XCTFail("Expected no sessions") }
+            XCTAssertEqual(summary.antigravityCLISessions, .installed, "An online reply cannot prove local session import")
+            installed.value = false
+            let removed = try await health()
+            XCTAssertEqual(removed, .missing)
+        }
+    }
+
+    func testAgyQueryCanRunWithoutLocalUsageAndLocalRefreshNeverQueriesQuota() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let calls = Locked(0)
+        let prefs = Locked(AntigravityPreferences(isCollectionEnabled: true, isQuotaEnabled: false))
+        let client = try LiveDashboardDataClient(
+            codexRootURL: home.appendingPathComponent("codex"),
+            databaseURL: home.appendingPathComponent("store/db.sqlite"),
+            antigravityRoots: AntigravitySourceRoots(home: home),
+            antigravityPreferences: { prefs.value }, antigravityCLIInstalled: { true },
+            antigravityQuotaFetcher: { _, _ in
+                calls.value += 1
+                return .init(quotas: [], planInference: nil)
+            }
+        )
+        _ = try await client.updateQuotaObservations(in: .all)
+        XCTAssertEqual(calls.value, 0)
+        prefs.value = .init(isCollectionEnabled: false, isQuotaEnabled: true)
+        _ = try await client.updateQuotaObservations(in: .local)
+        XCTAssertEqual(calls.value, 0)
+        _ = try await client.updateQuotaObservations(in: .quotas)
+        XCTAssertEqual(calls.value, 1)
+        guard case .empty(let summary) = try await client.loadCached() else { return XCTFail("Expected no usage") }
+        XCTAssertEqual(summary.antigravityCLI, .connected)
+        XCTAssertFalse(summary.antigravityEnabled)
+    }
+
+    func testAgyResolutionUsesExecutableInLocalBin() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let executable = home.appendingPathComponent(".local/bin/agy")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("fixture".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: executable.path)
+        XCTAssertNotEqual(AntigravityCLIQuotaReader.executable(home: home), executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        XCTAssertEqual(AntigravityCLIQuotaReader.executable(home: home), executable)
     }
 
     func testCLIQuotaTakesPrecedenceAndIsRateLimited() async throws {
@@ -1561,7 +1848,7 @@ final class DashboardStoreTests: XCTestCase {
         let filtered = try await client.loadCached(channel: .antigravity)
         guard case let .loaded(agyOnly, _) = filtered else { return XCTFail("Expected Antigravity channel") }
         XCTAssertEqual(agyOnly.antigravityPlanInference?.kind, .advancedModel)
-        XCTAssertTrue(agyOnly.visibleQuotas(showsFiveHour: false, showsWeekly: false).isEmpty)
+        XCTAssertTrue(agyOnly.visibleQuotas(in: .none).isEmpty)
         XCTAssertEqual(agyOnly.antigravityPlanInference?.kind, .advancedModel, "Quota display preferences must not affect inference")
         let changed = try await client.updateQuotaObservations()
         XCTAssertFalse(changed)
@@ -1607,19 +1894,31 @@ final class DashboardStoreTests: XCTestCase {
         let user = "{\"type\":\"USER_INPUT\",\"step_index\":0,\"created_at\":\"\(timestamp)\"}\n"
         let response = "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"created_at\":\"\(timestamp)\",\"model\":\"gemini-4-hydrogen\",\"input_tokens\":10,\"cache_read_tokens\":5,\"output_tokens\":4}\n"
         try (user + response).write(to: logDirectory.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+        let codexImports = Locked(0)
         let client = try LiveDashboardDataClient(
             codexRootURL: home.appendingPathComponent("empty-codex"),
             databaseURL: home.appendingPathComponent("store/usage.sqlite"), now: { now },
             antigravityRoots: roots,
-            antigravityPreferences: { .init(isCollectionEnabled: true) }
+            antigravityPreferences: { .init(isCollectionEnabled: true) },
+            beforeImport: { _ in codexImports.value += 1 }
         )
-        guard case let .loaded(snapshot, summary) = try await client.refreshUsage() else {
+        let codexOnly = try await client.refreshForDisplay(in: .init(usageProviders: [.codex]))
+        guard case let .empty(initial) = codexOnly.aggregate else {
+            return XCTFail("The Antigravity session must not be imported by a Codex-only pass")
+        }
+        XCTAssertNil(initial.antigravityLastSuccessfulRefresh)
+        XCTAssertEqual(codexImports.value, 1)
+        let agyOnly = try await client.refreshForDisplay(in: .init(usageProviders: [.antigravity]))
+        XCTAssertEqual(codexImports.value, 1)
+        guard case let .loaded(snapshot, summary) = agyOnly.aggregate else {
             return XCTFail("An Antigravity-only source must load without Codex")
         }
         XCTAssertEqual(snapshot.totalTokens, 19)
         XCTAssertNil(snapshot.fiveHourQuota)
         XCTAssertNil(snapshot.weeklyQuota)
         XCTAssertEqual(summary.antigravityOrca, .connected)
+        XCTAssertEqual(summary.antigravityLastSuccessfulRefresh, now)
+        XCTAssertEqual(summary.codexLastSuccessfulRefresh, initial.codexLastSuccessfulRefresh)
         XCTAssertEqual(summary.cli, .missing)
         XCTAssertEqual(summary.lastSuccessfulRefresh, now)
         XCTAssertEqual(snapshot.workspaceUsage.allTime.entries.first?.conversations.first?.sourceLabel, "Orca · AGY")
@@ -1754,8 +2053,8 @@ final class DashboardStoreTests: XCTestCase {
         let snapshot = DashboardSnapshot(planName: "Free", updatedText: "", periods: [],
             quotas: [agyWeekly, codex, agyFiveHour], models: [], dailyUsage: [])
         XCTAssertEqual(snapshot.visibleQuotas.map(\.id), ["agy-gemini-5h", "7d", "agy-gemini-7d"])
-        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: false, showsWeekly: true).map(\.id), ["7d", "agy-gemini-7d"])
-        XCTAssertEqual(snapshot.visibleQuotas(showsFiveHour: true, showsWeekly: false).map(\.id), ["agy-gemini-5h"])
+        XCTAssertEqual(snapshot.visibleQuotas(in: QuotaDisplayScope([.codexWeekly, .antigravityWeekly])).map(\.id), ["7d", "agy-gemini-7d"])
+        XCTAssertEqual(snapshot.visibleQuotas(in: QuotaDisplayScope([.antigravityFiveHour])).map(\.id), ["agy-gemini-5h"])
         let status = StatusItemPresentation(snapshot: snapshot, configuration: .standard,
             now: Date(timeIntervalSince1970: 1_700_000_000))
         XCTAssertEqual(status.metrics.map(\.label), ["AGY 5H", "Codex 7d", "AGY 7d"])
@@ -1780,8 +2079,8 @@ final class DashboardStoreTests: XCTestCase {
             }
         }
         let hidden = StatusItemPresentation(snapshot: snapshot, configuration: .init(
-            showsLivePreview: true, quotaDisplay: .remaining, showsFiveHour: false,
-            showsWeekly: false, showsResetCountdown: false
+            showsLivePreview: true, quotaDisplay: .remaining, quotaScope: .none,
+            showsResetCountdown: false
         ))
         XCTAssertTrue(hidden.metrics.isEmpty)
     }
@@ -1810,10 +2109,11 @@ final class DashboardStoreTests: XCTestCase {
                 }
             }
         }
-        for (showFiveHour, showWeekly, expected) in [(true, false, ["AGY 5H"]), (false, true, ["Codex 7d"])] {
-            let configuration = MenuBarLabelConfiguration(showsLivePreview: true, quotaDisplay: .remaining,
-                                                          showsFiveHour: showFiveHour, showsWeekly: showWeekly,
-                                                          showsResetCountdown: false)
+        for (option, expected) in [(QuotaDisplayOption.antigravityFiveHour, ["AGY 5H"]), (.codexWeekly, ["Codex 7d"])] {
+            let configuration = MenuBarLabelConfiguration(
+                showsLivePreview: true, quotaDisplay: .remaining,
+                quotaScope: QuotaDisplayScope([option]), showsResetCountdown: false
+            )
             XCTAssertEqual(StatusItemPresentation(snapshot: snapshot, configuration: configuration).metrics.map(\.label), expected)
         }
     }
@@ -2638,7 +2938,16 @@ private actor FakeDashboardDataClient: DashboardDataClient {
     func pauseQuotaRead() { shouldPauseQuota = true }
     func setCachedResult(_ result: DashboardDataResult) { loadResult = result }
 
-    func updateQuotaObservations() async throws -> Bool {
+    private(set) var localScopes: [DashboardRefreshScope] = []
+    private(set) var quotaScopes: [DashboardRefreshScope] = []
+
+    func refreshForDisplay(in scope: DashboardRefreshScope) async throws -> DashboardUpdate {
+        localScopes.append(scope)
+        return DashboardUpdate(aggregate: try await refreshUsage(), shouldConfirmPartialRead: true)
+    }
+
+    func updateQuotaObservations(in scope: DashboardRefreshScope) async throws -> Bool {
+        quotaScopes.append(scope)
         guard shouldPauseQuota else { return false }
         shouldPauseQuota = false
         _ = try await withCheckedThrowingContinuation { pausedRead = $0 }

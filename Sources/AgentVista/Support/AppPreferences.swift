@@ -6,31 +6,92 @@ enum AppPreferenceKeys {
     static let keepsDashboardOnTop = "dashboard.keepsOnTop"
     static let dashboardCloseBehavior = "dashboard.closeBehavior"
     static let automaticRefreshEnabled = "data.automaticRefreshEnabled"
-    static let usageRemindersEnabled = "usageReminders.enabled"
-    static let remindsAtTwentyPercent = "usageReminders.thresholds.twenty"
-    static let remindsAtTenPercent = "usageReminders.thresholds.ten"
-    static let remindsAtFivePercent = "usageReminders.thresholds.five"
-    static let usageReminderCheckpoint = "usageReminders.checkpoint.v1"
+    static let quotaAutomaticRefreshEnabled = "quota.automaticRefreshEnabled"
+    static let antigravityQuotaEnabled = "quota.antigravity.enabled"
+    static func automaticRefresh(_ service: SubscriptionService) -> String {
+        "data.automaticRefresh.\(service.rawValue)"
+    }
     static let antigravityCollectionEnabled = "antigravity.collectionEnabled"
     static let antigravityPlan = "antigravity.manualPlan"
-    static let weeklyReminderEnabled = "usageReminders.codexWeekly"
+    static let glmUsageEnabled = "data.glm.usageEnabled"
+    static let deepSeekUsageEnabled = "data.deepseek.usageEnabled"
+    static let glmCollectionEnabled = "glm.collectionEnabled"
+    static let deepSeekCollectionEnabled = "deepseek.collectionEnabled"
     static let showsFiveHourQuota = "menuBar.showsFiveHourQuota"
     static let showsWeeklyQuota = "menuBar.showsWeeklyQuota"
     static let showsLivePreview = "menuBar.showsLivePreview"
     static let summaryPlacement = "menuBar.summaryPlacement"
     static let showsResetCountdown = "menuBar.showsResetCountdown"
     static let quotaDisplay = "menuBar.quotaDisplay"
+    static let usageChannelCodex = "usage.channels.codex"
+    static let usageChannelAntigravity = "usage.channels.antigravity"
+
+    static func usageChannel(_ provider: UsageProvider) -> String {
+        "usage.channels.\(provider.rawValue)"
+    }
     static let firstSubscriptionDate = "subscription.firstSubscribedAt"
     static let automaticallyChecksForUpdates = "updates.automaticallyChecks"
     static let automaticallyDownloadsUpdates = "updates.automaticallyDownloads"
 }
 
+/// Usage imports and remote account observations can run independently, even for the same service.
+struct DashboardRefreshScope: Equatable, Sendable {
+    let usageProviders: Set<UsageProvider>
+    let quotaServices: Set<SubscriptionService>
+
+    init(usageProviders: Set<UsageProvider> = [], quotaServices: Set<SubscriptionService> = []) {
+        self.usageProviders = usageProviders
+        self.quotaServices = quotaServices
+    }
+
+    static let local = Self(usageProviders: Set(UsageProvider.allCases))
+    static let quotas = Self(quotaServices: [.antigravity, .glm, .deepSeek])
+    static let all = Self(usageProviders: local.usageProviders, quotaServices: quotas.quotaServices)
+
+    var isEmpty: Bool { usageProviders.isEmpty && quotaServices.isEmpty }
+
+    func covers(_ other: Self) -> Bool {
+        other.usageProviders.isSubset(of: usageProviders) && other.quotaServices.isSubset(of: quotaServices)
+    }
+
+    static func automatic(in defaults: UserDefaults?, usage: Bool, quotas: Bool) -> Self {
+        guard let defaults else {
+            return Self(usageProviders: usage ? all.usageProviders : [], quotaServices: quotas ? all.quotaServices : [])
+        }
+        let agy = AntigravityPreferences.load(from: defaults)
+        var providers: Set<UsageProvider> = []
+        var services: Set<SubscriptionService> = []
+        if usage {
+            func selected(_ service: SubscriptionService) -> Bool {
+                defaults.object(forKey: AppPreferenceKeys.automaticRefresh(service)) as? Bool ?? true
+            }
+            if selected(.glm) && AccountService.glm.collectsUsage(in: defaults) { providers.insert(.glm) }
+            if selected(.deepSeek) && AccountService.deepSeek.collectsUsage(in: defaults) { providers.insert(.deepSeek) }
+            if selected(.codex) { providers.insert(.codex) }
+            if agy.isCollectionEnabled && selected(.antigravity) { providers.insert(.antigravity) }
+        }
+        if quotas {
+            if agy.isQuotaEnabled { services.insert(.antigravity) }
+            if defaults.bool(forKey: AppPreferenceKeys.glmCollectionEnabled) { services.insert(.glm) }
+            if defaults.bool(forKey: AppPreferenceKeys.deepSeekCollectionEnabled) { services.insert(.deepSeek) }
+        }
+        return Self(usageProviders: providers, quotaServices: services)
+    }
+}
+
 struct AntigravityPreferences: Equatable, Sendable {
     let isCollectionEnabled: Bool
+    let isQuotaEnabled: Bool
+
+    init(isCollectionEnabled: Bool, isQuotaEnabled: Bool? = nil) {
+        self.isCollectionEnabled = isCollectionEnabled
+        self.isQuotaEnabled = isQuotaEnabled ?? isCollectionEnabled
+    }
 
     static func load(from defaults: UserDefaults = .standard) -> Self {
-        return Self(
-            isCollectionEnabled: defaults.object(forKey: AppPreferenceKeys.antigravityCollectionEnabled) as? Bool ?? true
+        Self(
+            isCollectionEnabled: defaults.object(forKey: AppPreferenceKeys.antigravityCollectionEnabled) as? Bool ?? true,
+            isQuotaEnabled: defaults.object(forKey: AppPreferenceKeys.antigravityQuotaEnabled) as? Bool ?? true
         )
     }
 }
@@ -378,15 +439,14 @@ enum SummaryPlacementPreference: String, CaseIterable, Identifiable, Sendable {
 struct MenuBarLabelConfiguration: Equatable, Sendable {
     let showsLivePreview: Bool
     let quotaDisplay: QuotaDisplayPreference
-    let showsFiveHour: Bool
-    let showsWeekly: Bool
+    /// Which quotas the status item and notch show, independent of the dashboard and its popover.
+    let quotaScope: QuotaDisplayScope
     let showsResetCountdown: Bool
 
     static let standard = MenuBarLabelConfiguration(
         showsLivePreview: true,
         quotaDisplay: .remaining,
-        showsFiveHour: true,
-        showsWeekly: true,
+        quotaScope: .all,
         showsResetCountdown: true
     )
 
@@ -396,8 +456,7 @@ struct MenuBarLabelConfiguration: Equatable, Sendable {
             quotaDisplay: QuotaDisplayPreference(
                 rawValue: defaults.string(forKey: AppPreferenceKeys.quotaDisplay) ?? ""
             ) ?? .remaining,
-            showsFiveHour: defaults.object(forKey: AppPreferenceKeys.showsFiveHourQuota) as? Bool ?? true,
-            showsWeekly: defaults.object(forKey: AppPreferenceKeys.showsWeeklyQuota) as? Bool ?? true,
+            quotaScope: .load(.menuBar, from: defaults),
             showsResetCountdown: defaults.object(forKey: AppPreferenceKeys.showsResetCountdown) as? Bool ?? true
         )
     }

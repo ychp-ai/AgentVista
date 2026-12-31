@@ -181,7 +181,7 @@ struct ProjectUsagePanel: View {
     }
 
     private var projectList: some View {
-        ScrollView(.vertical) {
+        AgentVistaScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 if filteredEntries.isEmpty {
                     ContentUnavailableView.search(text: searchText)

@@ -199,7 +199,7 @@ enum DocumentationFixture {
         return DashboardSnapshot(planName: PlanKind.proLite.displayName, updatedText: "刚刚刷新", periods: periods,
             subscriptionCycle: SubscriptionCycle(start: now.addingTimeInterval(-29 * 86_400),
                                                   end: now.addingTimeInterval(2 * 86_400)),
-            quotas: quotas.filter { channel.includes($0.provider) },
+            quotas: quotas.filter { $0.provider.isVisible(in: channel) },
             quotaHistory: QuotaHistorySnapshot(
                 start: now.addingTimeInterval(-7 * 86_400),
                 end: now,
@@ -241,15 +241,12 @@ struct DocumentationDataClient: DashboardDataClient {
     var result: DashboardDataResult { .loaded(DocumentationFixture.snapshot, Self.summary) }
     static let summary = SourceSummary(cli: .connected, desktop: .connected, index: .connected,
                                        lastSuccessfulRefresh: DocumentationFixture.now,
+                                       codexLastSuccessfulRefresh: DocumentationFixture.now,
+                                       antigravityLastSuccessfulRefresh: DocumentationFixture.now,
                                        antigravity: .connected, antigravityIDE: .connected,
-                                       antigravityOrca: .connected, antigravityEnabled: true)
-}
-
-@MainActor
-final class DocumentationNotifications: UsageNotificationClient {
-    func authorizationStatus() async -> UsageReminderAuthorizationStatus { .authorized }
-    func requestAuthorization() async throws -> Bool { false }
-    func deliver(_ notification: UsageReminderNotification) async throws {}
+                                       antigravityCLISessions: .installed, antigravityCLI: .connected, antigravityOrca: .connected, antigravityEnabled: true,
+                                       modelSources: [.glmZCode, .glmPI, .glmDSH, .deepSeekCLI],
+                                       modelLastRefresh: [.glm: DocumentationFixture.now, .deepSeek: DocumentationFixture.now])
 }
 
 struct DocumentationUpdates: AppReleaseProviding {

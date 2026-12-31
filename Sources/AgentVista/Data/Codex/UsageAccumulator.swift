@@ -1,3 +1,5 @@
+import Foundation
+
 enum UsageAccumulator {
     static func delta(previous: TokenCounters, current: TokenCounters) -> TokenUsageDelta? {
         let counters: TokenCounters
@@ -28,7 +30,7 @@ enum UsageAccumulator {
 enum PlanResolver {
     static func resolve(rawValue: String?) -> PlanResolution {
         let kind: PlanKind?
-        switch rawValue?.lowercased() {
+        switch rawValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "free":
             kind = .free
         case "go":
@@ -45,10 +47,24 @@ enum PlanResolver {
             kind = .businessStandard
         case "self_serve_business_prolite":
             kind = .businessPremium
-        case "enterprise":
+        case "self_serve_business_usage_based":
+            kind = .businessUsage
+        case "enterprise", "ent26", "hc_consumption", "law", "finserv":
             kind = .enterprise
-        case "edu":
+        case "enterprise_cbp_automation":
+            kind = .enterpriseAutomation
+        case "enterprise_cbp_usage_based":
+            kind = .enterpriseUsage
+        case "edu", "education":
             kind = .edu
+        case "edu_plus":
+            kind = .eduPlus
+        case "edu_pro":
+            kind = .eduPro
+        case "sci":
+            kind = .research
+        case "sci_plus":
+            kind = .researchPlus
         default:
             kind = nil
         }
